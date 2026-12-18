@@ -1,5 +1,7 @@
 # Panel web de Banco Sierra
 
-Lee `GET {TRANSFER_API_BASE_URL}/v1/participants/bank-sierra/transfers` mediante el cliente limitado al participante en `src/app/transfer-read-model.ts`. El adaptador sintético predeterminado es de solo lectura e impone el participante en su contrato; configurá la base HTTP en tiempo de ejecución mediante `globalThis.__env.TRANSFER_API_BASE_URL`, inyectado. El navegador no accede a bases de datos, libros mayores ni al sistema de archivos. Los estados de carga, error y ausencia de datos se renderizan explícitamente.
+Panel sintético autenticado del receptor. Lee `GET {RECEIVER_API_BASE_URL}/v1/accounts/{accountId}/balance` y journals paginados con el token de cliente configurado en `globalThis.__env.RECEIVER_ACCESS_TOKEN`; la cuenta puede configurarse con `RECEIVER_ACCOUNT_ID`. El adaptador predeterminado `synthetic://receiver-read` ejercita dos páginas y muestra cuenta, balance, journals y errores.
+
+El botón CSV genera la descarga en el navegador a partir de todas las páginas recorridas mediante `next_cursor`. El alcance es únicamente la cuenta receptora autenticada: no representa un ledger global, ordering global ni dinero real. La sección existente de transferencias permanece como lectura limitada.
 
 Verificación de Docker: `docker build -t cholopay-bank-sierra-web ./web/bank-sierra`.

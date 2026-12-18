@@ -34,7 +34,9 @@ El recorrido bajo outage prolongada —DLQ observable, replay individual autenti
 
 **Evidencia:** El runner Phase 20 consulta por HTTP público el balance y los journals de la cuenta receptora Sierra con un token sintético asociado por `V18__public_receiver_fixture.sql`. `job-105` verificó `transaction_id=transfer_id`, un único `CREDIT` receptor por `125`, balance igual a la suma de créditos públicos, paginación completa mediante `next_cursor` y repetición estable de la consulta; también conservó las comprobaciones internas de settlement `125/125`. El mismo flujo incorpora una exportación CSV paginada y acotada de los journals receptores; `job-4` pasó tras reconstruir `bank-core-sierra`, incluyendo autorización de cliente y rechazo del bearer bancario. La API pública es una frontera de lectura; no se afirma que exponga el débito de la cuenta compensadora.
 
-**Límites:** No se implementan sequence de stream, orden global, causalidad entre transferencias independientes, orden por timestamp/Kafka offset ni exportación completa del ledger receptor. El CSV exporta únicamente la página solicitada y no agrega una vista de débito o de ledger global.
+**Límites:** No se implementan sequence de stream, orden global, causalidad entre transferencias independientes, orden por timestamp/Kafka offset ni exportación completa del ledger receptor. La API CSV exporta únicamente la página solicitada; la UI Sierra compone todas las páginas públicas disponibles de la cuenta autenticada, pero no agrega una vista de débito o de ledger global.
+
+**Evidencia de producto:** La UI Sierra ahora permite ingresar la cuenta y el token sintético de cliente, consultar balance y journals paginados, visualizar los campos receptores y descargar un CSV compuesto recorriendo `next_cursor`. Conserva la sección de transferencias de solo lectura y muestra errores HTTP/problema. La UI es sintética y de cuenta única; no representa autenticación productiva ni expone ledger global.
 
 ### P3. APIs bancarias completas
 
