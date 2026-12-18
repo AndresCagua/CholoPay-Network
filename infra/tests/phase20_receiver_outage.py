@@ -42,6 +42,18 @@ def http_json(method, url, body=None, token=None):
         return error.code, json.loads(payload) if payload else {}
 
 
+def http_text(method, url, token=None):
+    request = urllib.request.Request(url, method=method)
+    request.add_header("Accept", "text/csv")
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, response.headers.get("Content-Type", ""), response.read().decode()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers.get("Content-Type", ""), error.read().decode()
+
+
 def db_query(host, dbname, query, params=()):
     with psycopg.connect(host=host, dbname=dbname, user=DB_USER, password=DB_PASSWORD) as connection:
         with connection.cursor() as cursor:
@@ -325,7 +337,14 @@ def public_receiver_evidence(transfer_id):
 
     repeat_journals = read_all_journals()
     assert repeat_journals == journals, (len(repeat_journals), len(journals))
-    print(f"PHASE20 PUBLIC RECEIVER PASS: transfer_id={transfer_id} account_id={DESTINATION} journal_entries=1 credit=125 balance_matches_public_credits=true pagination_stable=true")
+
+    export_status, content_type, csv_page = http_text(
+        "GET", f"{SIERRA_PUBLIC_URL}/v1/accounts/{DESTINATION}/journals/export?limit=100", token=SIERRA_PUBLIC_TOKEN
+    )
+    assert export_status == 200 and content_type.startswith("text/csv")
+    assert "journal_id,transaction_id,idempotency_key" in csv_page
+    assert str(transfer_id) in csv_page
+    print(f"PHASE20 PUBLIC RECEIVER PASS: transfer_id={transfer_id} account_id={DESTINATION} journal_entries=1 credit=125 balance_matches_public_credits=true pagination_stable=true bounded_csv_export=true")
 
 
 def complete():

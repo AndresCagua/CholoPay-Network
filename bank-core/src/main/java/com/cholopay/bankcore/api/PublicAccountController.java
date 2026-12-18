@@ -50,6 +50,31 @@ public class PublicAccountController {
         return ledgerRead(accountId, limit, cursor, authorization, false);
     }
 
+    /** Exporta únicamente la página solicitada; no es una exportación completa del ledger. */
+    @GetMapping(value = "/accounts/{accountId}/journals/export", produces = "text/csv")
+    public ResponseEntity<?> exportJournals(@PathVariable UUID accountId, @RequestParam(defaultValue = "25") int limit,
+                                             @RequestParam(required = false) String cursor,
+                                             @RequestHeader(value = "Authorization", required = false) String authorization) {
+        ResponseEntity<?> pageResponse = ledgerRead(accountId, limit, cursor, authorization, false);
+        if (!pageResponse.getStatusCode().is2xxSuccessful()) return pageResponse;
+        @SuppressWarnings("unchecked")
+        var page = (PublicAccountService.PublicLedgerPage<PublicAccountService.PublicJournal>) pageResponse.getBody();
+        StringBuilder csv = new StringBuilder("journal_id,transaction_id,idempotency_key,correlation_id,account_id,amount_minor,direction,currency,created_at\n");
+        if (page != null) for (var journal : page.data()) for (var entry : journal.entries()) {
+            csv.append(csv(journal.id())).append(',').append(csv(journal.transactionId())).append(',')
+                    .append(csv(journal.idempotencyKey())).append(',').append(csv(journal.correlationId())).append(',')
+                    .append(csv(entry.accountId())).append(',').append(entry.amountMinor()).append(',')
+                    .append(csv(entry.direction())).append(',').append(csv(entry.currency())).append(',').append(csv(journal.createdAt())).append('\n');
+        }
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv"))
+                .header("Content-Disposition", "attachment; filename=receiver-journals-page.csv").body(csv.toString());
+    }
+
+    private static String csv(Object value) {
+        String text = String.valueOf(value == null ? "" : value);
+        return "\"" + text.replace("\"", "\"\"") + "\"";
+    }
+
     private ResponseEntity<?> ledgerRead(UUID accountId, int limit, String cursor, String authorization, boolean movements) {
         if (!configured()) return problem(503, "configuration_missing", "la configuración bancaria no está disponible");
         if (ledger == null) return problem(503, "configuration_missing", "la consulta del ledger no está disponible");
@@ -116,7 +141,9 @@ public class PublicAccountController {
     private boolean authorized(String value) { return value != null && value.equals("Bearer " + bankApiToken); }
     private String customerToken(String value) {
         if (value == null || !value.startsWith("Bearer ") || value.length() <= 7) throw new SecurityException("token ausente");
-        return value.substring(7);
+        String token = value.substring(7);
+        if (token.equals(bankApiToken)) throw new SecurityException("token bancario no es un token de cliente");
+        return token;
     }
     private static ErrorResponse error(String error, String message) { return new ErrorResponse(error, message); }
     public record CustomerRequest(@JsonProperty("synthetic_reference") String syntheticReference) {}

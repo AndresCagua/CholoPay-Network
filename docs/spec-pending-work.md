@@ -32,9 +32,9 @@ El recorrido bajo outage prolongada —DLQ observable, replay individual autenti
 
 **Evidencia:** Phase 20 P2 histórico (T32-T33, S25-S27) conserva el `run_id` y `difference_id` de una reconciliación `DELIVERY_DLQ`, recupera el mismo delivery y ejecuta una reconciliación posterior sin alcance limpia; el endpoint GET vuelve a consultar la diferencia original sin mutación. La aceptación compara `transfer_id`, `delivery_id`, `event_id`, conteos de delivery/inbox/journal y PostgreSQL es la fuente autoritativa.
 
-**Evidencia:** El runner Phase 20 consulta por HTTP público el balance y los journals de la cuenta receptora Sierra con un token sintético asociado por `V18__public_receiver_fixture.sql`. `job-105` verificó `transaction_id=transfer_id`, un único `CREDIT` receptor por `125`, balance igual a la suma de créditos públicos, paginación completa mediante `next_cursor` y repetición estable de la consulta; también conservó las comprobaciones internas de settlement `125/125`. La API pública es una frontera de lectura; no se afirma que exponga el débito de la cuenta compensadora.
+**Evidencia:** El runner Phase 20 consulta por HTTP público el balance y los journals de la cuenta receptora Sierra con un token sintético asociado por `V18__public_receiver_fixture.sql`. `job-105` verificó `transaction_id=transfer_id`, un único `CREDIT` receptor por `125`, balance igual a la suma de créditos públicos, paginación completa mediante `next_cursor` y repetición estable de la consulta; también conservó las comprobaciones internas de settlement `125/125`. El mismo flujo incorpora una exportación CSV paginada y acotada de los journals receptores; `job-4` pasó tras reconstruir `bank-core-sierra`, incluyendo autorización de cliente y rechazo del bearer bancario. La API pública es una frontera de lectura; no se afirma que exponga el débito de la cuenta compensadora.
 
-**Límites:** No se implementan sequence de stream, orden global, causalidad entre transferencias independientes, orden por timestamp/Kafka offset ni exportación de evidencia de ledger receptor no disponible.
+**Límites:** No se implementan sequence de stream, orden global, causalidad entre transferencias independientes, orden por timestamp/Kafka offset ni exportación completa del ledger receptor. El CSV exporta únicamente la página solicitada y no agrega una vista de débito o de ledger global.
 
 ### P3. APIs bancarias completas
 
@@ -102,7 +102,7 @@ Los cinco servicios exponen `/health/live` y `/health/ready`, Compose tiene heal
 
 **Estado:** Parcial — primer slice P9 (T5-T6, S6-S8) implementado como lectura financiera sintética Docker-only.
 
-`infra/tests/p9_performance_acceptance.sh` crea previamente un cliente/cuenta mediante la interfaz pública `POST /v1/customers`, carga `GET /v1/accounts/{account_id}/balance` con el token emitido y no escribe directamente en ledgers. CholoLab registra target, requests, concurrencia, duración, commit, seed lógico, estado esperado, errores y latencias min/mediana/p95/p99/max. La aceptación verifica puertos privados, identidad del fixture antes/después, respuestas esperadas, `errors=0`, readiness posterior y emite PASS. El perfil baseline `p9-financial-read-v1` conserva `1000/20`; el perfil explícito `p9-financial-read-v2-2k` ejecuta `2000/20` con el seed correspondiente. `job-114` pasó ambos perfiles; para el perfil 2k observó `2000` respuestas exitosas, `errors=0`, readiness `200` y métricas locales registradas únicamente como evidencia de esa ejecución.
+`infra/tests/p9_performance_acceptance.sh` crea previamente un cliente/cuenta mediante la interfaz pública `POST /v1/customers`, carga `GET /v1/accounts/{account_id}/balance` con el token emitido y no escribe directamente en ledgers. CholoLab registra target, requests, concurrencia, duración, commit, seed lógico, estado esperado, errores y latencias min/mediana/p95/p99/max. La aceptación verifica puertos privados, identidad del fixture antes/después, respuestas esperadas, `errors=0`, readiness posterior y emite PASS. El commit `fe9da02` fija el perfil baseline `p9-financial-read-v1` en `1000/20` y el perfil explícito `p9-financial-read-v2-2k` en `2000/20`, ambos con seed correspondiente. `job-114` pasó ambos perfiles; para el perfil 2k observó `2000` respuestas exitosas, `errors=0`, readiness `200` y métricas locales registradas únicamente como evidencia de esa ejecución.
 
 **Evidencia pendiente:** capacidad/TPS de producción, locks, contención, outbox, DLQ, reconciliación, recuperación, CPU/memoria y metodología con hardware. Este slice no mide ni afirma 1M TPS, SLO/SLI ni garantías no observadas.
 
@@ -121,7 +121,7 @@ Los cinco servicios exponen `/health/live` y `/health/ready`, Compose tiene heal
 
 **Límites explícitos:** este slice no implementa OpenTelemetry, W3C `traceparent`, collectors, Jaeger, SLO/SLI, monitoreo productivo ni evidencia de rendimiento no medida. Los commits de filas sin un hash existente permanecen como `Pendiente`; no se inventan commits ni pruebas.
 
-**Evidencia de reconciliación:** la matriz y el checker fueron actualizados para incluir los slices actuales P6, P7 HTTP y P8 readiness/observabilidad/health-contract. La ejecución Docker del validador debe volver a observarse para este candidato; no convierte P1-P9 en cumplimiento total ni implementa tracing distribuido.
+**Evidencia de reconciliación:** la matriz y este documento fueron actualizados para reflejar `job-105` en la consulta pública receptora de P2 y `fe9da02`/`job-114` en los perfiles P9 baseline/2k. La ejecución Docker del validador debe volver a observarse para este candidato; no convierte P1-P9 en cumplimiento total ni implementa tracing distribuido.
 
 ## Orden de ejecución
 
