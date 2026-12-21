@@ -1,13 +1,12 @@
 openapi: 3.1.0
 info: {title: CholoPay Bank Core API, version: 0.2.0, description: "API bancaria de participante sintético; cada banco se despliega de forma independiente. Los errores conservan un código estable en error y un mensaje humano en español en message."}
 servers: [{url: http://localhost:8081}]
-security: [{bearerAuth: []}]
 paths:
   /health/live: {get: {security: [], responses: {'200': {description: Activo}}}}
   /health/ready: {get: {security: [], responses: {'200': {description: Listo}, '503': {description: No está listo}}}}
   /v1/customers:
     post:
-      security: [{bearerAuth: []}]
+      security: [{adminBearer: []}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerCreate'}}}}
       responses:
         '201': {description: Cliente y token sintéticos creados, content: {application/json: {schema: {$ref: '#/components/schemas/CustomerCreated'}}}}
@@ -67,18 +66,15 @@ paths:
         '404': {description: Cuenta inaccesible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/transfers/internal:
     post:
+      summary: Transferencia interna administrativa; requiere exactamente Bearer BANK_API_TOKEN
+      security: [{adminBearer: []}]
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TransferInput'}}}}
       responses: {'202': {description: Aceptado}, '409': {description: Conflicto de idempotencia}, '422': {description: Rechazado}}
-  /v1/transfers/interbank:
-    post:
-      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TransferInput'}}}}
-      responses: {'202': {description: Aceptado; no es prueba de liquidación}, '409': {description: Conflicto}}
   /v1/participants/{participantId}:
     get:
       summary: Consultar la identidad sintética del participante configurado
-      security: [{bearerAuth: []}]
+      security: [{adminBearer: []}]
       parameters: [{in: path, name: participantId, required: true, schema: {type: string}}]
       responses:
         '200': {description: Identidad y metadatos sintéticos del banco, content: {application/json: {schema: {$ref: '#/components/schemas/Participant'}}}}
@@ -87,7 +83,7 @@ paths:
         '503': {description: Configuración bancaria incompleta, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/participants/{participantId}/obligations/{obligationId}/payment-intents:
     post:
-      security: [{bearerAuth: []}]
+      security: [{adminBearer: []}]
       parameters:
         - {in: path, name: participantId, required: true, schema: {type: string}}
         - {in: path, name: obligationId, required: true, schema: {type: string}}
@@ -104,7 +100,7 @@ paths:
         '502': {description: Gateway no disponible o no autenticado, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   /v1/obligations/{obligationId}/payment-intents:
     post:
-      security: [{bearerAuth: []}]
+      security: [{adminBearer: []}]
       parameters:
         - {in: path, name: obligationId, required: true, schema: {type: string}}
         - {in: header, name: Idempotency-Key, required: true, schema: {type: string}}
@@ -219,7 +215,10 @@ paths:
         '200': {description: QR aceptado, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerification'}}}}
         '409': {description: QR inválido, expirado o ya utilizado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
 components:
-  securitySchemes: {bearerAuth: {type: http, scheme: bearer}}
+  securitySchemes:
+    adminBearer: {type: http, scheme: bearer, bearerFormat: BANK_API_TOKEN, description: Token administrativo exacto configurado en BANK_API_TOKEN}
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: synthetic-customer-token, description: Token sintético de cliente; no autoriza operaciones administrativas}
+    customerBearer: {type: http, scheme: bearer, bearerFormat: synthetic-customer-token, description: Alias explícito del token sintético de cliente}
   schemas:
     CustomerCreate: {type: object, required: [synthetic_reference], properties: {synthetic_reference: {type: string, maxLength: 160}}}
     Participant: {type: object, required: [participant_id, metadata], properties: {participant_id: {type: string}, metadata: {type: object, required: [environment, status], properties: {environment: {type: string, const: synthetic}, status: {type: string, const: ACTIVE}}}}}

@@ -92,7 +92,12 @@ public class ObligationPaymentController {
 
     private boolean configured() { return persistentService != null && bankApiToken != null && !bankApiToken.isBlank(); }
     private String participantId() { return participantId; }
-    private String customerToken(String authorization) { if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7) throw new SecurityException(); return authorization.substring(7); }
+    private String customerToken(String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7) throw new SecurityException();
+        String token = authorization.substring(7);
+        if (token.equals(bankApiToken)) throw new SecurityException();
+        return token;
+    }
     private ResponseEntity<Problem> problem(int status, String code, String detail) {
         String title = switch (code) {
             case "configuration_missing" -> "Configuración no disponible";

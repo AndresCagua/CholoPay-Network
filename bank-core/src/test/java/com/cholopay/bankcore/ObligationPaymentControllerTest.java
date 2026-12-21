@@ -53,16 +53,37 @@ class ObligationPaymentControllerTest {
     }
 
     @Test
-    void publicPaymentIntentEndpointsRequireCustomerTokenAndPreserveProblemDetails() throws Exception {
+    void rejectsAdministrativeTokenOnRetrieveAndPreservesCustomerBearerBehavior() throws Exception {
         JdbcObligationPaymentService persistent = mock(JdbcObligationPaymentService.class);
         UUID paymentId = UUID.randomUUID();
         MockMvc publicMvc = MockMvcBuilders.standaloneSetup(new ObligationPaymentController(persistent, service, "bank-token", "COSTA")).build();
+        publicMvc.perform(get("/v1/payment-intents/" + paymentId).header("Authorization", "Bearer bank-token"))
+                .andExpect(status().isUnauthorized()).andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.code").value("unauthorized"));
+        verifyNoInteractions(persistent);
         publicMvc.perform(get("/v1/payment-intents/" + paymentId))
                 .andExpect(status().isUnauthorized()).andExpect(content().contentTypeCompatibleWith("application/problem+json"))
                 .andExpect(jsonPath("$.code").value("unauthorized"));
         when(persistent.retrieve(eq("COSTA"), eq("customer-token"), eq(paymentId))).thenReturn(Map.of("payment_intent_id", paymentId, "status", "APPLIED"));
         publicMvc.perform(get("/v1/payment-intents/" + paymentId).header("Authorization", "Bearer customer-token"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPLIED"));
+    }
+
+    @Test
+    void rejectsAdministrativeTokenOnRefundAndPreservesCustomerBearerBehavior() throws Exception {
+        JdbcObligationPaymentService persistent = mock(JdbcObligationPaymentService.class);
+        UUID paymentId = UUID.randomUUID();
+        MockMvc publicMvc = MockMvcBuilders.standaloneSetup(new ObligationPaymentController(persistent, service, "bank-token", "COSTA")).build();
+        publicMvc.perform(post("/v1/payment-intents/" + paymentId + "/refunds")
+                        .header("Authorization", "Bearer bank-token").header("Idempotency-Key", "refund-1"))
+                .andExpect(status().isUnauthorized()).andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.code").value("unauthorized"));
+        verifyNoInteractions(persistent);
+        when(persistent.refund(eq("COSTA"), eq("customer-token"), eq(paymentId), eq("refund-1"), isNull()))
+                .thenReturn(Map.of("refund_id", UUID.randomUUID(), "payment_intent_id", paymentId, "status", "SUCCEEDED"));
+        publicMvc.perform(post("/v1/payment-intents/" + paymentId + "/refunds")
+                        .header("Authorization", "Bearer customer-token").header("Idempotency-Key", "refund-1"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("SUCCEEDED"));
     }
 
     @Test
