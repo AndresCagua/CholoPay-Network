@@ -54,7 +54,7 @@ paths:
   /v1/webhook-endpoints/{id}/events:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
-      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}}
+      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}, '429': {$ref: '#/components/responses/RateLimited'}}
   /v1/webhook-endpoints/{id}/deliveries:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]

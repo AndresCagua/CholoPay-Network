@@ -108,12 +108,24 @@ def _gateway_error(error: HTTPError) -> tuple[int, dict[str, Any], dict[str, str
     if error.code != HTTPStatus.TOO_MANY_REQUESTS:
         return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}, {}
     try:
-        body = json.loads(error.read())
+        candidate = json.loads(error.read())
     except (ValueError, json.JSONDecodeError):
-        body = {"error": "rate_limited", "message": "La pasarela limitó temporalmente la mutación"}
+        candidate = None
+    if (
+        not isinstance(candidate, dict)
+        or not isinstance(candidate.get("error"), str)
+        or not isinstance(candidate.get("message"), str)
+        or not candidate["error"]
+        or not candidate["message"]
+    ):
+        candidate = {"error": "rate_limited", "message": "La pasarela limitó temporalmente la mutación"}
     retry_after = error.headers.get("Retry-After")
-    headers = {"Retry-After": retry_after} if retry_after else {}
-    return HTTPStatus.TOO_MANY_REQUESTS, body, headers
+    try:
+        retry_seconds = int(retry_after or "")
+    except ValueError:
+        retry_seconds = 0
+    headers = {"Retry-After": str(retry_seconds)} if retry_seconds >= 1 else {}
+    return HTTPStatus.TOO_MANY_REQUESTS, candidate, headers
 
 
 def gateway_create_intent(amount_minor: int, order_id: str, idempotency_key: str) -> tuple[int, dict[str, Any], dict[str, str]]:

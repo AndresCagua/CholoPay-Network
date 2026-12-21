@@ -37,6 +37,7 @@ class CommerceFlowTest(unittest.TestCase):
 
     def setUp(self):
         app.STORE = app.CommerceStore()
+        app.GATEWAY_URL = ""
         app.GATEWAY_ADAPTER = "synthetic"
 
     @classmethod
@@ -66,6 +67,8 @@ class CommerceFlowTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2)
+        self.addCleanup(setattr, app, "GATEWAY_URL", "")
+        self.addCleanup(setattr, app, "GATEWAY_ADAPTER", "synthetic")
         app.GATEWAY_URL = f"http://127.0.0.1:{server.server_port}"
         app.GATEWAY_ADAPTER = "http"
         return server
@@ -162,6 +165,16 @@ class CommerceFlowTest(unittest.TestCase):
         status, confirmed = self.request("POST", f"/v1/checkouts/{checkout['id']}/confirm", {}, {"Idempotency-Key": "http-confirm-429"})
         self.assertEqual(status, 200)
         self.assertEqual(confirmed["payment_status"], "succeeded")
+
+    def test_http_gateway_429_normaliza_cuerpo_y_reject_after_invalidos(self):
+        _, cart = self.request("POST", "/v1/carts", {})
+        self.request("POST", f"/v1/carts/{cart['id']}/items", {"sku": "demo-coffee", "quantity": 1})
+        self.gateway_stub([(429, ["respuesta invalida"], "no-entero")])
+
+        status, headers, error = self.request_with_headers("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-invalid-429"})
+        self.assertEqual(status, 429)
+        self.assertEqual(error, {"error": "rate_limited", "message": "La pasarela limitó temporalmente la mutación"})
+        self.assertNotIn("Retry-After", headers)
 
     def test_checkout_rejects_conflicting_idempotency_reuse(self):
         app.GATEWAY_ADAPTER = "synthetic"
