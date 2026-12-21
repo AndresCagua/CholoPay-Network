@@ -53,12 +53,14 @@ paths:
     post: {responses: {'201': {description: Endpoint registrado con secreto mostrado una sola vez}, '429': {$ref: '#/components/responses/RateLimited'}}}
   /v1/webhook-endpoints/{id}/events:
     post:
+      security: []
+      summary: Recibir evento firmado por el endpoint; no usa clave API ni límite por clave
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
-      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}, '429': {$ref: '#/components/responses/RateLimited'}}
+      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}}
   /v1/webhook-endpoints/{id}/deliveries:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
-      responses: {'202': {description: Entrega sintética aceptada o reintento programado}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
+      responses: {'202': {description: Entrega sintética aceptada; los reintentos posteriores siguen a cargo del cliente}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
 components:
   responses:
     RateLimited:
