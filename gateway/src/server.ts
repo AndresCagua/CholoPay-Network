@@ -37,7 +37,8 @@ type Refund = {
 };
 type IdempotentResponse = { payload: string; status: number; body: Record<string, unknown> };
 type WebhookEndpoint = { id: string; url: string; secret: string; replayedSignatures: Set<string> };
-type WebhookDelivery = { endpointId: string; eventId: string; attempt: number; event: Record<string, unknown>; deadLettered?: boolean };
+type WebhookDeliveryStatus = 'pending' | 'retry_scheduled' | 'delivered' | 'dead_lettered' | 'recovered';
+type WebhookDelivery = { endpointId: string; eventId: string; attempt: number; event: Record<string, unknown>; status: WebhookDeliveryStatus };
 const MAX_WEBHOOK_ATTEMPTS = 3;
 const MAX_DLQ_ENTRIES = 100;
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
@@ -58,8 +59,15 @@ const placeholderRoutes: Array<{ method: string; pattern: RegExp; scope: Scope; 
   { method: 'POST', pattern: /^\/v1\/refunds$/, scope: 'payment:write', route: 'POST /v1/refunds' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/events$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/events', authRequired: false },
+  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+$/, scope: 'webhook:write', route: 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}' },
+  { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+\/retry$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry' },
+  { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+\/recover$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries' },
 ];
+
+function decodePathSegment(value: string): string | undefined {
+  try { return decodeURIComponent(value); } catch { return undefined; }
+}
 
 function sendJson(response: ServerResponse, status: number, body: Record<string, unknown>): void {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -164,6 +172,7 @@ export function createServer(options: GatewayOptions = {}): Server {
   const webhookEndpoints = new Map<string, WebhookEndpoint>();
   const webhookDeliveries = new Map<string, WebhookDelivery>();
   const deadLetterQueue: WebhookDelivery[] = [];
+  const webhookOperationIdempotency = new Map<string, IdempotentResponse>();
   const ledgerBoundary = 'Esta pasarela nunca escribe saldos ni diarios.';
   const rateLimitMaxRequests = positiveInteger(options.rateLimitMaxRequests, environmentPositiveInteger('RATE_LIMIT_MAX_REQUESTS', 2));
   const rateLimitWindowSeconds = positiveInteger(options.rateLimitWindowSeconds, environmentPositiveInteger('RATE_LIMIT_WINDOW_SECONDS', 60));
@@ -388,6 +397,76 @@ export function createServer(options: GatewayOptions = {}): Server {
       return;
     }
 
+    if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}') {
+      if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      const eventId = decodePathSegment(segments[5] ?? '');
+      if (!eventId) return sendJson(response, 400, errorBody('invalid_request', 'El identificador de evento no está codificado correctamente'));
+      const delivery = webhookDeliveries.get(`${endpoint.id}:${eventId}`);
+      if (!delivery) return sendJson(response, 404, errorBody('not_found', 'Entrega de webhook no encontrada'));
+      sendJson(response, 200, {
+        object: 'webhook_delivery', endpoint_id: delivery.endpointId, event_id: delivery.eventId,
+        status: delivery.status, attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS,
+        event: delivery.event, ledger_boundary: ledgerBoundary,
+      });
+      return;
+    }
+
+    if (route.route === 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry' || route.route === 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover') {
+      if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      const eventId = decodePathSegment(segments[5] ?? '');
+      if (!eventId) return sendJson(response, 400, errorBody('invalid_request', 'El identificador de evento no está codificado correctamente'));
+      const deliveryKey = `${endpoint.id}:${eventId}`;
+      const delivery = webhookDeliveries.get(deliveryKey);
+      if (!delivery) return sendJson(response, 404, errorBody('not_found', 'Entrega de webhook no encontrada'));
+      const operation = route.route.endsWith('/retry') ? 'retry' : 'recover';
+      const idempotencyKey = idempotencyKeyFrom(request);
+      if (!idempotencyKey) return sendJson(response, 400, errorBody('invalid_request', 'Se requiere la cabecera Idempotency-Key'));
+      const operationId = `webhook:${operation}:${deliveryKey}:${idempotencyKey}`;
+      const payload = canonicalize({ event_id: eventId, operation });
+      const previous = webhookOperationIdempotency.get(operationId);
+      if (previous) {
+        if (previous.payload !== payload) return sendJson(response, 409, errorBody('idempotency_key_conflict', 'Idempotency-Key ya se usó con una carga diferente'));
+        return sendJson(response, previous.status, previous.body);
+      }
+      if (operation === 'retry' && delivery.status !== 'pending' && delivery.status !== 'retry_scheduled') {
+        return sendJson(response, 409, errorBody('invalid_state', 'Solo se pueden reintentar entregas pendientes'));
+      }
+      if (operation === 'recover' && delivery.status !== 'dead_lettered') {
+        return sendJson(response, 409, errorBody('invalid_state', 'Solo se pueden recuperar entregas en mensajes muertos'));
+      }
+      const apiKey = apiKeyFrom(request);
+      if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+      const limit = allowMutationRequest(apiKey);
+      if (!limit.allowed) {
+        response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+        response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+        return;
+      }
+      let resultBody: Record<string, unknown>;
+      if (operation === 'recover') {
+        const queued = deadLetterQueue.findIndex((entry) => entry === delivery);
+        if (queued < 0) return sendJson(response, 409, errorBody('invalid_state', 'La entrega no está presente en la cola de mensajes muertos'));
+        deadLetterQueue.splice(queued, 1);
+        delivery.status = 'recovered';
+        resultBody = { status: 'recovered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
+      } else {
+        if (delivery.attempt >= MAX_WEBHOOK_ATTEMPTS) {
+          if (deadLetterQueue.length >= MAX_DLQ_ENTRIES) return sendJson(response, 503, errorBody('dlq_full', 'La cola de mensajes muertos del webhook está llena'));
+          delivery.status = 'dead_lettered';
+          if (!deadLetterQueue.includes(delivery)) deadLetterQueue.push(delivery);
+          resultBody = { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
+        } else {
+          delivery.attempt += 1;
+          delivery.status = 'retry_scheduled';
+          resultBody = { status: 'retry_scheduled', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS };
+        }
+      }
+      const result = { status: 202, body: resultBody, payload };
+      webhookOperationIdempotency.set(operationId, result);
+      sendJson(response, result.status, result.body);
+      return;
+    }
+
     if (route.route === 'POST /v1/webhook-endpoints/{id}/deliveries') {
       if (!endpoint) {
         sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
@@ -406,8 +485,8 @@ export function createServer(options: GatewayOptions = {}): Server {
         return;
       }
       const deliveryKey = `${endpoint.id}:${eventId}`;
-      const delivery = webhookDeliveries.get(deliveryKey) ?? { endpointId: endpoint.id, eventId, attempt: 0, event };
-      if (delivery.deadLettered) {
+      const delivery = webhookDeliveries.get(deliveryKey) ?? { endpointId: endpoint.id, eventId, attempt: 0, event, status: 'pending' as WebhookDeliveryStatus };
+      if (delivery.status === 'dead_lettered') {
         sendJson(response, 202, { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length });
         return;
       }
@@ -419,13 +498,19 @@ export function createServer(options: GatewayOptions = {}): Server {
         response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
         return;
       }
+      if (delivery.status === 'recovered') {
+        sendJson(response, 409, errorBody('invalid_state', 'La entrega fue recuperada como evidencia y no puede continuar sin una nueva entrega'));
+        return;
+      }
       delivery.attempt += 1;
       webhookDeliveries.set(deliveryKey, delivery);
       if (input.outcome === 'success') {
+        delivery.status = 'delivered';
         sendJson(response, 202, { status: 'delivered', attempt: delivery.attempt });
         return;
       }
       if (delivery.attempt < MAX_WEBHOOK_ATTEMPTS) {
+        delivery.status = 'retry_scheduled';
         sendJson(response, 202, { status: 'retry_scheduled', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS });
         return;
       }
@@ -433,7 +518,7 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 503, errorBody('dlq_full', 'La cola de mensajes muertos del webhook está llena'));
         return;
       }
-      delivery.deadLettered = true;
+      delivery.status = 'dead_lettered';
       deadLetterQueue.push(delivery);
       sendJson(response, 202, { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length });
       return;
