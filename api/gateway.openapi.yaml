@@ -18,7 +18,7 @@ paths:
       summary: Pago sintético de obligación de utilities o tránsito
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BillPaymentCreate'}}}}
-      responses: {'201': {description: Aplicado por CholoServicios}, '202': {description: Facturador no disponible o aplicación pendiente}, '409': {description: El payload difiere para la clave}, '422': {description: Participante o factura no compatibles}}
+      responses: {'201': {description: Aplicado por CholoServicios}, '202': {description: Facturador no disponible o aplicación pendiente}, '409': {description: El payload difiere para la clave}, '422': {description: Participante o factura no compatibles}, '429': {$ref: '#/components/responses/RateLimited'}}
   /v1/bill-payments/{id}:
     get:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
@@ -26,7 +26,7 @@ paths:
   /v1/bill-payments/{id}/apply:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}, {in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
-      responses: {'201': {description: Aplicado}, '202': {description: Sigue no disponible}}
+      responses: {'201': {description: Aplicado}, '202': {description: Sigue no disponible}, '429': {$ref: '#/components/responses/RateLimited'}}
   /v1/payment-intents:
     post:
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
@@ -34,15 +34,7 @@ paths:
       responses:
         '201': {description: Creado}
         '409': {description: El payload difiere para la clave}
-        '429':
-          description: Se excedió el límite local sintético por clave API
-          headers:
-            Retry-After:
-              description: Segundos enteros hasta el siguiente intento permitido
-              schema: {type: integer, minimum: 1}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Error'}
+        '429': {$ref: '#/components/responses/RateLimited'}
   /v1/payment-intents/{id}:
     get:
       parameters: [{in: path, name: id, required: true, schema: {type: string, format: uuid}}]
@@ -50,16 +42,34 @@ paths:
   /v1/payment-intents/{id}/confirm:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}, {in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
-      responses: {'200': {description: Confirmación sintética; la redirección del navegador no es prueba}, '409': {description: Estado inválido}}
+      responses: {'200': {description: Confirmación sintética; la redirección del navegador no es prueba}, '409': {description: Estado inválido}, '429': {$ref: '#/components/responses/RateLimited'}}
   /v1/refunds:
     post:
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RefundCreate'}}}}
-      responses: {'201': {description: Reembolso sintético total}, '400': {description: Solicitud inválida}, '409': {description: El intent no tuvo éxito o hay conflictos de clave/reembolso}, '422': {description: Reembolso parcial o con moneda incompatible}}
+      responses: {'201': {description: Reembolso sintético total}, '400': {description: Solicitud inválida}, '409': {description: El intent no tuvo éxito o hay conflictos de clave/reembolso}, '422': {description: Reembolso parcial o con moneda incompatible}, '429': {$ref: '#/components/responses/RateLimited'}}
 
   /v1/webhook-endpoints:
-    post: {responses: {'201': {description: Endpoint registrado con secreto mostrado una sola vez}}}
+    post: {responses: {'201': {description: Endpoint registrado con secreto mostrado una sola vez}, '429': {$ref: '#/components/responses/RateLimited'}}}
+  /v1/webhook-endpoints/{id}/events:
+    post:
+      parameters: [{in: path, name: id, required: true, schema: {type: string}}]
+      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}}
+  /v1/webhook-endpoints/{id}/deliveries:
+    post:
+      parameters: [{in: path, name: id, required: true, schema: {type: string}}]
+      responses: {'202': {description: Entrega sintética aceptada o reintento programado}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
 components:
+  responses:
+    RateLimited:
+      description: Se excedió el límite local sintético por clave API; la solicitud no mutó estado
+      headers:
+        Retry-After:
+          description: Segundos enteros hasta el siguiente intento permitido
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
   securitySchemes: {apiKey: {type: apiKey, in: header, name: X-Api-Key}}
   schemas:
     Error:
