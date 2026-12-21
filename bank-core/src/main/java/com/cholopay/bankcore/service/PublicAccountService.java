@@ -10,6 +10,7 @@ import java.util.UUID;
 public interface PublicAccountService {
     OnboardedCustomer onboard(String participantId, String syntheticReference);
     List<PublicAccount> accounts(String participantId, String customerToken);
+    PublicAccount provisionAccount(String participantId, String customerToken);
     PublicBalance balance(String participantId, String customerToken, UUID accountId);
 
     default PublicLedgerPage<PublicMovement> movements(String participantId, String customerToken, UUID accountId, int limit, String cursor) {

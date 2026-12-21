@@ -40,8 +40,11 @@ public class PublicTransferController {
         if (key == null || key.isBlank()) return problem(400, "missing_idempotency_key", "la clave de idempotencia es obligatoria");
         if (request == null) return problem(400, "invalid_transfer", "la solicitud de transferencia es obligatoria");
         try {
+            UUID correlationId = request.correlationId() == null
+                    ? UUID.nameUUIDFromBytes(("public-correlation:" + key).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    : request.correlationId();
             Journal journal = service.transferForCustomer(participantId, customerToken, request.sourceAccountId(),
-                    request.destinationAccountId(), request.amountMinor(), request.currency(), key, request.correlationId());
+                    request.destinationAccountId(), request.amountMinor(), request.currency(), key, correlationId);
             return ResponseEntity.accepted().body(new TransferResponse(journal.transactionId(), journal.id(), "COMPLETED"));
         } catch (SecurityException e) {
             return problem(401, "unauthorized", "la autorización del cliente no es válida");
@@ -83,4 +86,9 @@ public class PublicTransferController {
     public record TransferResponse(@com.fasterxml.jackson.annotation.JsonProperty("transaction_id") UUID transactionId,
                                    @com.fasterxml.jackson.annotation.JsonProperty("journal_id") UUID journalId, String state) {}
     public record Problem(String type, String title, int status, String detail, String code) {}
+
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    ResponseEntity<Problem> malformedJson(org.springframework.http.converter.HttpMessageNotReadableException ignored) {
+        return problem(400, "invalid_transfer", "el JSON de la transferencia no es válido");
+    }
 }

@@ -51,6 +51,26 @@ class PublicTransferControllerTest {
     }
 
     @Test
+    void malformedJsonReturnsProblemDetails() throws Exception {
+        mvc.perform(post("/v1/transfers").header("Authorization", "Bearer customer-token")
+                        .header("Idempotency-Key", "public-malformed").contentType("application/json").content("{not-json"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_transfer"))
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
+    void omittedCorrelationIdIsGenerated() throws Exception {
+        UUID transaction = UUID.randomUUID(), journal = UUID.randomUUID();
+        when(service.transferForCustomer(eq("BANCO_SIERRA"), eq("customer-token"), eq(source), eq(destination), eq(25L), eq("USD"), eq("public-generated"), any(UUID.class)))
+                .thenReturn(new Journal(journal, transaction, "public-generated", UUID.randomUUID(),
+                        List.of(new LedgerEntry(source, 25, LedgerEntry.Direction.DEBIT, "USD"),
+                                new LedgerEntry(destination, 25, LedgerEntry.Direction.CREDIT, "USD")), Instant.now()));
+        String noCorrelation = "{\"sourceAccountId\":\"" + source + "\",\"destinationAccountId\":\"" + destination + "\",\"amountMinor\":25,\"currency\":\"USD\"}";
+        mvc.perform(post("/v1/transfers").header("Authorization", "Bearer customer-token").header("Idempotency-Key", "public-generated")
+                        .contentType("application/json").content(noCorrelation)).andExpect(status().isAccepted());
+    }
+
+    @Test
     void mapsValidationAndConflictToProblemDetails() throws Exception {
         when(service.transferForCustomer(any(), any(), any(), any(), anyLong(), any(), any(), any()))
                 .thenThrow(new IllegalArgumentException("la moneda debe ser USD"));

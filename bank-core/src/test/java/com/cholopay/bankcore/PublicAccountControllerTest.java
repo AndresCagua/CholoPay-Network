@@ -53,6 +53,14 @@ class PublicAccountControllerTest {
     }
 
     @Test
+    void customerCanProvisionAdditionalOwnedUsdAccount() throws Exception {
+        mvc.perform(post("/v1/accounts").header("Authorization", "Bearer customer-token"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.currency").value("USD"));
+        mvc.perform(post("/v1/accounts").header("Authorization", "Bearer bank-token"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void listingAndBalanceUseCustomerTokenAndDoNotCrossAccount() throws Exception {
         mvc.perform(get("/v1/accounts")).andExpect(status().isUnauthorized());
         mvc.perform(get("/v1/accounts").header("Authorization", "Bearer customer-token"))
@@ -66,6 +74,10 @@ class PublicAccountControllerTest {
     private class FakeService implements PublicAccountService {
         public OnboardedCustomer onboard(String participantId, String reference) {
             return new OnboardedCustomer(UUID.randomUUID(), reference, "customer-token", List.of(new PublicAccount(own, "USD", 1000, 900)));
+        }
+        public PublicAccount provisionAccount(String participantId, String token) {
+            if (!"customer-token".equals(token)) throw new SecurityException();
+            return new PublicAccount(UUID.randomUUID(), "USD", 0, 0);
         }
         public List<PublicAccount> accounts(String participantId, String token) {
             if (!"customer-token".equals(token)) throw new SecurityException();

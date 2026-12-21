@@ -119,6 +119,13 @@ public class PublicAccountController {
         }
     }
 
+    @PostMapping("/accounts")
+    public ResponseEntity<?> provisionAccount(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        if (!configured()) return ResponseEntity.status(503).body(error("configuration_missing", "la configuración bancaria no está disponible"));
+        try { return ResponseEntity.status(201).body(service.provisionAccount(participantId, customerToken(authorization))); }
+        catch (SecurityException unauthorized) { return ResponseEntity.status(401).body(error("unauthorized", "la autorización del cliente no es válida")); }
+    }
+
     @GetMapping("/accounts")
     public ResponseEntity<?> accounts(@RequestHeader(value = "Authorization", required = false) String authorization) {
         if (!configured()) return ResponseEntity.status(503).body(error("configuration_missing", "la configuración bancaria no está disponible"));
@@ -148,4 +155,14 @@ public class PublicAccountController {
     private static ErrorResponse error(String error, String message) { return new ErrorResponse(error, message); }
     public record CustomerRequest(@JsonProperty("synthetic_reference") String syntheticReference) {}
     public record ErrorResponse(String error, String message) {}
+
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    ResponseEntity<Problem> malformedJson(org.springframework.http.converter.HttpMessageNotReadableException ignored) {
+        return problem(400, "malformed_request", "el JSON de la solicitud no es válido");
+    }
+
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    ResponseEntity<Problem> malformedPath(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ignored) {
+        return problem(400, "malformed_request", "el identificador de la solicitud no es válido");
+    }
 }

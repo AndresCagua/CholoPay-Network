@@ -13,6 +13,13 @@ paths:
         '401': {description: Autorización bancaria ausente o inválida, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '422': {description: Datos sintéticos inválidos, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   /v1/accounts:
+    post:
+      summary: Provisionar una cuenta USD adicional propia
+      description: Crea una cuenta USD adicional para el cliente autenticado; no modifica las cuentas existentes.
+      security: [{bearerAuth: []}]
+      responses:
+        '201': {description: Cuenta propia creada, content: {application/json: {schema: {$ref: '#/components/schemas/Account'}}}}
+        '401': {description: Token del cliente ausente o inválido, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
     get:
       security: [{bearerAuth: []}]
       responses:
@@ -84,6 +91,7 @@ paths:
         '401': {description: Bearer sintético ausente, malformado o administrativo, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '404': {description: Cuenta no perteneciente al cliente autenticado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '409': {description: Conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '400': {description: JSON o UUID malformado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '422': {description: Fondos insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/participants/{participantId}:
     get:

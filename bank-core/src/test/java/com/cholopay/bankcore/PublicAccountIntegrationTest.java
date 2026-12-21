@@ -13,6 +13,8 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -30,13 +32,20 @@ class PublicAccountIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
+    private final List<UUID> createdCustomers = new ArrayList<>();
 
     @AfterEach
     void cleanup() {
-        jdbc.update("DELETE FROM journal_entry WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IS NOT NULL)");
-        jdbc.update("DELETE FROM journal WHERE id NOT IN (SELECT DISTINCT journal_id FROM journal_entry)");
-        jdbc.update("DELETE FROM ledger_account WHERE customer_id IS NOT NULL");
-        jdbc.update("DELETE FROM public_customer");
+        if (createdCustomers.isEmpty()) return;
+        String p = String.join(",", java.util.Collections.nCopies(createdCustomers.size(), "?"));
+        List<UUID> journals = jdbc.query("SELECT DISTINCT journal_id FROM journal_entry WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IN (" + p + "))", (rs, row) -> rs.getObject(1, UUID.class), createdCustomers.toArray());
+        jdbc.update("DELETE FROM journal_entry WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IN (" + p + "))", createdCustomers.toArray());
+        jdbc.update("DELETE FROM ledger_account WHERE customer_id IN (" + p + ")", createdCustomers.toArray());
+        if (!journals.isEmpty()) {
+            String jp = String.join(",", java.util.Collections.nCopies(journals.size(), "?"));
+            jdbc.update("DELETE FROM journal WHERE id IN (" + jp + ")", journals.toArray());
+        }
+        jdbc.update("DELETE FROM public_customer WHERE id IN (" + p + ")", createdCustomers.toArray());
     }
 
     @Test
@@ -50,6 +59,7 @@ class PublicAccountIntegrationTest {
                 .andExpect(jsonPath("$.accounts[0].account_id").exists())
                 .andReturn().getResponse().getContentAsString();
         JsonNode created = objectMapper.readTree(response);
+        createdCustomers.add(UUID.fromString(created.path("customer_id").asText()));
         String token = created.path("access_token").asText();
         UUID accountId = UUID.fromString(created.path("accounts").get(0).path("account_id").asText());
 
@@ -79,6 +89,7 @@ class PublicAccountIntegrationTest {
                         .contentType("application/json")
                         .content("{\"synthetic_reference\":\"" + reference + "\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        createdCustomers.add(UUID.fromString(created.path("customer_id").asText()));
         String token = created.path("access_token").asText();
         UUID accountId = UUID.fromString(created.path("accounts").get(0).path("account_id").asText());
         insertJournal(accountId, "movement-1", 10);
