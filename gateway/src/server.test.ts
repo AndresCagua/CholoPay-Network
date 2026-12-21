@@ -84,6 +84,62 @@ test('limita por API key después de autorizar, sin contar rechazos previos, y p
   }, { rateLimitMaxRequests: 1, rateLimitWindowSeconds: 60, clock: () => now });
 });
 
+test('aplica el límite a confirmaciones, pagos de facturas y webhooks sin mutar al rechazar', async () => {
+  let now = 1_000_000;
+  await withServer(async (baseUrl) => {
+    const create = await fetch(`${baseUrl}/v1/payment-intents`, {
+      method: 'POST',
+      headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Idempotency-Key': 'mutation-limit-create', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount_minor: 100, currency: 'USD', merchant_order_id: 'MUTATION-LIMIT' }),
+    });
+    const intent = await create.json() as { id: string };
+    const limitedConfirm = await fetch(`${baseUrl}/v1/payment-intents/${intent.id}/confirm`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Idempotency-Key': 'mutation-limit-confirm' },
+    });
+    assert.equal(limitedConfirm.status, 429);
+    assert.equal((await (await fetch(`${baseUrl}/v1/payment-intents/${intent.id}`, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_ro' } })).json() as { status: string }).status, 'requires_confirmation');
+
+    now += 60_000;
+    const confirmed = await fetch(`${baseUrl}/v1/payment-intents/${intent.id}/confirm`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Idempotency-Key': 'mutation-limit-confirm-ok' },
+    });
+    assert.equal(confirmed.status, 200);
+  }, { rateLimitMaxRequests: 1, rateLimitWindowSeconds: 60, clock: () => now });
+
+  await withServer(async (baseUrl) => {
+    const first = await fetch(`${baseUrl}/v1/webhook-endpoints`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://sandbox.local/webhooks/limit' }),
+    });
+    assert.equal(first.status, 201);
+    const limited = await fetch(`${baseUrl}/v1/webhook-endpoints`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://sandbox.local/webhooks/limit-2' }),
+    });
+    assert.equal(limited.status, 429);
+    assert.match(limited.headers.get('retry-after') ?? '', /^[1-9][0-9]*$/);
+  }, { rateLimitMaxRequests: 1 });
+
+  await withBiller(async (billerUrl) => {
+    await withServer(async (baseUrl) => {
+      const body = { participant_id: 'BANCO_COSTA', invoice_id: 'invoice-elec-2025-001', service: 'electricity', amount: '42.50', currency: 'USD' };
+      const first = await fetch(`${baseUrl}/v1/bill-payments`, {
+        method: 'POST',
+        headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Idempotency-Key': 'mutation-limit-bill-1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(first.status, 201);
+      const limited = await fetch(`${baseUrl}/v1/bill-payments`, {
+        method: 'POST',
+        headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Idempotency-Key': 'mutation-limit-bill-2', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(limited.status, 429);
+      assert.match(limited.headers.get('retry-after') ?? '', /^[1-9][0-9]*$/);
+    }, { billerBaseUrl: billerUrl, rateLimitMaxRequests: 1 });
+  });
+});
+
 test('crea y consulta una intención de pago sintética sin escribir diarios', async () => {
   await withServer(async (baseUrl) => {
     const headers = {
@@ -294,7 +350,7 @@ test('reembolsa solo intenciones exitosas y rechaza la reutilización conflictiv
     assert.deepEqual(await replay.json(), refund);
     const conflict = await fetch(`${baseUrl}/v1/refunds`, { method: 'POST', headers, body: JSON.stringify({ ...body, amount_minor: 800 }) });
     assert.equal(conflict.status, 409);
-  });
+  }, { rateLimitMaxRequests: 10 });
 });
 
 test('valida la entrada de la intención de pago y mantiene sin cambios el alcance de lectura', async () => {
@@ -312,7 +368,7 @@ test('valida la entrada de la intención de pago y mantiene sin cambios el alcan
       headers: { 'X-Api-Key': 'sk_sandbox_merchant_ro', 'Idempotency-Key': 'confirm' },
     });
     assert.equal(forbidden.status, 403);
-  });
+  }, { rateLimitMaxRequests: 10 });
 });
 
 test('registra un webhook sintético y acepta una vez una firma HMAC válida con marca de tiempo', async () => {
@@ -376,5 +432,5 @@ test('avanza reintentos sintéticos acotados y admite un fallo final en la DLQ e
     const replayedDeadLetter = await request();
     assert.equal(replayedDeadLetter.status, 202);
     assert.deepEqual(await replayedDeadLetter.json(), { status: 'dead_lettered', attempt: 3, max_attempts: 3, dlq_size: 1 });
-  });
+  }, { rateLimitMaxRequests: 10 });
 });

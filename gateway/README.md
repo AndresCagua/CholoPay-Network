@@ -22,7 +22,7 @@ Envía `X-Api-Key` en cada ruta protegida. Estas claves, exclusivas de desarroll
 | `sk_sandbox_merchant_rw` | `payment:read`, `payment:write`, `webhook:write` |
 | `sk_sandbox_merchant_ro` | `payment:read` |
 
-Las claves ausentes o desconocidas devuelven `401`; una clave conocida sin el alcance de la ruta devuelve `403`. Las claves se conservan en memoria y no deben usarse fuera del entorno aislado.
+Las claves ausentes o desconocidas devuelven `401`; una clave conocida sin el alcance de la ruta devuelve `403`. Las claves se conservan en memoria y no deben usarse fuera del entorno aislado. Las mutaciones públicas autenticadas (`POST`, incluidas facturación, confirmaciones, reembolsos y webhooks) comparten un límite local por API key; las lecturas y los endpoints de salud quedan fuera. El límite usa `RATE_LIMIT_MAX_REQUESTS` (por defecto `2`) y `RATE_LIMIT_WINDOW_SECONDS` (por defecto `60`), responde `429` con `{error,message}` y `Retry-After`, y no es distribuido ni una protección productiva.
 
 ## Intenciones de pago sintéticas
 

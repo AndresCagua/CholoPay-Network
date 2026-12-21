@@ -169,7 +169,7 @@ export function createServer(options: GatewayOptions = {}): Server {
   const rateLimitWindowSeconds = positiveInteger(options.rateLimitWindowSeconds, environmentPositiveInteger('RATE_LIMIT_WINDOW_SECONDS', 60));
   const clock = options.clock ?? (() => Date.now());
   const rateLimitBuckets = new Map<string, number[]>();
-  const allowPaymentIntentRequest = (apiKey: string): { allowed: true } | { allowed: false; retryAfter: number } => {
+  const allowMutationRequest = (apiKey: string): { allowed: true } | { allowed: false; retryAfter: number } => {
     const now = clock();
     const windowMilliseconds = rateLimitWindowSeconds * 1000;
     const recent = (rateLimitBuckets.get(apiKey) ?? []).filter((timestamp) => now - timestamp < windowMilliseconds);
@@ -256,6 +256,14 @@ export function createServer(options: GatewayOptions = {}): Server {
         if (!existing || !saved) return sendJson(response, 404, errorBody('not_found', 'Pago de factura no encontrado'));
         payment = existing;
         input = saved.request;
+        const apiKey = apiKeyFrom(request);
+        if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+        const limit = allowMutationRequest(apiKey);
+        if (!limit.allowed) {
+          response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+          response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+          return;
+        }
       } else {
         if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, errorBody('invalid_request', 'El cuerpo de la solicitud debe ser un objeto'));
         input = body as Record<string, unknown>;
@@ -275,6 +283,14 @@ export function createServer(options: GatewayOptions = {}): Server {
         if (previous) {
           if (previous.payload !== payload) return sendJson(response, 409, errorBody('idempotency_key_conflict', 'Idempotency-Key ya se usó con una carga diferente'));
           return sendJson(response, previous.payment.status === 'APPLIED' ? 201 : 202, previous.payment);
+        }
+        const apiKey = apiKeyFrom(request);
+        if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+        const limit = allowMutationRequest(apiKey);
+        if (!limit.allowed) {
+          response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+          response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+          return;
         }
         payment = { id: `bp_sandbox_${String(nextBillPaymentId++).padStart(8, '0')}`, object: 'bill_payment', participant_id: input.participant_id as string, biller, invoice_id: validUtilities ? input.invoice_id as string : undefined, obligation_id: validTransit ? input.obligation_id as string : undefined, amount: input.amount as string, currency: input.currency as string, status: 'PENDING_BILLER', ledger_boundary: ledgerBoundary };
         billPayments.set(payment.id, payment);
@@ -324,6 +340,14 @@ export function createServer(options: GatewayOptions = {}): Server {
       const input = body as Record<string, unknown>;
       if (!body || typeof body !== 'object' || Array.isArray(body) || typeof input.url !== 'string' || !/^https?:\/\/[^\s]+$/.test(input.url)) {
         sendJson(response, 400, errorBody('invalid_request', 'url debe ser un endpoint HTTP(S) sintético válido'));
+        return;
+      }
+      const apiKey = apiKeyFrom(request);
+      if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+      const limit = allowMutationRequest(apiKey);
+      if (!limit.allowed) {
+        response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+        response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
         return;
       }
       const id = `we_sandbox_${String(nextWebhookEndpointId).padStart(8, '0')}`;
@@ -387,6 +411,14 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 202, { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length });
         return;
       }
+      const apiKey = apiKeyFrom(request);
+      if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+      const limit = allowMutationRequest(apiKey);
+      if (!limit.allowed) {
+        response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+        response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+        return;
+      }
       delivery.attempt += 1;
       webhookDeliveries.set(deliveryKey, delivery);
       if (input.outcome === 'success') {
@@ -432,6 +464,14 @@ export function createServer(options: GatewayOptions = {}): Server {
         return sendJson(response, 422, errorBody('invalid_request', 'Solo se admite un reembolso completo en la moneda de la intención de pago'));
       }
       if (refundByIntent.has(intent.id)) return sendJson(response, 409, errorBody('refund_conflict', 'La intención de pago ya tiene un reembolso'));
+      const apiKey = apiKeyFrom(request);
+      if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+      const limit = allowMutationRequest(apiKey);
+      if (!limit.allowed) {
+        response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+        response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+        return;
+      }
       const refund: Refund = {
         id: `re_sandbox_${String(nextRefundId++).padStart(8, '0')}`,
         object: 'refund', payment_intent_id: intent.id, amount_minor: intent.amount_minor,
@@ -474,7 +514,7 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
         return;
       }
-      const limit = allowPaymentIntentRequest(apiKey);
+      const limit = allowMutationRequest(apiKey);
       if (!limit.allowed) {
         response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
         response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
@@ -523,6 +563,14 @@ export function createServer(options: GatewayOptions = {}): Server {
       }
       if (intent.status !== 'requires_confirmation') {
         sendJson(response, 409, errorBody('invalid_state', 'La intención de pago no se puede confirmar desde su estado actual'));
+        return;
+      }
+      const apiKey = apiKeyFrom(request);
+      if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+      const limit = allowMutationRequest(apiKey);
+      if (!limit.allowed) {
+        response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
+        response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
         return;
       }
       intent.status = 'succeeded';
