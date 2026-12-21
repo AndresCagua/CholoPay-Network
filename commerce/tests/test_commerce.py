@@ -1,10 +1,29 @@
 import json
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import app
+
+
+class Gateway429Handler(BaseHTTPRequestHandler):
+    responses = []
+
+    def do_POST(self):  # noqa: N802
+        status, body, retry_after = self.responses.pop(0)
+        encoded = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        if retry_after:
+            self.send_header("Retry-After", retry_after)
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def log_message(self, format, *args):
+        pass
 
 
 class CommerceFlowTest(unittest.TestCase):
@@ -18,6 +37,7 @@ class CommerceFlowTest(unittest.TestCase):
 
     def setUp(self):
         app.STORE = app.CommerceStore()
+        app.GATEWAY_URL = ""
         app.GATEWAY_ADAPTER = "synthetic"
 
     @classmethod
@@ -26,14 +46,32 @@ class CommerceFlowTest(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join(timeout=2)
 
-    def request(self, method, path, body=None, headers=None):
+    def request_with_headers(self, method, path, body=None, headers=None):
         data = json.dumps(body).encode() if body is not None else None
         request = Request(self.base + path, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
         try:
             with urlopen(request) as response:
-                return response.status, json.loads(response.read())
+                return response.status, dict(response.headers), json.loads(response.read())
         except HTTPError as error:
-            return error.code, json.loads(error.read())
+            return error.code, dict(error.headers), json.loads(error.read())
+
+    def request(self, method, path, body=None, headers=None):
+        status, _, body = self.request_with_headers(method, path, body, headers)
+        return status, body
+
+    def gateway_stub(self, responses):
+        Gateway429Handler.responses = list(responses)
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), Gateway429Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(setattr, app, "GATEWAY_URL", "")
+        self.addCleanup(setattr, app, "GATEWAY_ADAPTER", "synthetic")
+        app.GATEWAY_URL = f"http://127.0.0.1:{server.server_port}"
+        app.GATEWAY_ADAPTER = "http"
+        return server
 
     def test_catalog_cart_order_inventory_flow_is_observable(self):
         status, catalog = self.request("GET", "/v1/catalog")
@@ -87,6 +125,56 @@ class CommerceFlowTest(unittest.TestCase):
         status, replay = self.request("POST", f"/v1/checkouts/{checkout['id']}/confirm", {}, {"Idempotency-Key": "checkout-confirm-1"})
         self.assertEqual(status, 200)
         self.assertEqual(replay, succeeded)
+
+    def test_http_gateway_429_en_checkout_conserva_idempotencia_y_reintento(self):
+        _, cart = self.request("POST", "/v1/carts", {})
+        self.request("POST", f"/v1/carts/{cart['id']}/items", {"sku": "demo-coffee", "quantity": 1})
+        self.gateway_stub([
+            (429, {"error": "rate_limited", "message": "Espere antes de reintentar"}, "7"),
+            (201, {"id": "pi_http_1", "status": "requires_confirmation"}, ""),
+        ])
+
+        status, headers, error = self.request_with_headers("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-checkout-429"})
+        self.assertEqual(status, 429)
+        self.assertEqual(headers.get("Retry-After"), "7")
+        self.assertEqual(error, {"error": "rate_limited", "message": "Espere antes de reintentar"})
+        _, inventory = self.request("GET", "/v1/inventory")
+        self.assertEqual(inventory["items"]["demo-coffee"], 9)
+
+        status, checkout = self.request("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-checkout-429"})
+        self.assertEqual(status, 201)
+        self.assertEqual(checkout["payment_intent_id"], "pi_http_1")
+        status, replay = self.request("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-checkout-429"})
+        self.assertEqual(status, 200)
+        self.assertEqual(replay, checkout)
+
+    def test_http_gateway_429_en_confirmacion_conserva_checkout(self):
+        _, cart = self.request("POST", "/v1/carts", {})
+        self.request("POST", f"/v1/carts/{cart['id']}/items", {"sku": "demo-mug", "quantity": 1})
+        self.gateway_stub([
+            (201, {"id": "pi_http_2", "status": "requires_confirmation"}, ""),
+            (429, {"error": "rate_limited", "message": "Confirme más tarde"}, "11"),
+            (200, {"id": "pi_http_2", "status": "succeeded"}, ""),
+        ])
+        _, checkout = self.request("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-confirm-create"})
+
+        status, headers, error = self.request_with_headers("POST", f"/v1/checkouts/{checkout['id']}/confirm", {}, {"Idempotency-Key": "http-confirm-429"})
+        self.assertEqual(status, 429)
+        self.assertEqual(headers.get("Retry-After"), "11")
+        self.assertEqual(error["error"], "rate_limited")
+        status, confirmed = self.request("POST", f"/v1/checkouts/{checkout['id']}/confirm", {}, {"Idempotency-Key": "http-confirm-429"})
+        self.assertEqual(status, 200)
+        self.assertEqual(confirmed["payment_status"], "succeeded")
+
+    def test_http_gateway_429_normaliza_cuerpo_y_reject_after_invalidos(self):
+        _, cart = self.request("POST", "/v1/carts", {})
+        self.request("POST", f"/v1/carts/{cart['id']}/items", {"sku": "demo-coffee", "quantity": 1})
+        self.gateway_stub([(429, ["respuesta invalida"], "no-entero")])
+
+        status, headers, error = self.request_with_headers("POST", "/v1/checkout", {"cart_id": cart["id"]}, {"Idempotency-Key": "http-invalid-429"})
+        self.assertEqual(status, 429)
+        self.assertEqual(error, {"error": "rate_limited", "message": "La pasarela limitó temporalmente la mutación"})
+        self.assertNotIn("Retry-After", headers)
 
     def test_checkout_rejects_conflicting_idempotency_reuse(self):
         app.GATEWAY_ADAPTER = "synthetic"

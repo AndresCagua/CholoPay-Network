@@ -104,30 +104,58 @@ GATEWAY_URL = os.environ.get("GATEWAY_URL", "").rstrip("/")
 GATEWAY_ADAPTER = os.environ.get("GATEWAY_ADAPTER") or ("http" if GATEWAY_URL else "synthetic")
 
 
-def gateway_create_intent(amount_minor: int, order_id: str, idempotency_key: str) -> tuple[int, dict[str, Any]]:
+def _gateway_error(error: HTTPError) -> tuple[int, dict[str, Any], dict[str, str]]:
+    if error.code != HTTPStatus.TOO_MANY_REQUESTS:
+        return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}, {}
+    try:
+        candidate = json.loads(error.read())
+    except (ValueError, json.JSONDecodeError):
+        candidate = None
+    if (
+        not isinstance(candidate, dict)
+        or not isinstance(candidate.get("error"), str)
+        or not isinstance(candidate.get("message"), str)
+        or not candidate["error"]
+        or not candidate["message"]
+    ):
+        candidate = {"error": "rate_limited", "message": "La pasarela limitó temporalmente la mutación"}
+    retry_after = error.headers.get("Retry-After")
+    try:
+        retry_seconds = int(retry_after or "")
+    except ValueError:
+        retry_seconds = 0
+    headers = {"Retry-After": str(retry_seconds)} if retry_seconds >= 1 else {}
+    return HTTPStatus.TOO_MANY_REQUESTS, candidate, headers
+
+
+def gateway_create_intent(amount_minor: int, order_id: str, idempotency_key: str) -> tuple[int, dict[str, Any], dict[str, str]]:
     if GATEWAY_ADAPTER == "synthetic":
-        return HTTPStatus.CREATED, {"id": f"pi_synthetic_{uuid.uuid4().hex}", "status": "requires_confirmation", "amount_minor": amount_minor, "currency": "USD", "ledger_boundary": "El adaptador sintético de comercio nunca mueve dinero."}
+        return HTTPStatus.CREATED, {"id": f"pi_synthetic_{uuid.uuid4().hex}", "status": "requires_confirmation", "amount_minor": amount_minor, "currency": "USD", "ledger_boundary": "El adaptador sintético de comercio nunca mueve dinero."}, {}
     if not GATEWAY_URL:
-        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "gateway_not_configured"}
+        return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "gateway_not_configured"}, {}
     payload = json.dumps({"amount_minor": amount_minor, "currency": "USD", "merchant_order_id": order_id}).encode()
     request = Request(f"{GATEWAY_URL}/v1/payment-intents", data=payload, method="POST", headers={"Content-Type": "application/json", "X-Api-Key": os.environ.get("GATEWAY_API_KEY", "sk_sandbox_merchant_rw"), "Idempotency-Key": idempotency_key})
     try:
         with urlopen(request, timeout=2) as response:
-            return response.status, json.loads(response.read())
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
-        return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}
+            return response.status, json.loads(response.read()), {}
+    except HTTPError as error:
+        return _gateway_error(error)
+    except (URLError, TimeoutError, json.JSONDecodeError):
+        return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}, {}
 
 
-def gateway_confirm_intent(intent_id: str, idempotency_key: str) -> tuple[int, dict[str, Any]]:
+def gateway_confirm_intent(intent_id: str, idempotency_key: str) -> tuple[int, dict[str, Any], dict[str, str]]:
     if GATEWAY_ADAPTER == "synthetic":
-        return HTTPStatus.OK, {"id": intent_id, "status": "succeeded"}
+        return HTTPStatus.OK, {"id": intent_id, "status": "succeeded"}, {}
     payload = b"{}"
     request = Request(f"{GATEWAY_URL}/v1/payment-intents/{intent_id}/confirm", data=payload, method="POST", headers={"Content-Type": "application/json", "X-Api-Key": os.environ.get("GATEWAY_API_KEY", "sk_sandbox_merchant_rw"), "Idempotency-Key": idempotency_key})
     try:
         with urlopen(request, timeout=2) as response:
-            return response.status, json.loads(response.read())
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
-        return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}
+            return response.status, json.loads(response.read()), {}
+    except HTTPError as error:
+        return _gateway_error(error)
+    except (URLError, TimeoutError, json.JSONDecodeError):
+        return HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"}, {}
 
 
 STORE = CommerceStore()
@@ -136,10 +164,12 @@ STORE = CommerceStore()
 class CommerceHandler(BaseHTTPRequestHandler):
     server_version = "CholoPay-Commerce/0.1"
 
-    def _json(self, status: int, body: Any) -> None:
+    def _json(self, status: int, body: Any, headers: dict[str, str] | None = None) -> None:
         encoded = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -201,8 +231,10 @@ class CommerceHandler(BaseHTTPRequestHandler):
             status, order = STORE.create_order(cart_id, f"order:{key}")
             if status not in (HTTPStatus.CREATED, HTTPStatus.OK):
                 return self._json(status, order)
-            gateway_status, intent = gateway_create_intent(order["total_minor"], order["id"], f"checkout:{key}")
+            gateway_status, intent, gateway_headers = gateway_create_intent(order["total_minor"], order["id"], f"checkout:{key}")
             if gateway_status >= 400:
+                if gateway_status == HTTPStatus.TOO_MANY_REQUESTS:
+                    return self._json(gateway_status, intent, gateway_headers)
                 return self._json(HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"})
             checkout = {"id": f"co_sandbox_{uuid.uuid4().hex}", "order": order, "payment_intent_id": intent["id"], "payment_status": "succeeded" if intent.get("status") == "succeeded" else "pending", "synthetic": GATEWAY_ADAPTER == "synthetic"}
             with STORE._lock:
@@ -216,8 +248,10 @@ class CommerceHandler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.NOT_FOUND, {"error": "checkout_not_found"})
             if not key:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "idempotency_key_required"})
-            status, result = gateway_confirm_intent(checkout["payment_intent_id"], f"checkout-confirm:{key}")
+            status, result, gateway_headers = gateway_confirm_intent(checkout["payment_intent_id"], f"checkout-confirm:{key}")
             if status >= 400:
+                if status == HTTPStatus.TOO_MANY_REQUESTS:
+                    return self._json(status, result, gateway_headers)
                 return self._json(HTTPStatus.BAD_GATEWAY, {"error": "gateway_unavailable"})
             with STORE._lock:
                 checkout["payment_status"] = "succeeded" if result.get("status") == "succeeded" else "pending"
