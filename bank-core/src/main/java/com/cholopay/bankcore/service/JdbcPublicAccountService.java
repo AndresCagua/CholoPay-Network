@@ -57,6 +57,10 @@ public class JdbcPublicAccountService implements PublicAccountService {
                 accountId, participantId, tokenHash);
     }
 
+    public static final class AccountNotAccessibleException extends RuntimeException {
+        public AccountNotAccessibleException() { super("la cuenta no está disponible"); }
+    }
+
     private String verifiedToken(String token) {
         if (token == null || token.isBlank()) throw new SecurityException("la autorización del cliente no es válida");
         return hashToken(token);

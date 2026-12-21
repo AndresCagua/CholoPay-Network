@@ -30,6 +30,13 @@ def main():
     assert bank["openapi"] == "3.1.0"
     assert network["openapi"] == "3.1.0"
 
+    transfer = bank["paths"]["/v1/transfers"]["post"]
+    assert_security(transfer, [{"customerBearer": []}])
+    assert transfer["parameters"][0]["name"] == "Idempotency-Key"
+    assert transfer["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("PublicTransferInput")
+    assert ref(transfer, "PublicTransferResult")
+    assert_problem(transfer, [400, 401, 404, 409, 422])
+
     # T3 contract remains present.
     for path, method in [
         ("/v1/participants/{participantId}", "get"),

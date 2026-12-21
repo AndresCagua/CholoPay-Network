@@ -24,6 +24,25 @@ public class JdbcInternalTransferService {
     public JdbcInternalTransferService(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     @Transactional
+    public Journal transferForCustomer(String participantId, String customerToken, UUID sourceId, UUID destinationId,
+                                       long amountMinor, String currency, String idempotencyKey, UUID correlationId) {
+        if (participantId == null || participantId.isBlank() || customerToken == null || customerToken.isBlank()) {
+            throw new SecurityException("la autorización del cliente no es válida");
+        }
+        if (sourceId == null || destinationId == null) throw new IllegalArgumentException("las cuentas son obligatorias");
+        if (!"USD".equals(currency)) throw new IllegalArgumentException("la moneda debe ser USD");
+        if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
+        String tokenHash = JdbcPublicAccountService.hashToken(customerToken);
+        Integer owned = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ledger_account a
+                JOIN public_customer c ON c.id = a.customer_id
+                WHERE a.id IN (?, ?) AND c.participant_id = ? AND c.api_token_hash = ?
+                """, Integer.class, sourceId, destinationId, participantId, tokenHash);
+        if (owned == null || owned != 2) throw new JdbcPublicAccountService.AccountNotAccessibleException();
+        return transfer(sourceId, destinationId, amountMinor, idempotencyKey, correlationId);
+    }
+
+    @Transactional
     public Journal transfer(UUID sourceId, UUID destinationId, long amountMinor, String idempotencyKey, UUID correlationId) {
         if (amountMinor <= 0) throw new IllegalArgumentException("amount_minor debe ser positivo");
         if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
