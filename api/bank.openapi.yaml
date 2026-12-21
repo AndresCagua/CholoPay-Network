@@ -13,6 +13,13 @@ paths:
         '401': {description: Autorización bancaria ausente o inválida, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '422': {description: Datos sintéticos inválidos, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   /v1/accounts:
+    post:
+      summary: Provisionar una cuenta USD adicional propia
+      description: Crea una cuenta USD adicional para el cliente autenticado; no modifica las cuentas existentes.
+      security: [{bearerAuth: []}]
+      responses:
+        '201': {description: Cuenta propia creada, content: {application/json: {schema: {$ref: '#/components/schemas/Account'}}}}
+        '401': {description: Token del cliente ausente o inválido, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
     get:
       security: [{bearerAuth: []}]
       responses:
@@ -71,6 +78,21 @@ paths:
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TransferInput'}}}}
       responses: {'202': {description: Aceptado}, '409': {description: Conflicto de idempotencia}, '422': {description: Rechazado}}
+  /v1/transfers:
+    post:
+      summary: Transferencia intra-bancaria pública entre dos cuentas propias
+      description: Operación sintética customer-scoped; ambas cuentas deben pertenecer al cliente autenticado y al participante configurado. No representa interbank ni settlement.
+      security: [{customerBearer: []}]
+      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PublicTransferInput'}}}}
+      responses:
+        '202': {description: Transferencia completada atómicamente, content: {application/json: {schema: {$ref: '#/components/schemas/PublicTransferResult'}}}}
+        '400': {description: Importe, moneda, cuentas o clave inválidos, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '401': {description: Bearer sintético ausente, malformado o administrativo, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '404': {description: Cuenta no perteneciente al cliente autenticado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '409': {description: Conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '400': {description: JSON o UUID malformado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '422': {description: Fondos insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/participants/{participantId}:
     get:
       summary: Consultar la identidad sintética del participante configurado
@@ -238,6 +260,8 @@ components:
     Account: {type: object, required: [account_id, currency, balance_minor, available_balance_minor], properties: {account_id: {type: string, format: uuid}, currency: {type: string, const: USD}, balance_minor: {type: integer, format: int64}, available_balance_minor: {type: integer, format: int64}}}
     AccountBalance: {$ref: '#/components/schemas/Account'}
     TransferInput: {type: object, required: [source_account_id, amount_minor, currency], properties: {source_account_id: {type: string, format: uuid}, destination_account_ref: {type: string}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, correlation_id: {type: string, format: uuid}}}
+    PublicTransferInput: {type: object, required: [source_account_id, destination_account_id, amount_minor, currency], properties: {source_account_id: {type: string, format: uuid}, destination_account_id: {type: string, format: uuid}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, correlation_id: {type: string, format: uuid}}}
+    PublicTransferResult: {type: object, required: [transaction_id, journal_id, state], properties: {transaction_id: {type: string, format: uuid}, journal_id: {type: string, format: uuid}, state: {type: string, const: COMPLETED}}}
     ObligationPaymentInput: {type: object, required: [participant_id, source_account_id, biller, amount, currency], properties: {participant_id: {type: string}, participantId: {type: string}, source_account_id: {type: string, format: uuid}, sourceAccountId: {type: string, format: uuid, description: UUID sintético de cuenta; en electricidad sí respalda un débito local sintético}, biller: {type: string, enum: [utilities, transit]}, amount: {type: string}, currency: {type: string, enum: [USD, SYN]}, service: {type: string, enum: [electricity, water, internet, mobile, registration, traffic_fine]}, invoice_id: {type: string}, invoiceId: {type: string}}}
     ErrorResponse: {type: object, required: [error, message], properties: {error: {type: string, description: Código estable para máquinas}, message: {type: string, description: Mensaje humano en español}}}
     ProblemDetails: {type: object, required: [type, title, status, detail, code], properties: {type: {type: string, format: uri}, title: {type: string}, status: {type: integer}, detail: {type: string}, code: {type: string}}}

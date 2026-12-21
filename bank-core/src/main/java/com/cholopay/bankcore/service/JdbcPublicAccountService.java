@@ -39,6 +39,17 @@ public class JdbcPublicAccountService implements PublicAccountService {
     }
 
     @Override
+    @Transactional
+    public PublicAccount provisionAccount(String participantId, String customerToken) {
+        String tokenHash = verifiedToken(customerToken);
+        UUID accountId = jdbc.queryForObject("SELECT a.customer_id FROM ledger_account a JOIN public_customer c ON c.id = a.customer_id WHERE c.participant_id = ? AND c.api_token_hash = ? LIMIT 1", UUID.class, participantId, tokenHash);
+        UUID created = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id, customer_id) VALUES (?, ?, 'USD', 0, 0, ?, ?)",
+                created, "customer:" + accountId, participantId, accountId);
+        return new PublicAccount(created, "USD", 0, 0);
+    }
+
+    @Override
     public List<PublicAccount> accounts(String participantId, String customerToken) {
         String tokenHash = verifiedToken(customerToken);
         return jdbc.query("SELECT a.id, a.currency, a.posted_balance_minor, a.posted_balance_minor - a.reserved_balance_minor " +
@@ -55,6 +66,10 @@ public class JdbcPublicAccountService implements PublicAccountService {
                         "WHERE a.id = ? AND c.participant_id = ? AND c.api_token_hash = ?",
                 rs -> rs.next() ? new PublicBalance(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4)) : null,
                 accountId, participantId, tokenHash);
+    }
+
+    public static final class AccountNotAccessibleException extends RuntimeException {
+        public AccountNotAccessibleException() { super("la cuenta no está disponible"); }
     }
 
     private String verifiedToken(String token) {
