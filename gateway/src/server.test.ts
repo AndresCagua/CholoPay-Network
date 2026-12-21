@@ -413,6 +413,71 @@ test('rechaza una firma de webhook repetida', async () => {
   });
 });
 
+test('expone consulta, reintento explícito y recuperación de entregas sin duplicar identidad ni intentos', async () => {
+  await withServer(async (baseUrl) => {
+    const registration = await fetch(`${baseUrl}/v1/webhook-endpoints`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://sandbox.local/webhooks/lifecycle' }),
+    });
+    const endpoint = await registration.json() as { id: string };
+    const headers = { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' };
+    const deliver = (outcome: string) => fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries`, {
+      method: 'POST', headers, body: JSON.stringify({ event: { id: 'evt_lifecycle', type: 'test' }, outcome }),
+    });
+    await deliver('fail');
+    const statusUrl = `${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries/evt_lifecycle`;
+    const queried = await fetch(statusUrl, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw' } });
+    assert.equal(queried.status, 200);
+    const pending = await queried.json() as Record<string, unknown>;
+    assert.equal(pending.status, 'retry_scheduled');
+    assert.equal(pending.attempt, 1);
+    assert.equal(pending.endpoint_id, endpoint.id);
+    assert.equal(pending.event_id, 'evt_lifecycle');
+
+    const retryHeaders = { ...headers, 'Idempotency-Key': 'lifecycle-retry-1' };
+    const retried = await fetch(`${statusUrl}/retry`, { method: 'POST', headers: retryHeaders, body: '{}' });
+    assert.equal(retried.status, 202);
+    assert.deepEqual(await retried.json(), { status: 'retry_scheduled', attempt: 2, max_attempts: 3 });
+    const retryReplay = await fetch(`${statusUrl}/retry`, { method: 'POST', headers: retryHeaders, body: '{}' });
+    assert.deepEqual(await retryReplay.json(), { status: 'retry_scheduled', attempt: 2, max_attempts: 3 });
+    const afterRetry = await (await fetch(statusUrl, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw' } })).json() as { attempt: number };
+    assert.equal(afterRetry.attempt, 2);
+
+    await deliver('fail');
+    const dead = await deliver('fail');
+    assert.equal(dead.status, 202);
+    const deadStatus = await (await fetch(statusUrl, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw' } })).json() as { status: string; attempt: number };
+    assert.equal(deadStatus.status, 'dead_lettered');
+    assert.equal(deadStatus.attempt, 3);
+
+    const recoverHeaders = { ...headers, 'Idempotency-Key': 'lifecycle-recover-1' };
+    const recovered = await fetch(`${statusUrl}/recover`, { method: 'POST', headers: recoverHeaders, body: '{}' });
+    assert.equal(recovered.status, 202);
+    assert.deepEqual(await recovered.json(), { status: 'pending', attempt: 3, max_attempts: 3, dlq_size: 0 });
+    const recoveredStatus = await (await fetch(statusUrl, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw' } })).json() as { status: string; attempt: number };
+    assert.equal(recoveredStatus.status, 'pending');
+    assert.equal(recoveredStatus.attempt, 3);
+    const recoverReplay = await fetch(`${statusUrl}/recover`, { method: 'POST', headers: recoverHeaders, body: '{}' });
+    assert.equal(recoverReplay.status, 202);
+    assert.deepEqual(await recoverReplay.json(), { status: 'pending', attempt: 3, max_attempts: 3, dlq_size: 0 });
+    const invalidRecovery = await fetch(`${statusUrl}/recover`, { method: 'POST', headers: { ...headers, 'Idempotency-Key': 'lifecycle-recover-invalid' }, body: '{}' });
+    assert.equal(invalidRecovery.status, 409);
+    assert.deepEqual(await invalidRecovery.json(), { error: 'invalid_state', message: 'Solo se pueden recuperar entregas en mensajes muertos' });
+
+    const completed = await fetch(`${statusUrl}/retry`, { method: 'POST', headers: { ...headers, 'Idempotency-Key': 'lifecycle-retry-2' }, body: '{}' });
+    assert.deepEqual(await completed.json(), { status: 'dead_lettered', attempt: 3, max_attempts: 3, dlq_size: 1 });
+    const recoveredAgain = await fetch(`${statusUrl}/recover`, { method: 'POST', headers: { ...headers, 'Idempotency-Key': 'lifecycle-recover-2' }, body: '{}' });
+    assert.deepEqual(await recoveredAgain.json(), { status: 'pending', attempt: 3, max_attempts: 3, dlq_size: 0 });
+    await deliver('success');
+    const invalidRetry = await fetch(`${statusUrl}/retry`, { method: 'POST', headers: { ...headers, 'Idempotency-Key': 'lifecycle-retry-3' }, body: '{}' });
+    assert.equal(invalidRetry.status, 409);
+    assert.deepEqual(await invalidRetry.json(), { error: 'invalid_state', message: 'Solo se pueden reintentar entregas pendientes' });
+    const noMutation = await (await fetch(statusUrl, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw' } })).json() as { status: string; attempt: number };
+    assert.equal(noMutation.status, 'delivered');
+    assert.equal(noMutation.attempt, 4);
+  }, { rateLimitMaxRequests: 20 });
+});
+
 test('avanza reintentos sintéticos acotados y admite un fallo final en la DLQ en memoria', async () => {
   await withServer(async (baseUrl) => {
     const registration = await fetch(`${baseUrl}/v1/webhook-endpoints`, {

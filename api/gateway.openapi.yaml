@@ -60,7 +60,31 @@ paths:
   /v1/webhook-endpoints/{id}/deliveries:
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
-      responses: {'202': {description: Entrega sintética aceptada; los reintentos posteriores siguen a cargo del cliente}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WebhookDeliveryCreate'}}}}
+      responses: {'202': {description: Entrega sintética aceptada}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
+  /v1/webhook-endpoints/{id}/deliveries/{eventId}:
+    get:
+      summary: Consultar el estado sintético de una entrega por endpoint y evento
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: eventId, required: true, schema: {type: string}}
+      responses: {'200': {description: Estado actual sin mutar la entrega}, '404': {description: Endpoint o entrega inexistente}}
+  /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry:
+    post:
+      summary: Programar explícitamente un reintento pendiente sin crear otra entrega
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: eventId, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string}}
+      responses: {'202': {description: Reintento sintético programado}, '400': {description: Falta la clave de idempotencia}, '409': {description: Estado inválido o conflicto de idempotencia}, '429': {$ref: '#/components/responses/RateLimited'}}
+  /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover:
+    post:
+      summary: Recuperar explícitamente una entrega en mensajes muertos sin duplicar el intento actual
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: eventId, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string}}
+      responses: {'202': {description: Entrega devuelta a pendiente con el mismo identificador y contador}, '400': {description: Falta la clave de idempotencia}, '409': {description: Estado inválido o conflicto de idempotencia}, '429': {$ref: '#/components/responses/RateLimited'}}
 components:
   responses:
     RateLimited:
@@ -100,6 +124,12 @@ components:
         currency: {type: string, const: USD}
         merchant_order_id: {type: string}
         description: {type: string}
+    WebhookDeliveryCreate:
+      type: object
+      required: [event, outcome]
+      properties:
+        event: {type: object, required: [id], properties: {id: {type: string}}}
+        outcome: {type: string, enum: [success, fail]}
     RefundCreate:
       type: object
       required: [payment_intent_id, amount_minor, currency]
