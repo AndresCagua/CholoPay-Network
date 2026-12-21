@@ -84,7 +84,7 @@ paths:
         - {in: path, name: id, required: true, schema: {type: string}}
         - {in: path, name: eventId, required: true, schema: {type: string}}
         - {in: header, name: Idempotency-Key, required: true, schema: {type: string}}
-      responses: {'202': {description: Entrega devuelta a pendiente con el mismo identificador y contador}, '400': {description: Falta la clave de idempotencia}, '409': {description: Estado inválido o conflicto de idempotencia}, '429': {$ref: '#/components/responses/RateLimited'}}
+      responses: {'202': {description: Entrega retirada de la DLQ como evidencia recuperada; conserva el contador y no habilita nuevos intentos}, '400': {description: Falta la clave de idempotencia}, '409': {description: Estado inválido o conflicto de idempotencia}, '429': {$ref: '#/components/responses/RateLimited'}}
 components:
   responses:
     RateLimited:

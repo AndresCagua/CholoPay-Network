@@ -37,7 +37,7 @@ type Refund = {
 };
 type IdempotentResponse = { payload: string; status: number; body: Record<string, unknown> };
 type WebhookEndpoint = { id: string; url: string; secret: string; replayedSignatures: Set<string> };
-type WebhookDeliveryStatus = 'pending' | 'retry_scheduled' | 'delivered' | 'dead_lettered';
+type WebhookDeliveryStatus = 'pending' | 'retry_scheduled' | 'delivered' | 'dead_lettered' | 'recovered';
 type WebhookDelivery = { endpointId: string; eventId: string; attempt: number; event: Record<string, unknown>; status: WebhookDeliveryStatus };
 const MAX_WEBHOOK_ATTEMPTS = 3;
 const MAX_DLQ_ENTRIES = 100;
@@ -447,8 +447,8 @@ export function createServer(options: GatewayOptions = {}): Server {
         const queued = deadLetterQueue.findIndex((entry) => entry === delivery);
         if (queued < 0) return sendJson(response, 409, errorBody('invalid_state', 'La entrega no está presente en la cola de mensajes muertos'));
         deadLetterQueue.splice(queued, 1);
-        delivery.status = 'pending';
-        resultBody = { status: 'pending', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
+        delivery.status = 'recovered';
+        resultBody = { status: 'recovered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
       } else {
         if (delivery.attempt >= MAX_WEBHOOK_ATTEMPTS) {
           if (deadLetterQueue.length >= MAX_DLQ_ENTRIES) return sendJson(response, 503, errorBody('dlq_full', 'La cola de mensajes muertos del webhook está llena'));
@@ -496,6 +496,10 @@ export function createServer(options: GatewayOptions = {}): Server {
       if (!limit.allowed) {
         response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) });
         response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
+        return;
+      }
+      if (delivery.status === 'recovered') {
+        sendJson(response, 409, errorBody('invalid_state', 'La entrega fue recuperada como evidencia y no puede continuar sin una nueva entrega'));
         return;
       }
       delivery.attempt += 1;
