@@ -1,5 +1,5 @@
 openapi: 3.1.0
-info: {title: CholoPay Gateway API, version: 0.1.0, description: API sandbox para comercios; endpoints webhook durables en PostgreSQL, sin escribir en un ledger.}
+info: {title: CholoPay Gateway API, version: 0.1.0, description: API sandbox para comercios; ciclo webhook durable V1-V3 en PostgreSQL, sin escribir en un ledger.}
 servers: [{url: http://localhost:8090}]
 security: [{apiKey: []}]
 paths:

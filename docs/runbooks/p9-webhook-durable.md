@@ -31,3 +31,7 @@ La prueba demuestra serialización local en PostgreSQL para este caso sintético
 ## P12: operaciones observables
 
 `infra/tests/p12_webhook_operations_acceptance.py` se ejecuta dentro de Docker contra el volumen existente, confirma que las migraciones repetidas dejaron la tabla de replay y `lease_token`, y verifica que una entrega duplicada devuelve el mismo cuerpo idempotente. El worker conserva el fencing por lease en PostgreSQL; esta prueba no afirma exactly-once ni disponibilidad productiva.
+
+## P13: cierre integral
+
+P13 agrega `webhook_schema_migrations` y el servicio `p13-webhook-integral`. La aceptación comprueba el registro versionado V1/V2/V3, una entrega durable, el duplicado idempotente y métricas únicas, y se ejecuta junto con las regresiones P9/P11/P12 y la trazabilidad P10. La evidencia sigue siendo educativa: no prueba ordering global, exactly-once ni disponibilidad productiva.
