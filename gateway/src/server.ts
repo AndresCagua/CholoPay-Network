@@ -539,8 +539,9 @@ export function createServer(options: GatewayOptions = {}): Server {
         return;
       }
       const deliveryKey = `${endpoint.id}:${eventId}`;
-      if (!webhookDeliveries.has(deliveryKey) && webhookDeliveries.size >= MAX_WEBHOOK_DELIVERIES) {
-        sendJson(response, 503, errorBody('delivery_capacity_reached', 'Se alcanzó el límite local de entregas webhook en memoria'));
+      const endpointDeliveryCount = [...webhookDeliveries.values()].filter((entry) => entry.endpointId === endpoint.id).length;
+      if (!webhookDeliveries.has(deliveryKey) && endpointDeliveryCount >= MAX_WEBHOOK_DELIVERIES) {
+        sendJson(response, 503, errorBody('delivery_capacity_reached', 'Se alcanzó el límite local de entregas webhook en memoria para este endpoint'));
         return;
       }
       const delivery = webhookDeliveries.get(deliveryKey) ?? { endpointId: endpoint.id, eventId, attempt: 0, event, status: 'pending' as WebhookDeliveryStatus, audit: [] as WebhookDeliveryAudit[] };
