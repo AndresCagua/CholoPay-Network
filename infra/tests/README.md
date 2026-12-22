@@ -4,6 +4,10 @@ Todos los runners de esta página se ejecutan dentro de Docker o son wrappers ex
 
 ## Inventario
 
+- `p13_webhook_integral_acceptance.sh`: wrapper Docker para las regresiones P9/P11/P12/P13.
+- `p13_webhook_migration_check.py`: comprueba el registro versionado de migraciones.
+- `p13_webhook_regression.sh`: ejecuta el conjunto integral P9/P11/P12/P13 y P10.
+
 | Runner | Perfil/prerrequisitos | Qué verifica | Evidencia/limitación |
 |---|---|---|---|
 | `p6_utilities_recovery.sh` | `p6`; `utilities-db` y `utilities` | Recovery de las cuatro facturas utilities sintéticas, intents/eventos idempotentes y volumen retenido | Local/sintético; no bancos, settlement ni durabilidad productiva |

@@ -16,5 +16,7 @@ Estos ADRs son las decisiones arquitectónicas existentes en este checkout. La m
 - [ADR 0012 — Inter-network domains and routing](0012-inter-network-domains-and-routing.md)
 - [ADR 0013 — Transactional outbox contract](0013-transactional-outbox-contract.md)
 - [ADR 0014 — Kafka adapter contract](0014-kafka-adapter-contract.md)
+- [ADR 0015 — Webhook durable lifecycle](0015-webhook-durable-lifecycle.md)
+- [ADR 0016 — Webhook testing evidence](0016-webhook-testing-evidence.md)
 
 Este índice no certifica que una decisión cubra todo `spec.md`; su estado y límites están en cada ADR y en la evidencia enlazada.
