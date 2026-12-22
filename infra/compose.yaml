@@ -380,6 +380,38 @@ services:
       webhook-migrator: {condition: service_completed_successfully}
     networks: [internal_services, default]
 
+  webhook-backup:
+    image: postgres:17-alpine
+    profiles: [acceptance]
+    environment:
+      PGHOST: webhook-db
+      PGPORT: 5432
+      PGUSER: ${WEBHOOK_DB_USER:-cholopay}
+      PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+      PGDATABASE: ${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes:
+      - ./scripts/webhook-backup.sh:/usr/local/bin/webhook-backup.sh:ro
+    entrypoint: ["/usr/local/bin/webhook-backup.sh"]
+    depends_on:
+      webhook-db: {condition: service_healthy}
+    networks: [internal_services, default]
+
+  webhook-restore:
+    image: postgres:17-alpine
+    profiles: [acceptance]
+    environment:
+      PGHOST: webhook-db
+      PGPORT: 5432
+      PGUSER: ${WEBHOOK_DB_USER:-cholopay}
+      PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+      PGDATABASE: ${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes:
+      - ./scripts/webhook-restore.sh:/usr/local/bin/webhook-restore.sh:ro
+    entrypoint: ["/usr/local/bin/webhook-restore.sh"]
+    depends_on:
+      webhook-db: {condition: service_healthy}
+    networks: [internal_services, default]
+
   obligations-e2e:
     image: python:3.13-alpine
     profiles: [acceptance]
