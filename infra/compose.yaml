@@ -25,7 +25,8 @@ services:
       PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
     volumes:
       - ../db/migrations/V1__webhooks_durables.sql:/migrations/V1__webhooks_durables.sql:ro
-    command: ["sh", "-c", "until pg_isready -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks}; do sleep 1; done; psql -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks} -v ON_ERROR_STOP=1 -f /migrations/V1__webhooks_durables.sql"]
+      - ../db/migrations/V2__webhooks_durable_hardening.sql:/migrations/V2__webhooks_durable_hardening.sql:ro
+    command: ["sh", "-c", "until pg_isready -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks}; do sleep 1; done; psql -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks} -v ON_ERROR_STOP=1 -f /migrations/V1__webhooks_durables.sql -f /migrations/V2__webhooks_durable_hardening.sql"]
     depends_on: {webhook-db: {condition: service_healthy}}
     networks: [internal_services, default]
 
