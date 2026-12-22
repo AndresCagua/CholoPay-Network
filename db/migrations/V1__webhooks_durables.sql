@@ -6,6 +6,12 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints (
   status text NOT NULL DEFAULT 'enabled' CHECK (status IN ('enabled','disabled')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS webhook_replayed_signatures (
+  endpoint_id text NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+  replay_key text NOT NULL,
+  accepted_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(endpoint_id, replay_key)
+);
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
   id bigserial PRIMARY KEY,
   endpoint_id text NOT NULL REFERENCES webhook_endpoints(id),

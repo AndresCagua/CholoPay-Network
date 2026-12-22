@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createDurableWebhookStore } from './webhook-store.js';
 
@@ -172,7 +172,6 @@ export function createServer(options: GatewayOptions = {}): Server {
   let nextIntentId = 1;
   let nextRefundId = 1;
   let nextBillPaymentId = 1;
-  let nextWebhookEndpointId = 1;
   const utilitiesBaseUrl = options.utilitiesBaseUrl ?? options.billerBaseUrl ?? process.env.UTILITIES_URL ?? process.env.BILLER_URL ?? 'http://utilities:8080';
   const transitBaseUrl = options.transitBaseUrl ?? process.env.TRANSIT_URL ?? 'http://transit:8082';
   const billerEventSecret = options.billerEventSecret ?? process.env.INTERNAL_EVENT_SECRET ?? 'local-test-only';
@@ -378,8 +377,8 @@ export function createServer(options: GatewayOptions = {}): Server {
         response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
         return;
       }
-      const id = `we_sandbox_${String(nextWebhookEndpointId).padStart(8, '0')}`;
-      const secret = `whsec_sandbox_${String(nextWebhookEndpointId++).padStart(8, '0')}`;
+      const id = `we_sandbox_${randomUUID()}`;
+      const secret = `whsec_sandbox_${randomUUID().replaceAll('-', '')}`;
       webhookEndpoints.set(id, { id, url: input.url, secret, replayedSignatures: new Set() });
       if (durableWebhookStore.enabled) await durableWebhookStore.register(id, input.url, secret);
       sendJson(response, 201, { id, object: 'webhook_endpoint', url: input.url, status: 'enabled', secret, ledger_boundary: ledgerBoundary });
@@ -413,6 +412,10 @@ export function createServer(options: GatewayOptions = {}): Server {
         return;
       }
       endpoint.replayedSignatures.add(replayKey);
+      if (durableWebhookStore.enabled && !(await durableWebhookStore.rememberReplay(endpoint.id, replayKey))) {
+        sendJson(response, 409, errorBody('replay_detected', 'La firma del webhook ya fue aceptada'));
+        return;
+      }
       sendJson(response, 202, { accepted: true, event_id: eventId, attempt: 1 });
       return;
     }
@@ -566,6 +569,7 @@ export function createServer(options: GatewayOptions = {}): Server {
         const limit = allowMutationRequest(apiKey);
         if (!limit.allowed) { response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) }); response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después'))); return; }
         const durable = await durableWebhookStore.createDelivery(endpoint.id, eventId, event, input.outcome as 'success' | 'fail');
+        if (durable.status === 'capacity_reached') { sendJson(response, 503, errorBody('delivery_capacity_reached', 'Se alcanzó el límite local de entregas webhook en memoria para este endpoint')); return; }
         sendJson(response, 202, durable.status === 'pending' ? { status: 'pending', attempt: durable.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS } : { status: durable.status, attempt: durable.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, ...(durable.status === 'dead_lettered' ? { dlq_size: durable.dlqSize } : {}) });
         return;
       }
