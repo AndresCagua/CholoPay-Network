@@ -8,6 +8,7 @@ Todos los runners de esta página se ejecutan dentro de Docker o son wrappers ex
 - `p13_webhook_migration_check.py`: comprueba el registro versionado de migraciones.
 - `p13_webhook_regression.sh`: ejecuta el conjunto integral P9/P11/P12/P13 y P10.
 - `p14_webhook_backup_restore.sh`: crea, valida, restaura y rechaza backups corruptos de webhook-db.
+- `p15_webhook_continuity_acceptance.sh`: verifica backup aislado, recuperación de leases y observabilidad de continuidad.
 
 | Runner | Perfil/prerrequisitos | Qué verifica | Evidencia/limitación |
 |---|---|---|---|

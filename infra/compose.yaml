@@ -396,6 +396,39 @@ services:
       webhook-db: {condition: service_healthy}
     networks: [internal_services, default]
 
+  webhook-backup-verify:
+    image: postgres:17-alpine
+    profiles: [acceptance]
+    environment:
+      PGHOST: webhook-db
+      PGPORT: 5432
+      PGUSER: ${WEBHOOK_DB_USER:-cholopay}
+      PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+      PGDATABASE: ${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes:
+      - ./scripts/webhook-backup-verify.sh:/usr/local/bin/webhook-backup-verify.sh:ro
+    entrypoint: ["/usr/local/bin/webhook-backup-verify.sh"]
+    depends_on:
+      webhook-db: {condition: service_healthy}
+    networks: [internal_services, default]
+
+  webhook-recover:
+    image: postgres:17-alpine
+    profiles: [acceptance]
+    environment:
+      PGHOST: webhook-db
+      PGPORT: 5432
+      PGUSER: ${WEBHOOK_DB_USER:-cholopay}
+      PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+      PGDATABASE: ${WEBHOOK_DB_NAME:-cholopay_webhooks}
+      LEASE_TIMEOUT_SECONDS: ${WEBHOOK_LEASE_TIMEOUT_SECONDS:-5}
+    volumes:
+      - ./scripts/webhook-recover.sh:/usr/local/bin/webhook-recover.sh:ro
+    entrypoint: ["/usr/local/bin/webhook-recover.sh"]
+    depends_on:
+      webhook-db: {condition: service_healthy}
+    networks: [internal_services, default]
+
   webhook-restore:
     image: postgres:17-alpine
     profiles: [acceptance]
