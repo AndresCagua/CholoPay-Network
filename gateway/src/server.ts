@@ -411,11 +411,11 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 400, errorBody('invalid_request', 'Se requiere el identificador del evento del webhook'));
         return;
       }
-      endpoint.replayedSignatures.add(replayKey);
       if (durableWebhookStore.enabled && !(await durableWebhookStore.rememberReplay(endpoint.id, replayKey))) {
         sendJson(response, 409, errorBody('replay_detected', 'La firma del webhook ya fue aceptada'));
         return;
       }
+      endpoint.replayedSignatures.add(replayKey);
       sendJson(response, 202, { accepted: true, event_id: eventId, attempt: 1 });
       return;
     }
