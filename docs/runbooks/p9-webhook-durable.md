@@ -21,3 +21,9 @@ OPERATOR_CONSOLE_TOKEN=local CHOLONET_HMAC_SECRET=local docker compose -f infra/
 ```
 
 No se publican puertos nuevos por defecto; gateway y worker se comunican en la red interna de Compose.
+
+## P11: concurrencia observable
+
+`infra/tests/p11_webhook_concurrency_acceptance.py` dispara ocho solicitudes simultáneas para el mismo `(endpoint_id,event_id)` y verifica que todas reciban la respuesta durable idempotente, que exista una sola entrega y que las métricas no se dupliquen. La prueba se ejecuta como `p11-webhook-concurrency` dentro del perfil `acceptance`.
+
+La prueba demuestra serialización local en PostgreSQL para este caso sintético; no afirma exactly-once universal, ordering global, disponibilidad productiva ni cuotas distribuidas fuera de este almacén.
