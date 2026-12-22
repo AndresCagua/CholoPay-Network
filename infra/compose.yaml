@@ -10,6 +10,25 @@ services:
     volumes: [network-db-data:/var/lib/postgresql/data]
     healthcheck: {test: [CMD-SHELL, "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"], interval: 5s, timeout: 5s, retries: 10}
 
+  webhook-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${WEBHOOK_DB_USER:-cholopay}
+      POSTGRES_PASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+      POSTGRES_DB: ${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes: [webhook-db-data:/var/lib/postgresql/data]
+    healthcheck: {test: [CMD-SHELL, "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"], interval: 5s, timeout: 5s, retries: 10}
+
+  webhook-migrator:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${WEBHOOK_DB_PASSWORD:-cholopay_local_only}
+    volumes:
+      - ../db/migrations/V1__webhooks_durables.sql:/migrations/V1__webhooks_durables.sql:ro
+    command: ["sh", "-c", "until pg_isready -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks}; do sleep 1; done; psql -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks} -v ON_ERROR_STOP=1 -f /migrations/V1__webhooks_durables.sql"]
+    depends_on: {webhook-db: {condition: service_healthy}}
+    networks: [internal_services, default]
+
   costa-db:
     image: postgres:17-alpine
     environment:
@@ -98,11 +117,26 @@ services:
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:-local-test-only}
       RATE_LIMIT_MAX_REQUESTS: ${RATE_LIMIT_MAX_REQUESTS:-2}
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      DATABASE_URL: postgresql://${WEBHOOK_DB_USER:-cholopay}:${WEBHOOK_DB_PASSWORD:-cholopay_local_only}@webhook-db:5432/${WEBHOOK_DB_NAME:-cholopay_webhooks}
     expose: ["8090"]
     healthcheck: {test: [CMD-SHELL, "wget -qO- http://127.0.0.1:8090/health/live >/dev/null && wget -qO- http://127.0.0.1:8090/health/ready >/dev/null"], interval: 5s, timeout: 3s, retries: 10}
     depends_on:
       utilities: {condition: service_started}
       transit: {condition: service_started}
+      webhook-db: {condition: service_healthy}
+      webhook-migrator: {condition: service_completed_successfully}
+    networks: [internal_services, default]
+
+  webhook-worker:
+    build:
+      context: ../webhook-worker
+    environment:
+      DATABASE_URL: postgresql://${WEBHOOK_DB_USER:-cholopay}:${WEBHOOK_DB_PASSWORD:-cholopay_local_only}@webhook-db:5432/${WEBHOOK_DB_NAME:-cholopay_webhooks}
+      WEBHOOK_DELIVERY_TIMEOUT_MS: ${WEBHOOK_DELIVERY_TIMEOUT_MS:-1000}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-3}
+    depends_on:
+      webhook-migrator: {condition: service_completed_successfully}
+      gateway: {condition: service_started}
     networks: [internal_services, default]
 
   bank-core:
@@ -282,6 +316,20 @@ services:
       phase18-seed: {condition: service_completed_successfully}
       network: {condition: service_started}
       bank-core-sierra: {condition: service_started}
+    networks: [internal_services, default]
+
+  p9-webhook-durable:
+    image: python:3.13-alpine
+    profiles: [acceptance]
+    environment:
+      GATEWAY_URL: http://gateway:8090
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
+    volumes:
+      - ./tests/p9_webhook_durable_acceptance.py:/tests/p9_webhook_durable_acceptance.py:ro
+    command: ["python", "/tests/p9_webhook_durable_acceptance.py"]
+    depends_on:
+      gateway: {condition: service_healthy}
+      webhook-worker: {condition: service_started}
     networks: [internal_services, default]
 
   obligations-e2e:
@@ -529,6 +577,7 @@ networks:
     internal: true
 
 volumes:
+  webhook-db-data:
   network-db-data:
   costa-db-data:
   sierra-db-data:

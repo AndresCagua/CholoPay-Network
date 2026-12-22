@@ -1,5 +1,6 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createDurableWebhookStore } from './webhook-store.js';
 
 export type Scope = 'payment:read' | 'payment:write' | 'webhook:read' | 'webhook:write';
 type PaymentIntentStatus = 'requires_confirmation' | 'succeeded';
@@ -171,7 +172,6 @@ export function createServer(options: GatewayOptions = {}): Server {
   let nextIntentId = 1;
   let nextRefundId = 1;
   let nextBillPaymentId = 1;
-  let nextWebhookEndpointId = 1;
   const utilitiesBaseUrl = options.utilitiesBaseUrl ?? options.billerBaseUrl ?? process.env.UTILITIES_URL ?? process.env.BILLER_URL ?? 'http://utilities:8080';
   const transitBaseUrl = options.transitBaseUrl ?? process.env.TRANSIT_URL ?? 'http://transit:8082';
   const billerEventSecret = options.billerEventSecret ?? process.env.INTERNAL_EVENT_SECRET ?? 'local-test-only';
@@ -179,6 +179,7 @@ export function createServer(options: GatewayOptions = {}): Server {
   const webhookDeliveries = new Map<string, WebhookDelivery>();
   const deadLetterQueue: WebhookDelivery[] = [];
   const webhookOperationIdempotency = new Map<string, IdempotentResponse>();
+  const durableWebhookStore = createDurableWebhookStore();
   const ledgerBoundary = 'Esta pasarela nunca escribe saldos ni diarios.';
   const rateLimitMaxRequests = positiveInteger(options.rateLimitMaxRequests, environmentPositiveInteger('RATE_LIMIT_MAX_REQUESTS', 2));
   const rateLimitWindowSeconds = positiveInteger(options.rateLimitWindowSeconds, environmentPositiveInteger('RATE_LIMIT_WINDOW_SECONDS', 60));
@@ -260,7 +261,7 @@ export function createServer(options: GatewayOptions = {}): Server {
       } catch { sendJson(response, 502, errorBody('biller_unavailable', 'No se pudieron consultar las obligaciones sintéticas')); }
       return;
     }
-    const endpoint = webhookEndpoints.get(endpointId);
+    const endpoint = webhookEndpoints.get(endpointId) ?? await durableWebhookStore.findEndpoint(endpointId);
     if (route.route === 'GET /v1/bill-payments/{id}') {
       const payment = billPayments.get(segments[3] ?? '');
       if (!payment) return sendJson(response, 404, errorBody('not_found', 'Pago de factura no encontrado'));
@@ -376,9 +377,10 @@ export function createServer(options: GatewayOptions = {}): Server {
         response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después')));
         return;
       }
-      const id = `we_sandbox_${String(nextWebhookEndpointId).padStart(8, '0')}`;
-      const secret = `whsec_sandbox_${String(nextWebhookEndpointId++).padStart(8, '0')}`;
+      const id = `we_sandbox_${randomUUID()}`;
+      const secret = `whsec_sandbox_${randomUUID().replaceAll('-', '')}`;
       webhookEndpoints.set(id, { id, url: input.url, secret, replayedSignatures: new Set() });
+      if (durableWebhookStore.enabled) await durableWebhookStore.register(id, input.url, secret);
       sendJson(response, 201, { id, object: 'webhook_endpoint', url: input.url, status: 'enabled', secret, ledger_boundary: ledgerBoundary });
       return;
     }
@@ -410,12 +412,25 @@ export function createServer(options: GatewayOptions = {}): Server {
         return;
       }
       endpoint.replayedSignatures.add(replayKey);
+      if (durableWebhookStore.enabled && !(await durableWebhookStore.rememberReplay(endpoint.id, replayKey))) {
+        sendJson(response, 409, errorBody('replay_detected', 'La firma del webhook ya fue aceptada'));
+        return;
+      }
       sendJson(response, 202, { accepted: true, event_id: eventId, attempt: 1 });
       return;
     }
 
     if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries') {
       if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      if (durableWebhookStore.enabled) {
+        const query = new URL(request.url ?? '/', 'http://gateway.local').searchParams;
+        const limit = Number(query.get('limit') ?? '20'); const cursorText = query.get('cursor'); const cursor = cursorText === null ? 0 : Number(cursorText);
+        const status = query.get('status') ?? undefined; const eventIdFilter = query.get('event_id') ?? undefined; const eventTypeFilter = query.get('event_type') ?? undefined;
+        const validStatuses: WebhookDeliveryStatus[] = ['pending','retry_scheduled','delivered','dead_lettered','recovered'];
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (status && !validStatuses.includes(status as WebhookDeliveryStatus)) || !Number.isSafeInteger(cursor) || cursor < 0 || (cursorText !== null && !/^[0-9]+$/.test(cursorText))) return sendJson(response, 400, errorBody('invalid_request', 'Los filtros y la paginación no son válidos'));
+        const page = await durableWebhookStore.list(endpoint.id, { status, eventId: eventIdFilter, eventType: eventTypeFilter, limit, cursor });
+        sendJson(response, 200, { object: 'list', ...page, endpoint_id: endpoint.id, ledger_boundary: ledgerBoundary }); return;
+      }
       const query = new URL(request.url ?? '/', 'http://gateway.local').searchParams;
       const status = query.get('status');
       const eventIdFilter = query.get('event_id');
@@ -442,6 +457,7 @@ export function createServer(options: GatewayOptions = {}): Server {
 
     if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/dlq-summary') {
       if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      if (durableWebhookStore.enabled) { sendJson(response, 200, await durableWebhookStore.dlq(endpoint.id)); return; }
       const entries = deadLetterQueue.filter((delivery) => delivery.endpointId === endpoint.id);
       sendJson(response, 200, { object: 'webhook_dlq_summary', endpoint_id: endpoint.id, size: entries.length, max_size: MAX_DLQ_ENTRIES, event_ids: entries.map((entry) => entry.eventId), ledger_boundary: ledgerBoundary });
       return;
@@ -449,6 +465,7 @@ export function createServer(options: GatewayOptions = {}): Server {
 
     if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/metrics') {
       if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      if (durableWebhookStore.enabled) { sendJson(response, 200, await durableWebhookStore.metrics(endpoint.id)); return; }
       const entries = [...webhookDeliveries.values()].filter((delivery) => delivery.endpointId === endpoint.id);
       const byStatus = Object.fromEntries((['pending', 'retry_scheduled', 'delivered', 'dead_lettered', 'recovered'] as WebhookDeliveryStatus[]).map((state) => [state, entries.filter((entry) => entry.status === state).length]));
       sendJson(response, 200, { object: 'webhook_delivery_metrics', endpoint_id: endpoint.id, total: entries.length, by_status: byStatus, dlq_size: deadLetterQueue.filter((entry) => entry.endpointId === endpoint.id).length, synthetic: true, ledger_boundary: ledgerBoundary });
@@ -457,6 +474,7 @@ export function createServer(options: GatewayOptions = {}): Server {
 
     if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}') {
       if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      if (durableWebhookStore.enabled) { const durable = await durableWebhookStore.getDelivery(endpoint.id, decodePathSegment(segments[5] ?? '') ?? ''); if (!durable) return sendJson(response, 404, errorBody('not_found', 'Entrega de webhook no encontrada')); sendJson(response, 200, durable); return; }
       const eventId = decodePathSegment(segments[5] ?? '');
       if (!eventId) return sendJson(response, 400, errorBody('invalid_request', 'El identificador de evento no está codificado correctamente'));
       const delivery = webhookDeliveries.get(`${endpoint.id}:${eventId}`);
@@ -470,6 +488,13 @@ export function createServer(options: GatewayOptions = {}): Server {
       const eventId = decodePathSegment(segments[5] ?? '');
       if (!eventId) return sendJson(response, 400, errorBody('invalid_request', 'El identificador de evento no está codificado correctamente'));
       const deliveryKey = `${endpoint.id}:${eventId}`;
+      if (durableWebhookStore.enabled) {
+        const idempotencyKey = idempotencyKeyFrom(request);
+        if (!idempotencyKey) return sendJson(response, 400, errorBody('invalid_request', 'Se requiere la cabecera Idempotency-Key'));
+        const apiKey = apiKeyFrom(request); if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+        const limit = allowMutationRequest(apiKey); if (!limit.allowed) { response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) }); response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después'))); return; }
+        const result = await durableWebhookStore.operation(endpoint.id, eventId, route.route.endsWith('/retry') ? 'retry' : 'recover', idempotencyKey); sendJson(response, result.status, result.body); return;
+      }
       const delivery = webhookDeliveries.get(deliveryKey);
       if (!delivery) return sendJson(response, 404, errorBody('not_found', 'Entrega de webhook no encontrada'));
       const operation = route.route.endsWith('/retry') ? 'retry' : 'recover';
@@ -536,6 +561,16 @@ export function createServer(options: GatewayOptions = {}): Server {
       const eventId = event && typeof event.id === 'string' ? event.id : undefined;
       if (!event || Array.isArray(event) || !eventId || (input.outcome !== 'success' && input.outcome !== 'fail')) {
         sendJson(response, 400, errorBody('invalid_request', 'Se requieren event.id y outcome (success|fail)'));
+        return;
+      }
+      if (durableWebhookStore.enabled) {
+        const apiKey = apiKeyFrom(request);
+        if (!apiKey) return sendJson(response, 401, errorBody('unauthorized', 'Se requiere una clave API válida del entorno aislado'));
+        const limit = allowMutationRequest(apiKey);
+        if (!limit.allowed) { response.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(limit.retryAfter) }); response.end(JSON.stringify(errorBody('rate_limited', 'Se excedió el límite local de solicitudes; inténtelo después'))); return; }
+        const durable = await durableWebhookStore.createDelivery(endpoint.id, eventId, event, input.outcome as 'success' | 'fail');
+        if (durable.status === 'capacity_reached') { sendJson(response, 503, errorBody('delivery_capacity_reached', 'Se alcanzó el límite local de entregas webhook en memoria para este endpoint')); return; }
+        sendJson(response, 202, durable.status === 'pending' ? { status: 'pending', attempt: durable.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS } : { status: durable.status, attempt: durable.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, ...(durable.status === 'dead_lettered' ? { dlq_size: durable.dlqSize } : {}) });
         return;
       }
       const deliveryKey = `${endpoint.id}:${eventId}`;
