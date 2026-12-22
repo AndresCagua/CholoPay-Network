@@ -17,8 +17,9 @@ docker compose -f infra/compose.yaml up -d webhook-db webhook-migrator gateway w
 
 ```sh
 OPERATOR_CONSOLE_TOKEN=local CHOLONET_HMAC_SECRET=local RATE_LIMIT_MAX_REQUESTS=20 \
-docker compose -f infra/compose.yaml --profile acceptance up --build --abort-on-container-exit \
-  p9-webhook-durable p11-webhook-concurrency p12-webhook-operations p13-webhook-integral
+infra/tests/p13_webhook_integral_acceptance.sh
+
+El wrapper ejecuta P9, P11, P12 y P13 por separado y luego llama explícitamente a P10.
 ```
 
 La evidencia esperada es `P9 WEBHOOK DURABLE PASS`, `P11 WEBHOOK CONCURRENCY PASS`, `P12 WEBHOOK OPERATIONS PASS`, `P13 WEBHOOK INTEGRAL PASS` y `P10 TRACEABILITY PASS`.

@@ -18,9 +18,16 @@ endpoint_id = endpoint['id']
 status, first = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries', 'POST', {'event': {'id': 'evt-durable', 'type': 'test'}, 'outcome': 'fail'})
 assert status == 202 and first['status'] in {'pending', 'retry_scheduled', 'dead_lettered', 'delivered'}
 # El worker debe observar el outbox y conservar el estado en PostgreSQL.
-time.sleep(2)
-status, current = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/evt-durable')
-assert status == 200 and current['attempt'] >= 1
+deadline = time.time() + 30
+current = {}
+while time.time() < deadline:
+    status, current = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/evt-durable')
+    if status == 200 and current.get('status') == 'dead_lettered':
+        break
+    time.sleep(1)
+assert current.get('attempt', 0) >= 2 and current.get('status') == 'dead_lettered', current
+status, dlq = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/dlq-summary')
+assert status == 200 and dlq['size'] == 1 and dlq['event_ids'] == ['evt-durable']
 status, duplicate = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries', 'POST', {'event': {'id': 'evt-durable', 'type': 'test'}, 'outcome': 'fail'})
 assert status == 202 and duplicate['attempt'] == current['attempt']
 status, metrics = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/metrics')

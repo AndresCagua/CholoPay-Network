@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import urllib.request
 
 import psycopg
@@ -9,13 +10,13 @@ KEY = os.environ.get('GATEWAY_API_KEY', 'sk_sandbox_merchant_rw')
 DATABASE_URL = os.environ['DATABASE_URL']
 
 
-def request(path, method='GET', body=None):
+def request(path, method='GET', body=None, idempotency_key=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(
         GATEWAY + path,
         data=data,
         method=method,
-        headers={'X-Api-Key': KEY, 'Content-Type': 'application/json'},
+        headers={'X-Api-Key': KEY, 'Content-Type': 'application/json', **({'Idempotency-Key': idempotency_key} if idempotency_key else {})},
     )
     with urllib.request.urlopen(req, timeout=5) as response:
         return response.status, json.loads(response.read())
@@ -36,6 +37,19 @@ status, duplicate = request(
     {'event': {'id': 'evt-p12-operations', 'type': 'operations'}, 'outcome': 'fail'},
 )
 assert status == 202 and duplicate == first
+
+deadline = time.time() + 30
+current = {}
+while time.time() < deadline:
+    status, current = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/evt-p12-operations')
+    if status == 200 and current.get('status') == 'dead_lettered':
+        break
+    time.sleep(1)
+assert current.get('status') == 'dead_lettered' and current.get('attempt', 0) >= 2, current
+status, recovered = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/evt-p12-operations/recover', 'POST', {}, 'p12-recover-1')
+assert status == 202 and recovered['status'] == 'recovered'
+status, recovered_again = request(f'/v1/webhook-endpoints/{endpoint_id}/deliveries/evt-p12-operations/recover', 'POST', {}, 'p12-recover-1')
+assert status == 202 and recovered_again == recovered
 
 # Re-run both migrations against already-created synthetic data and verify preservation.
 with psycopg.connect(DATABASE_URL) as connection:
