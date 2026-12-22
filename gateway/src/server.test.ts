@@ -476,6 +476,58 @@ test('expone consulta, reintento explícito y recuperación de entregas sin dupl
   }, { rateLimitMaxRequests: 20 });
 });
 
+test('lista entregas con alcance de lectura, filtros deterministas, cursor, métricas, DLQ y auditoría acotada sin mutar ante entradas inválidas', async () => {
+  let now = 10_000;
+  await withServer(async (baseUrl) => {
+    const registration = await fetch(`${baseUrl}/v1/webhook-endpoints`, {
+      method: 'POST', headers: { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://sandbox.local/webhooks/operations' }),
+    });
+    const endpoint = await registration.json() as { id: string };
+    const writeHeaders = { 'X-Api-Key': 'sk_sandbox_merchant_rw', 'Content-Type': 'application/json' };
+    const readHeaders = { 'X-Api-Key': 'sk_sandbox_merchant_ro' };
+    const deliver = (eventId: string, type: string, outcome: string) => fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries`, {
+      method: 'POST', headers: writeHeaders, body: JSON.stringify({ event: { id: eventId, type }, outcome }),
+    });
+    await deliver('evt_audit', 'order.created', 'fail');
+    await deliver('evt_audit', 'order.created', 'fail');
+    await deliver('evt_audit', 'order.created', 'fail');
+    await deliver('evt_ok', 'payment.succeeded', 'success');
+
+    assert.equal((await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries`, { headers: {} })).status, 401);
+    assert.equal((await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries`, { headers: { 'X-Api-Key': 'sk_sandbox_merchant_ro' } })).status, 200);
+    const firstPage = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?limit=1`, { headers: readHeaders })).json() as { data: Array<Record<string, unknown>>; next_cursor: string | null; has_more: boolean };
+    assert.equal(firstPage.data.length, 1);
+    assert.equal(firstPage.data[0]?.event_id, 'evt_audit');
+    assert.equal(firstPage.has_more, true);
+    const secondPage = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?limit=1&cursor=${firstPage.next_cursor}`, { headers: readHeaders })).json() as { data: Array<Record<string, unknown>>; has_more: boolean };
+    assert.deepEqual(secondPage.data.map((item) => item.event_id), ['evt_ok']);
+    assert.equal(secondPage.has_more, false);
+    const eventPage = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?event_type=payment.succeeded&limit=1`, { headers: readHeaders })).json() as { data: Array<Record<string, unknown>> };
+    assert.deepEqual(eventPage.data.map((item) => item.event_id), ['evt_ok']);
+    const invalid = await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?status=desconocido&limit=0`, { headers: readHeaders });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'invalid_request', message: 'Los filtros y la paginación no son válidos' });
+    const invalidCursor = await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?cursor=1e2`, { headers: readHeaders });
+    assert.equal(invalidCursor.status, 400);
+    const afterInvalid = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries?status=dead_lettered`, { headers: readHeaders })).json() as { data: Array<Record<string, unknown>> };
+    assert.equal(afterInvalid.data.length, 1);
+
+    const audit = (await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries/evt_audit`, { headers: readHeaders })).json()) as { audit: Array<{ from_status: string | null; to_status: string }> };
+    assert.deepEqual(audit.audit.map((entry) => [entry.from_status, entry.to_status]), [
+      ['pending', 'retry_scheduled'], ['retry_scheduled', 'retry_scheduled'], ['retry_scheduled', 'dead_lettered'],
+    ]);
+    const metrics = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries/metrics`, { headers: readHeaders })).json() as { total: number; dlq_size: number; by_status: Record<string, number>; synthetic: boolean };
+    assert.equal(metrics.total, 2);
+    assert.equal(metrics.dlq_size, 1);
+    assert.equal(metrics.by_status.dead_lettered, 1);
+    assert.equal(metrics.by_status.delivered, 1);
+    assert.equal(metrics.synthetic, true);
+    const summary = await (await fetch(`${baseUrl}/v1/webhook-endpoints/${endpoint.id}/deliveries/dlq-summary`, { headers: readHeaders })).json() as { size: number; event_ids: string[]; max_size: number };
+    assert.deepEqual(summary, { object: 'webhook_dlq_summary', endpoint_id: endpoint.id, size: 1, max_size: 100, event_ids: ['evt_audit'], ledger_boundary: 'Esta pasarela nunca escribe saldos ni diarios.' });
+  }, { rateLimitMaxRequests: 20 });
+});
+
 test('avanza reintentos sintéticos acotados y admite un fallo final en la DLQ en memoria', async () => {
   await withServer(async (baseUrl) => {
     const registration = await fetch(`${baseUrl}/v1/webhook-endpoints`, {

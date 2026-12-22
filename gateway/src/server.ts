@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
-export type Scope = 'payment:read' | 'payment:write' | 'webhook:write';
+export type Scope = 'payment:read' | 'payment:write' | 'webhook:read' | 'webhook:write';
 type PaymentIntentStatus = 'requires_confirmation' | 'succeeded';
 type BillPayment = {
   id: string;
@@ -38,14 +38,17 @@ type Refund = {
 type IdempotentResponse = { payload: string; status: number; body: Record<string, unknown> };
 type WebhookEndpoint = { id: string; url: string; secret: string; replayedSignatures: Set<string> };
 type WebhookDeliveryStatus = 'pending' | 'retry_scheduled' | 'delivered' | 'dead_lettered' | 'recovered';
-type WebhookDelivery = { endpointId: string; eventId: string; attempt: number; event: Record<string, unknown>; status: WebhookDeliveryStatus };
+type WebhookDeliveryAudit = { from_status: WebhookDeliveryStatus | null; to_status: WebhookDeliveryStatus; attempt: number; sequence: number; at: number };
+type WebhookDelivery = { endpointId: string; eventId: string; attempt: number; event: Record<string, unknown>; status: WebhookDeliveryStatus; audit: WebhookDeliveryAudit[] };
+const MAX_DELIVERY_AUDIT_ENTRIES = 20;
 const MAX_WEBHOOK_ATTEMPTS = 3;
 const MAX_DLQ_ENTRIES = 100;
+const MAX_WEBHOOK_DELIVERIES = 1000;
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
 
 const syntheticApiKeys = new Map<string, ReadonlySet<Scope>>([
-  ['sk_sandbox_merchant_rw', new Set<Scope>(['payment:read', 'payment:write', 'webhook:write'])],
-  ['sk_sandbox_merchant_ro', new Set<Scope>(['payment:read'])],
+  ['sk_sandbox_merchant_rw', new Set<Scope>(['payment:read', 'payment:write', 'webhook:read', 'webhook:write'])],
+  ['sk_sandbox_merchant_ro', new Set<Scope>(['payment:read', 'webhook:read'])],
 ]);
 
 const placeholderRoutes: Array<{ method: string; pattern: RegExp; scope: Scope; route: string; authRequired?: boolean }> = [
@@ -59,7 +62,10 @@ const placeholderRoutes: Array<{ method: string; pattern: RegExp; scope: Scope; 
   { method: 'POST', pattern: /^\/v1\/refunds$/, scope: 'payment:write', route: 'POST /v1/refunds' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/events$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/events', authRequired: false },
-  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+$/, scope: 'webhook:write', route: 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}' },
+  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries$/, scope: 'webhook:read', route: 'GET /v1/webhook-endpoints/{id}/deliveries' },
+  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/dlq-summary$/, scope: 'webhook:read', route: 'GET /v1/webhook-endpoints/{id}/deliveries/dlq-summary' },
+  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/metrics$/, scope: 'webhook:read', route: 'GET /v1/webhook-endpoints/{id}/deliveries/metrics' },
+  { method: 'GET', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+$/, scope: 'webhook:read', route: 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+\/retry$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries\/[^/]+\/recover$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover' },
   { method: 'POST', pattern: /^\/v1\/webhook-endpoints\/[^/]+\/deliveries$/, scope: 'webhook:write', route: 'POST /v1/webhook-endpoints/{id}/deliveries' },
@@ -178,6 +184,17 @@ export function createServer(options: GatewayOptions = {}): Server {
   const rateLimitWindowSeconds = positiveInteger(options.rateLimitWindowSeconds, environmentPositiveInteger('RATE_LIMIT_WINDOW_SECONDS', 60));
   const clock = options.clock ?? (() => Date.now());
   const rateLimitBuckets = new Map<string, number[]>();
+  const transition = (delivery: WebhookDelivery, next: WebhookDeliveryStatus): void => {
+    if (delivery.status === next && delivery.attempt === (delivery.audit.at(-1)?.attempt ?? -1)) return;
+    delivery.audit.push({ from_status: delivery.status, to_status: next, attempt: delivery.attempt, sequence: (delivery.audit.at(-1)?.sequence ?? 0) + 1, at: clock() });
+    if (delivery.audit.length > MAX_DELIVERY_AUDIT_ENTRIES) delivery.audit.splice(0, delivery.audit.length - MAX_DELIVERY_AUDIT_ENTRIES);
+    delivery.status = next;
+  };
+  const deliveryView = (delivery: WebhookDelivery): Record<string, unknown> => ({
+    object: 'webhook_delivery', endpoint_id: delivery.endpointId, event_id: delivery.eventId,
+    status: delivery.status, attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS,
+    event: delivery.event, audit: delivery.audit.map((entry) => ({ ...entry })), ledger_boundary: ledgerBoundary,
+  });
   const allowMutationRequest = (apiKey: string): { allowed: true } | { allowed: false; retryAfter: number } => {
     const now = clock();
     const windowMilliseconds = rateLimitWindowSeconds * 1000;
@@ -397,17 +414,54 @@ export function createServer(options: GatewayOptions = {}): Server {
       return;
     }
 
+    if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries') {
+      if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      const query = new URL(request.url ?? '/', 'http://gateway.local').searchParams;
+      const status = query.get('status');
+      const eventIdFilter = query.get('event_id');
+      const eventTypeFilter = query.get('event_type');
+      const limitText = query.get('limit') ?? '20';
+      const cursorText = query.get('cursor');
+      const limit = Number(limitText);
+      const cursor = cursorText === null ? 0 : Number(cursorText);
+      const validCursor = cursorText === null || /^[0-9]+$/.test(cursorText);
+      const validStatuses: WebhookDeliveryStatus[] = ['pending', 'retry_scheduled', 'delivered', 'dead_lettered', 'recovered'];
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (status !== null && !validStatuses.includes(status as WebhookDeliveryStatus)) || (eventIdFilter !== null && !eventIdFilter) || (eventTypeFilter !== null && !eventTypeFilter) || !validCursor || !Number.isSafeInteger(cursor) || cursor < 0) {
+        return sendJson(response, 400, errorBody('invalid_request', 'Los filtros y la paginación no son válidos'));
+      }
+      const filtered = [...webhookDeliveries.values()].filter((delivery) => delivery.endpointId === endpoint.id)
+        .filter((delivery) => status === null || delivery.status === status)
+        .filter((delivery) => eventIdFilter === null || delivery.eventId === eventIdFilter)
+        .filter((delivery) => eventTypeFilter === null || delivery.event.type === eventTypeFilter);
+      if (cursor > filtered.length) return sendJson(response, 400, errorBody('invalid_request', 'El cursor está fuera de rango'));
+      const page = filtered.slice(cursor, cursor + limit);
+      const next = cursor + page.length < filtered.length ? String(cursor + page.length) : null;
+      sendJson(response, 200, { object: 'list', data: page.map(deliveryView), has_more: next !== null, next_cursor: next, endpoint_id: endpoint.id, ledger_boundary: ledgerBoundary });
+      return;
+    }
+
+    if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/dlq-summary') {
+      if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      const entries = deadLetterQueue.filter((delivery) => delivery.endpointId === endpoint.id);
+      sendJson(response, 200, { object: 'webhook_dlq_summary', endpoint_id: endpoint.id, size: entries.length, max_size: MAX_DLQ_ENTRIES, event_ids: entries.map((entry) => entry.eventId), ledger_boundary: ledgerBoundary });
+      return;
+    }
+
+    if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/metrics') {
+      if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
+      const entries = [...webhookDeliveries.values()].filter((delivery) => delivery.endpointId === endpoint.id);
+      const byStatus = Object.fromEntries((['pending', 'retry_scheduled', 'delivered', 'dead_lettered', 'recovered'] as WebhookDeliveryStatus[]).map((state) => [state, entries.filter((entry) => entry.status === state).length]));
+      sendJson(response, 200, { object: 'webhook_delivery_metrics', endpoint_id: endpoint.id, total: entries.length, by_status: byStatus, dlq_size: deadLetterQueue.filter((entry) => entry.endpointId === endpoint.id).length, synthetic: true, ledger_boundary: ledgerBoundary });
+      return;
+    }
+
     if (route.route === 'GET /v1/webhook-endpoints/{id}/deliveries/{eventId}') {
       if (!endpoint) return sendJson(response, 404, errorBody('not_found', 'Endpoint de webhook no encontrado'));
       const eventId = decodePathSegment(segments[5] ?? '');
       if (!eventId) return sendJson(response, 400, errorBody('invalid_request', 'El identificador de evento no está codificado correctamente'));
       const delivery = webhookDeliveries.get(`${endpoint.id}:${eventId}`);
       if (!delivery) return sendJson(response, 404, errorBody('not_found', 'Entrega de webhook no encontrada'));
-      sendJson(response, 200, {
-        object: 'webhook_delivery', endpoint_id: delivery.endpointId, event_id: delivery.eventId,
-        status: delivery.status, attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS,
-        event: delivery.event, ledger_boundary: ledgerBoundary,
-      });
+      sendJson(response, 200, deliveryView(delivery));
       return;
     }
 
@@ -447,17 +501,17 @@ export function createServer(options: GatewayOptions = {}): Server {
         const queued = deadLetterQueue.findIndex((entry) => entry === delivery);
         if (queued < 0) return sendJson(response, 409, errorBody('invalid_state', 'La entrega no está presente en la cola de mensajes muertos'));
         deadLetterQueue.splice(queued, 1);
-        delivery.status = 'recovered';
+        transition(delivery, 'recovered');
         resultBody = { status: 'recovered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
       } else {
         if (delivery.attempt >= MAX_WEBHOOK_ATTEMPTS) {
           if (deadLetterQueue.length >= MAX_DLQ_ENTRIES) return sendJson(response, 503, errorBody('dlq_full', 'La cola de mensajes muertos del webhook está llena'));
-          delivery.status = 'dead_lettered';
+          transition(delivery, 'dead_lettered');
           if (!deadLetterQueue.includes(delivery)) deadLetterQueue.push(delivery);
           resultBody = { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length };
         } else {
           delivery.attempt += 1;
-          delivery.status = 'retry_scheduled';
+          transition(delivery, 'retry_scheduled');
           resultBody = { status: 'retry_scheduled', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS };
         }
       }
@@ -485,7 +539,11 @@ export function createServer(options: GatewayOptions = {}): Server {
         return;
       }
       const deliveryKey = `${endpoint.id}:${eventId}`;
-      const delivery = webhookDeliveries.get(deliveryKey) ?? { endpointId: endpoint.id, eventId, attempt: 0, event, status: 'pending' as WebhookDeliveryStatus };
+      if (!webhookDeliveries.has(deliveryKey) && webhookDeliveries.size >= MAX_WEBHOOK_DELIVERIES) {
+        sendJson(response, 503, errorBody('delivery_capacity_reached', 'Se alcanzó el límite local de entregas webhook en memoria'));
+        return;
+      }
+      const delivery = webhookDeliveries.get(deliveryKey) ?? { endpointId: endpoint.id, eventId, attempt: 0, event, status: 'pending' as WebhookDeliveryStatus, audit: [] as WebhookDeliveryAudit[] };
       if (delivery.status === 'dead_lettered') {
         sendJson(response, 202, { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length });
         return;
@@ -505,12 +563,12 @@ export function createServer(options: GatewayOptions = {}): Server {
       delivery.attempt += 1;
       webhookDeliveries.set(deliveryKey, delivery);
       if (input.outcome === 'success') {
-        delivery.status = 'delivered';
+        transition(delivery, 'delivered');
         sendJson(response, 202, { status: 'delivered', attempt: delivery.attempt });
         return;
       }
       if (delivery.attempt < MAX_WEBHOOK_ATTEMPTS) {
-        delivery.status = 'retry_scheduled';
+        transition(delivery, 'retry_scheduled');
         sendJson(response, 202, { status: 'retry_scheduled', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS });
         return;
       }
@@ -518,7 +576,7 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 503, errorBody('dlq_full', 'La cola de mensajes muertos del webhook está llena'));
         return;
       }
-      delivery.status = 'dead_lettered';
+      transition(delivery, 'dead_lettered');
       deadLetterQueue.push(delivery);
       sendJson(response, 202, { status: 'dead_lettered', attempt: delivery.attempt, max_attempts: MAX_WEBHOOK_ATTEMPTS, dlq_size: deadLetterQueue.length });
       return;
