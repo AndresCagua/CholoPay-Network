@@ -339,13 +339,29 @@ services:
     environment:
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
-      RATE_LIMIT_MAX_REQUESTS: "20"
     volumes:
       - ./tests/p11_webhook_concurrency_acceptance.py:/tests/p11_webhook_concurrency_acceptance.py:ro
     command: ["python", "/tests/p11_webhook_concurrency_acceptance.py"]
     depends_on:
       gateway: {condition: service_healthy}
       webhook-worker: {condition: service_started}
+    networks: [internal_services, default]
+
+  p12-webhook-operations:
+    image: python:3.13-alpine
+    profiles: [acceptance]
+    environment:
+      GATEWAY_URL: http://gateway:8090
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
+      DATABASE_URL: postgresql://${WEBHOOK_DB_USER:-cholopay}:${WEBHOOK_DB_PASSWORD:-cholopay_local_only}@webhook-db:5432/${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes:
+      - ./tests/p12_webhook_operations_acceptance.py:/tests/p12_webhook_operations_acceptance.py:ro
+      - ../db/migrations/V1__webhooks_durables.sql:/migrations/V1__webhooks_durables.sql:ro
+      - ../db/migrations/V2__webhooks_durable_hardening.sql:/migrations/V2__webhooks_durable_hardening.sql:ro
+    command: ["sh", "-c", "pip install --no-cache-dir psycopg[binary] >/dev/null && python /tests/p12_webhook_operations_acceptance.py"]
+    depends_on:
+      gateway: {condition: service_healthy}
+      webhook-migrator: {condition: service_completed_successfully}
     networks: [internal_services, default]
 
   obligations-e2e:
