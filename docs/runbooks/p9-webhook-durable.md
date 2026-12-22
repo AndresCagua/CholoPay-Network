@@ -27,3 +27,7 @@ No se publican puertos nuevos por defecto; gateway y worker se comunican en la r
 `infra/tests/p11_webhook_concurrency_acceptance.py` dispara ocho solicitudes simultáneas para el mismo `(endpoint_id,event_id)` y verifica que todas reciban la respuesta durable idempotente, que exista una sola entrega y que las métricas no se dupliquen. La prueba se ejecuta como `p11-webhook-concurrency` dentro del perfil `acceptance`.
 
 La prueba demuestra serialización local en PostgreSQL para este caso sintético; no afirma exactly-once universal, ordering global, disponibilidad productiva ni cuotas distribuidas fuera de este almacén.
+
+## P12: operaciones observables
+
+`infra/tests/p12_webhook_operations_acceptance.py` se ejecuta dentro de Docker contra el volumen existente, confirma que las migraciones repetidas dejaron la tabla de replay y `lease_token`, y verifica que una entrega duplicada devuelve el mismo cuerpo idempotente. El worker conserva el fencing por lease en PostgreSQL; esta prueba no afirma exactly-once ni disponibilidad productiva.
