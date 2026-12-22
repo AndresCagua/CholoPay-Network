@@ -411,9 +411,17 @@ export function createServer(options: GatewayOptions = {}): Server {
         sendJson(response, 400, errorBody('invalid_request', 'Se requiere el identificador del evento del webhook'));
         return;
       }
-      if (durableWebhookStore.enabled && !(await durableWebhookStore.rememberReplay(endpoint.id, replayKey))) {
-        sendJson(response, 409, errorBody('replay_detected', 'La firma del webhook ya fue aceptada'));
-        return;
+      if (durableWebhookStore.enabled) {
+        try {
+          if (!(await durableWebhookStore.rememberReplay(endpoint.id, replayKey))) {
+            sendJson(response, 409, errorBody('replay_detected', 'La firma del webhook ya fue aceptada'));
+            return;
+          }
+        } catch (error) {
+          console.error('fallo al persistir replay de webhook', error instanceof Error ? error.message : error);
+          sendJson(response, 503, errorBody('database_unavailable', 'No se pudo confirmar la firma del webhook'));
+          return;
+        }
       }
       endpoint.replayedSignatures.add(replayKey);
       sendJson(response, 202, { accepted: true, event_id: eventId, attempt: 1 });

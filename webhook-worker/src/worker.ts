@@ -25,10 +25,10 @@ async function procesar(id: number, deliveryId: number, leaseToken: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const lease = await client.query("SELECT 1 FROM webhook_outbox WHERE id=$1 AND status='processing' AND locked_by=$2 AND lease_token=$3 FOR UPDATE", [id, workerId, leaseToken]);
-    if (!lease.rowCount) { await client.query('ROLLBACK'); return; }
     const delivery = await client.query(`SELECT d.*, e.url FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id WHERE d.id=$1 FOR UPDATE`, [deliveryId]);
     if (!delivery.rowCount) { await client.query("UPDATE webhook_outbox SET status='published', lease_token=NULL WHERE id=$1 AND locked_by=$2 AND lease_token=$3", [id, workerId, leaseToken]); await client.query('COMMIT'); return; }
+    const lease = await client.query("SELECT 1 FROM webhook_outbox WHERE id=$1 AND status='processing' AND locked_by=$2 AND lease_token=$3 FOR UPDATE", [id, workerId, leaseToken]);
+    if (!lease.rowCount) { await client.query('ROLLBACK'); return; }
     const row = delivery.rows[0] as { attempt: number; max_attempts: number; outcome: string; url: string; status: string };
     const attempt = row.attempt + 1;
     await client.query('UPDATE webhook_deliveries SET attempt=$2, updated_at=now() WHERE id=$1', [deliveryId, attempt]);
