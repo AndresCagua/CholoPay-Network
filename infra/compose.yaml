@@ -26,7 +26,8 @@ services:
     volumes:
       - ../db/migrations/V1__webhooks_durables.sql:/migrations/V1__webhooks_durables.sql:ro
       - ../db/migrations/V2__webhooks_durable_hardening.sql:/migrations/V2__webhooks_durable_hardening.sql:ro
-    command: ["sh", "-c", "until pg_isready -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks}; do sleep 1; done; psql -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks} -v ON_ERROR_STOP=1 -f /migrations/V1__webhooks_durables.sql -f /migrations/V2__webhooks_durable_hardening.sql"]
+      - ../db/migrations/V3__webhooks_migration_registry.sql:/migrations/V3__webhooks_migration_registry.sql:ro
+    command: ["sh", "-c", "until pg_isready -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks}; do sleep 1; done; psql -h webhook-db -U ${WEBHOOK_DB_USER:-cholopay} -d ${WEBHOOK_DB_NAME:-cholopay_webhooks} -v ON_ERROR_STOP=1 -f /migrations/V1__webhooks_durables.sql -f /migrations/V2__webhooks_durable_hardening.sql -f /migrations/V3__webhooks_migration_registry.sql"]
     depends_on: {webhook-db: {condition: service_healthy}}
     networks: [internal_services, default]
 
@@ -359,6 +360,21 @@ services:
       - ../db/migrations/V1__webhooks_durables.sql:/migrations/V1__webhooks_durables.sql:ro
       - ../db/migrations/V2__webhooks_durable_hardening.sql:/migrations/V2__webhooks_durable_hardening.sql:ro
     command: ["sh", "-c", "pip install --no-cache-dir psycopg[binary] >/dev/null && python /tests/p12_webhook_operations_acceptance.py"]
+    depends_on:
+      gateway: {condition: service_healthy}
+      webhook-migrator: {condition: service_completed_successfully}
+    networks: [internal_services, default]
+
+  p13-webhook-integral:
+    image: python:3.13-alpine
+    profiles: [acceptance]
+    environment:
+      GATEWAY_URL: http://gateway:8090
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
+      DATABASE_URL: postgresql://${WEBHOOK_DB_USER:-cholopay}:${WEBHOOK_DB_PASSWORD:-cholopay_local_only}@webhook-db:5432/${WEBHOOK_DB_NAME:-cholopay_webhooks}
+    volumes:
+      - ./tests/p13_webhook_integral_acceptance.py:/tests/p13_webhook_integral_acceptance.py:ro
+    command: ["sh", "-c", "pip install --no-cache-dir psycopg[binary] >/dev/null && python /tests/p13_webhook_integral_acceptance.py"]
     depends_on:
       gateway: {condition: service_healthy}
       webhook-migrator: {condition: service_completed_successfully}
