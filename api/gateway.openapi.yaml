@@ -58,10 +58,30 @@ paths:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
       responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}}
   /v1/webhook-endpoints/{id}/deliveries:
+    get:
+      summary: Listar entregas de solo lectura acotadas al endpoint
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: query, name: status, schema: {type: string, enum: [pending, retry_scheduled, delivered, dead_lettered, recovered]}}
+        - {in: query, name: event_id, schema: {type: string}}
+        - {in: query, name: event_type, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {in: query, name: cursor, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses: {'200': {description: Página determinista sin mutar estado}, '400': {description: Filtros o cursor inválidos}, '404': {description: Endpoint inexistente}}
     post:
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WebhookDeliveryCreate'}}}}
       responses: {'202': {description: Entrega sintética aceptada}, '404': {description: Endpoint inexistente}, '429': {$ref: '#/components/responses/RateLimited'}}
+  /v1/webhook-endpoints/{id}/deliveries/dlq-summary:
+    get:
+      summary: Resumen de la cola de mensajes muertos del endpoint
+      parameters: [{in: path, name: id, required: true, schema: {type: string}}]
+      responses: {'200': {description: Resumen sintético sin mutaciones}, '404': {description: Endpoint inexistente}}
+  /v1/webhook-endpoints/{id}/deliveries/metrics:
+    get:
+      summary: Métricas sintéticas por estado de entregas del endpoint
+      parameters: [{in: path, name: id, required: true, schema: {type: string}}]
+      responses: {'200': {description: Conteos locales sintéticos sin mutaciones}, '404': {description: Endpoint inexistente}}
   /v1/webhook-endpoints/{id}/deliveries/{eventId}:
     get:
       summary: Consultar el estado sintético de una entrega por endpoint y evento
@@ -124,6 +144,24 @@ components:
         currency: {type: string, const: USD}
         merchant_order_id: {type: string}
         description: {type: string}
+    WebhookDeliveryList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object: {type: string, const: list}
+        data: {type: array, items: {$ref: '#/components/schemas/WebhookDelivery'}}
+        has_more: {type: boolean}
+        next_cursor: {type: string, nullable: true}
+    WebhookDelivery:
+      type: object
+      required: [object, endpoint_id, event_id, status, attempt, audit]
+      properties:
+        object: {type: string, const: webhook_delivery}
+        endpoint_id: {type: string}
+        event_id: {type: string}
+        status: {type: string, enum: [pending, retry_scheduled, delivered, dead_lettered, recovered]}
+        attempt: {type: integer, minimum: 0}
+        audit: {type: array, maxItems: 20, items: {type: object}}
     WebhookDeliveryCreate:
       type: object
       required: [event, outcome]

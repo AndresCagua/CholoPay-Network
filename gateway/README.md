@@ -19,8 +19,8 @@ Envía `X-Api-Key` en cada ruta protegida. Estas claves, exclusivas de desarroll
 
 | Key | Scopes |
 | --- | --- |
-| `sk_sandbox_merchant_rw` | `payment:read`, `payment:write`, `webhook:write` |
-| `sk_sandbox_merchant_ro` | `payment:read` |
+| `sk_sandbox_merchant_rw` | `payment:read`, `payment:write`, `webhook:read`, `webhook:write` |
+| `sk_sandbox_merchant_ro` | `payment:read`, `webhook:read` |
 
 Las claves ausentes o desconocidas devuelven `401`; una clave conocida sin el alcance de la ruta devuelve `403`. Las claves se conservan en memoria y no deben usarse fuera del entorno aislado. Las mutaciones públicas autenticadas (`POST`, incluidas facturación, confirmaciones, reembolsos y webhooks) comparten un límite local por API key; las lecturas y los endpoints de salud quedan fuera. El límite usa `RATE_LIMIT_MAX_REQUESTS` (por defecto `2`) y `RATE_LIMIT_WINDOW_SECONDS` (por defecto `60`), responde `429` con `{error,message}` y `Retry-After`, y no es distribuido ni una protección productiva.
 
@@ -52,7 +52,11 @@ Este es tráfico sintético exclusivo para Docker: no intervienen dinero real, i
 
 Para simular entregas locales, `POST /v1/webhook-endpoints/{id}/deliveries` (`webhook:write`) acepta `{ "event": { "id": "..." }, "outcome": "success" | "fail" }`. La identidad es la pareja endpoint-evento y permanece en memoria: no se crea otra entrega al repetirla. Los fallos se limitan a tres intentos: los dos primeros devuelven `retry_scheduled`, y el tercero se admite en una cola de mensajes muertos en memoria. La cola está limitada a 100 entradas y todo el estado es local al proceso.
 
-`GET /v1/webhook-endpoints/{id}/deliveries/{eventId}` (`webhook:write`) expone el estado de una entrega sin mutarlo. `POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry` requiere `Idempotency-Key` y programa un único reintento para una entrega pendiente; repetir la misma clave reproduce la respuesta y conserva el identificador. `POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover` requiere otra `Idempotency-Key`, solo acepta mensajes muertos y los retira como `recovered`, sin incrementar el contador ni habilitar nuevos intentos por encima del máximo. La recuperación es una extracción controlada de la DLQ, no una nueva autorización de entrega; una continuación requiere crear otra entrega con una identidad de evento nueva. Las operaciones inválidas o conflictivas responden `{ "error", "message" }` sin mutar el estado.
+`GET /v1/webhook-endpoints/{id}/deliveries/{eventId}` (`webhook:read`) expone el estado de una entrega sin mutarlo y contiene una auditoría inmutable, acotada a las últimas 20 transiciones, en orden determinista. `POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/retry` requiere `Idempotency-Key` y programa un único reintento para una entrega pendiente; repetir la misma clave reproduce la respuesta y conserva el identificador.
+
+`GET /v1/webhook-endpoints/{id}/deliveries` (`webhook:read`) lista solo entregas del endpoint indicado. Acepta `status`, `event_id` y `event_type`, además de `limit` entre 1 y 100 y un `cursor` numérico; devuelve `data`, `has_more` y `next_cursor` en orden de creación estable. Los filtros, el cursor y sus límites se validan antes de leer cualquier estado y las lecturas nunca consumen el límite de mutaciones ni cambian contadores.
+
+`GET /v1/webhook-endpoints/{id}/deliveries/dlq-summary` devuelve el tamaño local, el máximo de 100 y los identificadores de eventos en la cola de mensajes muertos del endpoint. `GET /v1/webhook-endpoints/{id}/deliveries/metrics` devuelve conteos sintéticos por estado, total y tamaño de DLQ. Estos recursos son observabilidad en memoria: no son métricas productivas, no entregan webhooks y no acceden a infraestructura externa. `POST /v1/webhook-endpoints/{id}/deliveries/{eventId}/recover` requiere otra `Idempotency-Key`, solo acepta mensajes muertos y los retira como `recovered`, sin incrementar el contador ni habilitar nuevos intentos por encima del máximo. La recuperación es una extracción controlada de la DLQ, no una nueva autorización de entrega; una continuación requiere crear otra entrega con una identidad de evento nueva. Las operaciones inválidas o conflictivas responden `{ "error", "message" }` sin mutar el estado.
 
 `GET /health/live` no requiere autenticación y devuelve `200`.
 
