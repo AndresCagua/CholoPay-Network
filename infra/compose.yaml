@@ -328,6 +328,10 @@ services:
     volumes:
       - ./tests/p9_webhook_durable_acceptance.py:/tests/p9_webhook_durable_acceptance.py:ro
     command: ["python", "/tests/p9_webhook_durable_acceptance.py"]
+    depends_on:
+      gateway: {condition: service_healthy}
+      webhook-worker: {condition: service_started}
+    networks: [internal_services, default]
 
   p11-webhook-concurrency:
     image: python:3.13-alpine
@@ -335,6 +339,7 @@ services:
     environment:
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
+      RATE_LIMIT_MAX_REQUESTS: "20"
     volumes:
       - ./tests/p11_webhook_concurrency_acceptance.py:/tests/p11_webhook_concurrency_acceptance.py:ro
     command: ["python", "/tests/p11_webhook_concurrency_acceptance.py"]
