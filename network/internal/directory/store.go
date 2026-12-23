@@ -119,6 +119,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS directory_key_history_participant_order ON directory_key_history(participant_id, occurred_at, history_id)`); err != nil {
+		return err
+	}
 	return nil
 }
 
