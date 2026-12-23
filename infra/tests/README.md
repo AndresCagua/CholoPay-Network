@@ -2,6 +2,11 @@
 
 Todos los runners de esta página se ejecutan dentro de Docker o son wrappers externos que orquestan `docker compose`. No requieren runtimes, clientes PostgreSQL ni sockets Docker dentro de contenedores. Los resultados históricos no sustituyen una ejecución fresca.
 
+## P17
+
+- `p17_directory_audit_acceptance.sh`: aceptación Docker-only del historial durable, autorización fail-closed y exportación del directorio.
+- `p17_directory_schema_check.sh`: contrato estático del índice de auditoría y rutas HTTP.
+
 ## Inventario
 
 - `p13_webhook_integral_acceptance.sh`: wrapper Docker para las regresiones P9/P11/P12/P13.

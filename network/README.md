@@ -9,3 +9,7 @@ docker compose --env-file infra/config.env.template -f infra/compose.yaml --prof
 ```
 
 La imagen de ejecución es distroless y se comunica únicamente en la red Compose. De forma predeterminada no se publica ningún puerto al host.
+
+## P17 — auditoría del directorio
+
+El historial interno del directorio tiene consulta JSON paginada y exportación CSV. Ambas rutas requieren bearer de operador y permanecen privadas en Compose. Los datos son sintéticos y respaldados por el historial PostgreSQL; no constituyen un archivo de auditoría productivo.

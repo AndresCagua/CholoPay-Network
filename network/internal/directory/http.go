@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/directory/port", h.port)
 	mux.HandleFunc("POST /internal/v1/directory/keys", h.create)
 	mux.HandleFunc("GET /internal/v1/directory/keys/{keyID}", h.get)
+	mux.HandleFunc("GET /internal/v1/directory/audit", h.audit)
+	mux.HandleFunc("GET /internal/v1/directory/audit/export", h.exportAudit)
 	mux.HandleFunc("POST /internal/v1/directory/keys/{keyID}/suspend", h.suspend)
 	mux.HandleFunc("POST /internal/v1/directory/keys/{keyID}/block", h.block)
 	mux.HandleFunc("POST /internal/v1/directory/keys/{keyID}/delete", h.delete)
@@ -106,6 +109,70 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(entry)
 }
+func (h *Handler) audit(w http.ResponseWriter, r *http.Request) {
+	if !authorizedBearer(r, os.Getenv("DIRECTORY_PORT_TOKEN")) {
+		writeDirectoryError(w, http.StatusUnauthorized, "se requiere autorización")
+		return
+	}
+	offset, limit := parsePage(r)
+	participant := uuid.Nil
+	if raw := r.URL.Query().Get("participant_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeDirectoryError(w, http.StatusBadRequest, "participant_id no válido")
+			return
+		}
+		participant = parsed
+	}
+	entries, err := h.store.Audit(r.Context(), participant, offset, limit)
+	if err != nil {
+		writeDirectoryError(w, http.StatusServiceUnavailable, "directorio no disponible")
+		return
+	}
+	writeDirectoryJSON(w, http.StatusOK, map[string]any{"items": entries, "offset": offset, "limit": limit, "has_more": len(entries) == limit})
+}
+
+func (h *Handler) exportAudit(w http.ResponseWriter, r *http.Request) {
+	if !authorizedBearer(r, os.Getenv("DIRECTORY_PORT_TOKEN")) {
+		writeDirectoryError(w, http.StatusUnauthorized, "se requiere autorización")
+		return
+	}
+	participant := uuid.Nil
+	if raw := r.URL.Query().Get("participant_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeDirectoryError(w, http.StatusBadRequest, "participant_id no válido")
+			return
+		}
+		participant = parsed
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=directory-audit.csv")
+	if err := h.store.ExportAudit(r.Context(), participant, w); err != nil {
+		writeDirectoryError(w, http.StatusServiceUnavailable, "directorio no disponible")
+	}
+}
+
+func parsePage(r *http.Request) (int, int) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	return offset, limit
+}
+func writeDirectoryJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+func writeDirectoryError(w http.ResponseWriter, status int, message string) {
+	writeDirectoryJSON(w, status, map[string]string{"error": http.StatusText(status), "message": message})
+}
+
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !authorizedBearer(r, os.Getenv("DIRECTORY_PORT_TOKEN")) {
 		http.Error(w, "se requiere autorización", http.StatusUnauthorized)
