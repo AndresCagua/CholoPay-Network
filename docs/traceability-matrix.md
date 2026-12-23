@@ -37,3 +37,5 @@ Desde la raíz, usando Docker (sin Python del host):
 ```
 
 El validador comprueba las filas P1–P9, enlaces a archivos existentes, los tres contratos OpenAPI, todos los ADRs, la exclusión explícita de tracing/OpenTelemetry y la configuración Compose predeterminada sin puertos publicados. Un commit de P10 debe seguir siendo `pendiente` hasta que el trabajo se integre y se registre en Git.
+
+| **P16** — persistencia durable y recuperación de tránsito | [Phase 35](../odd/tasks/phase-35-p16-transit-durable-recovery.md) | [ADR 0019](../adr/0019-transit-durable-recovery.md) | [`transit/app.py`](../transit/app.py), [`transit/migrations/V2__transit_durable_recovery.sql`](../transit/migrations/V2__transit_durable_recovery.sql), [`infra/compose.yaml`](../infra/compose.yaml) | [`p16_transit_durable_acceptance.sh`](../infra/tests/p16_transit_durable_acceptance.sh) | Migración, reinicio, replay/idempotencia y observabilidad Docker-only | pendiente hasta merge | Parcial | No afirma exactly-once, ordering global, HA, PITR/WAL, RPO/RTO ni autoridad real. |

@@ -95,6 +95,16 @@ services:
       utilities-db: {condition: service_healthy}
     networks: [internal_services, default]
 
+  transit-migrator:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${TRANSIT_DB_PASSWORD:-transit_local_only}
+    volumes:
+      - ../transit/migrations/V2__transit_durable_recovery.sql:/migrations/V2__transit_durable_recovery.sql:ro
+    command: ["sh", "-c", "until pg_isready -h transit-db -U ${TRANSIT_DB_USER:-transit} -d ${TRANSIT_DB_NAME:-transit}; do sleep 1; done; psql -h transit-db -U ${TRANSIT_DB_USER:-transit} -d ${TRANSIT_DB_NAME:-transit} -v ON_ERROR_STOP=1 -f /migrations/V2__transit_durable_recovery.sql"]
+    depends_on: {transit-db: {condition: service_healthy}}
+    networks: [internal_services, default]
+
   transit:
     build:
       context: ../transit
@@ -107,6 +117,7 @@ services:
     healthcheck: {test: [CMD-SHELL, "wget -qO- http://127.0.0.1:8082/health/live >/dev/null && wget -qO- http://127.0.0.1:8082/health/ready >/dev/null"], interval: 5s, timeout: 3s, retries: 10}
     depends_on:
       transit-db: {condition: service_healthy}
+      transit-migrator: {condition: service_completed_successfully}
     networks: [internal_services, default]
 
   gateway:

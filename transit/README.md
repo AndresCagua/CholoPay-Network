@@ -10,11 +10,13 @@ docker compose -f compose.yaml up --build transit
 docker compose -f compose.yaml down
 ```
 
-De forma predeterminada no se expone ningún puerto al host. En Compose de infraestructura, `DB_URL` apunta únicamente a `transit-db`, un PostgreSQL sintético con volumen aislado; fuera de ese Compose, sin `DB_URL`, los datos son locales al proceso y desaparecen cuando se detiene el contenedor. Para conectarte desde otro contenedor de la misma red Compose, usa `http://transit:8082`.
+De forma predeterminada no se expone ningún puerto al host. En Compose de infraestructura, `DB_URL` apunta únicamente a `transit-db`, un PostgreSQL sintético con volumen aislado; `transit-migrator` aplica el esquema antes de iniciar la API. Fuera de ese Compose, sin `DB_URL`, los datos son locales al proceso y desaparecen cuando se detiene el contenedor. Para conectarte desde otro contenedor de la misma red Compose, usa `http://transit:8082`.
 
 ## Superficie HTTP
 
 - `GET /health/live`
+- `GET /health/ready` — informa disponibilidad y si el estado es durable.
+- `GET /metrics` — métricas internas sintéticas de registros, obligaciones, intents y eventos.
 - `POST /v1/registrations` — `{ "plate": "SYN-001", "vehicle_type": "synthetic-car" }`; crea y expone una obligación estable de `type: registration`/matrícula con moneda `SYN`.
 - `GET /v1/registrations/{id-or-plate}`
 - `POST /v1/fines` — crea una multa sintética y su obligación impagada.

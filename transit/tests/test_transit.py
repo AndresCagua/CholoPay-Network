@@ -66,7 +66,10 @@ class TransitHttpTest(unittest.TestCase):
         self.assertEqual(result["status"], "unpaid")
         status, result = self.request("GET", f"/v1/status?registration_id={registration['id']}")
         self.assertEqual(status, 200)
-        self.assertEqual(result["obligations"], [obligation])
+        self.assertEqual(result["obligations"], [
+            {"id": registration["obligation_id"], "type": "registration", "source_id": registration["id"], "registration_id": registration["id"], "amount_minor": 3200, "currency": "SYN", "status": "unpaid"},
+            obligation,
+        ])
         status, constancia = self.request("POST", "/v1/constancias", {"registration_id": registration["id"]})
         self.assertEqual(status, 409)
         self.assertEqual(constancia["error"], "constancia_not_available_until_final_confirmation")
@@ -77,7 +80,10 @@ class TransitHttpTest(unittest.TestCase):
         obligation = created["obligation"]
         status, result = self.request("GET", f"/v1/vehicles/{registration['plate']}/obligations")
         self.assertEqual(status, 200)
-        self.assertEqual(result["items"], [obligation])
+        self.assertEqual(result["items"], [
+            {"id": registration["obligation_id"], "type": "registration", "source_id": registration["id"], "registration_id": registration["id"], "amount_minor": 3200, "currency": "SYN", "status": "unpaid"},
+            obligation,
+        ])
         status, result = self.request("GET", f"/v1/obligations/{obligation['id']}/receipt")
         self.assertEqual(status, 409)
         self.assertEqual(result["error"], "receipt_not_available_until_final_confirmation")

@@ -187,6 +187,11 @@ class TransitStore:
             else:self.constancias[record["id"]]=record
             return 200,record
 
+def _durable_event_count(store: TransitStore) -> int:
+    with store.connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM transit_event")
+        return int(cur.fetchone()[0])
+
 STORE=TransitStore()
 class TransitHandler(BaseHTTPRequestHandler):
     server_version="CholoPay-Transit-Synthetic/0.2"
@@ -197,7 +202,11 @@ class TransitHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed=urlparse(self.path);path=parsed.path.rstrip("/") or "/"
         if path=="/health/live":return self._json(200,{"status":"ok","service":"transit-synthetic","real_authority":False})
-        if path=="/health/ready":return self._json(200,{"status":"ok","service":"transit-synthetic","real_authority":False})
+        if path=="/health/ready":
+            ready = STORE.connection is None or not STORE.connection.closed
+            return self._json(200 if ready else 503,{"status":"ok" if ready else "unavailable","service":"transit-synthetic","durable":STORE.durable,"real_authority":False})
+        if path=="/metrics":
+            return self._json(200,{"service":"transit-synthetic","durable":STORE.durable,"registrations":len(STORE._registrations()),"obligations":len(STORE._obligations()),"payment_intents":len(STORE._all("payment_intent")),"events":len(STORE.events) if not STORE.durable else _durable_event_count(STORE)})
         parts=path.split("/")
         if len(parts)==5 and parts[1:3]==["v1","vehicles"] and parts[4]=="obligations":s,r=STORE.obligations_for_plate(parts[3]);return self._json(s,r)
         if len(parts)==5 and parts[1:3]==["v1","obligations"] and parts[4]=="receipt":s,r=STORE.receipt(parts[3]);return self._json(s,r)
