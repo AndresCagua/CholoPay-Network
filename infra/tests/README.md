@@ -9,6 +9,8 @@ Todos los runners de esta página se ejecutan dentro de Docker o son wrappers ex
 - `p13_webhook_regression.sh`: ejecuta el conjunto integral P9/P11/P12/P13 y P10.
 - `p14_webhook_backup_restore.sh`: crea, valida, restaura y rechaza backups corruptos de webhook-db.
 - `p15_webhook_continuity_acceptance.sh`: verifica backup aislado con fingerprints y esquema V1–V3, recuperación/fencing de leases y health/readiness/métricas de continuidad; conserva el estado previo del worker.
+- `p16_transit_durable_acceptance.sh`: aceptación Docker-only de persistencia, reinicio, replay, outage y observabilidad de tránsito.
+- `p16_transit_schema_check.sh`: contrato estático de migraciones de tránsito.
 - `webhook_full_lifecycle_acceptance.sh`: ejecuta cada suite P13, P14 y P15 en un proceso independiente fail-closed y emite `WEBHOOK FULL LIFECYCLE PASS`.
 
 | Runner | Perfil/prerrequisitos | Qué verifica | Evidencia/limitación |

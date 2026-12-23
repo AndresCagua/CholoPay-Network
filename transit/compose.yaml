@@ -1,19 +1,54 @@
 name: ${COMPOSE_PROJECT_NAME:-cholopay-transit}
 
 services:
+  transit-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: transit
+      POSTGRES_USER: transit
+      POSTGRES_PASSWORD: transit_local_only
+    volumes:
+      - transit-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U transit -d transit"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  transit-migrator:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: transit_local_only
+    volumes:
+      - ./migrations/V2__transit_durable_recovery.sql:/migrations/transit.sql:ro
+    command: ["sh", "-c", "until pg_isready -h transit-db -U transit -d transit; do sleep 1; done; psql -h transit-db -U transit -d transit -v ON_ERROR_STOP=1 -f /migrations/transit.sql"]
+    depends_on:
+      transit-db: {condition: service_healthy}
+
   transit:
     build:
       context: .
       target: runtime
     environment:
       PORT: 8082
+      DB_URL: postgresql://transit:transit_local_only@transit-db:5432/transit
     # Deliberately no host port mapping: Docker-only/private by default.
     read_only: true
     tmpfs:
       - /tmp
+    depends_on:
+      transit-db: {condition: service_healthy}
+      transit-migrator: {condition: service_completed_successfully}
 
   transit-test:
     build:
       context: .
       target: test
+    environment:
+      DB_URL: ""
     profiles: [test]
+    depends_on:
+      transit-db: {condition: service_healthy}
+
+volumes:
+  transit-db-data:

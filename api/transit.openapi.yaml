@@ -1,0 +1,55 @@
+openapi: 3.0.3
+info:
+  title: CholoPay Synthetic Transit API
+  version: P16
+  description: Durable synthetic transit API; not a real authority.
+paths:
+  /health/ready:
+    get:
+      responses:
+        '200': {description: Ready}
+        '503': {description: Not ready}
+  /metrics:
+    get:
+      responses:
+        '200': {description: Internal synthetic metrics}
+  /v1/payment-intents:
+    post:
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [obligation_id]
+              properties:
+                obligation_id: {type: string}
+      responses:
+        '201': {description: Pending intent}
+        '409': {description: Payload mismatch or non-payable obligation}
+  /v1/internal/events:
+    post:
+      parameters:
+        - in: header
+          name: X-Transit-Signature
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event_id, type, payment_intent_id, obligation_id]
+              properties:
+                event_id: {type: string}
+                type: {type: string, enum: [payment.final.confirmed, payment.confirmed, payment.settled]}
+                payment_intent_id: {type: string}
+                obligation_id: {type: string}
+      responses:
+        '200': {description: Applied or replayed event}
