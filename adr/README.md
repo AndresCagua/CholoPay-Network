@@ -19,5 +19,6 @@ Estos ADRs son las decisiones arquitectónicas existentes en este checkout. La m
 - [ADR 0015 — Webhook durable lifecycle](0015-webhook-durable-lifecycle.md)
 - [ADR 0016 — Webhook testing evidence](0016-webhook-testing-evidence.md)
 - [ADR 0017 — Webhook backup and restore](0017-webhook-backup-restore.md)
+- [ADR 0018 — Webhook continuity operations](0018-webhook-continuity-operations.md)
 
 Este índice no certifica que una decisión cubra todo `spec.md`; su estado y límites están en cada ADR y en la evidencia enlazada.
