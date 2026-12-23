@@ -18,4 +18,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py ./app.py
 COPY migrations ./migrations
 COPY tests ./tests
-CMD ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+CMD ["python", "tests/run_all.py"]

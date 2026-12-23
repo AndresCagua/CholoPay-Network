@@ -1,7 +1,7 @@
 import unittest
-from test_transit import TransitHttpTest
+from p16_test_support import TransitP16HttpTest
 
-class TransitObservabilityContractTest(TransitHttpTest):
+class TransitObservabilityContractTest(TransitP16HttpTest):
     def test_metrics_has_durable_counters(self):
         self.registration()
         status, metrics = self.request('GET','/metrics')

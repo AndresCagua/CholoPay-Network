@@ -1,7 +1,7 @@
 import unittest
-from test_transit import TransitHttpTest
+from p16_test_support import TransitP16HttpTest
 
-class TransitHealthTest(TransitHttpTest):
+class TransitHealthTest(TransitP16HttpTest):
     def test_readiness_and_metrics_are_observable(self):
         status, body = self.request('GET', '/health/ready')
         self.assertEqual(status, 200)

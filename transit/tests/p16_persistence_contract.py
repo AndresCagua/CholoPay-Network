@@ -1,7 +1,7 @@
 import unittest
-from test_transit import TransitHttpTest
+from p16_test_support import TransitP16HttpTest
 
-class TransitPersistenceContractTest(TransitHttpTest):
+class TransitPersistenceContractTest(TransitP16HttpTest):
     def test_registration_contract_has_synthetic_durable_fields(self):
         result = self.registration()
         self.assertEqual(result['status'], 'active')

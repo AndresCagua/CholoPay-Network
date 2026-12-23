@@ -1,7 +1,7 @@
 import unittest
-from test_transit import TransitHttpTest
+from p16_test_support import TransitP16HttpTest
 
-class TransitInvalidRecoveryTest(TransitHttpTest):
+class TransitInvalidRecoveryTest(TransitP16HttpTest):
     def test_invalid_fine_does_not_create_records(self):
         reg=self.registration()
         status,error=self.request('POST','/v1/fines',{'registration_id':reg['id'],'reason':'','amount_minor':0})

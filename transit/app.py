@@ -37,6 +37,22 @@ class TransitStore:
 
     @property
     def durable(self) -> bool: return self.connection is not None
+    def storage_ready(self) -> bool:
+        if not self.durable:
+            return True
+        try:
+            import psycopg
+            with psycopg.connect(self.url, connect_timeout=1, autocommit=True) as probe:
+                with probe.cursor() as cur:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+            return True
+        except Exception:
+            try:
+                self.connection.rollback()
+            except Exception:
+                pass
+            return False
     def _memory_name(self, table: str) -> str:
         return {"registration":"registrations","fine":"fines","obligation":"obligations","payment_intent":"payment_intents","constancia":"constancias"}.get(table, table)
     def _all(self, table: str) -> dict[str, dict[str, Any]]:
@@ -203,10 +219,14 @@ class TransitHandler(BaseHTTPRequestHandler):
         parsed=urlparse(self.path);path=parsed.path.rstrip("/") or "/"
         if path=="/health/live":return self._json(200,{"status":"ok","service":"transit-synthetic","real_authority":False})
         if path=="/health/ready":
-            ready = STORE.connection is None or not STORE.connection.closed
+            ready = STORE.storage_ready()
             return self._json(200 if ready else 503,{"status":"ok" if ready else "unavailable","service":"transit-synthetic","durable":STORE.durable,"real_authority":False})
         if path=="/metrics":
-            return self._json(200,{"service":"transit-synthetic","durable":STORE.durable,"registrations":len(STORE._registrations()),"obligations":len(STORE._obligations()),"payment_intents":len(STORE._all("payment_intent")),"events":len(STORE.events) if not STORE.durable else _durable_event_count(STORE)})
+            try:
+                metrics={"service":"transit-synthetic","durable":STORE.durable,"registrations":len(STORE._registrations()),"obligations":len(STORE._obligations()),"payment_intents":len(STORE._all("payment_intent")),"events":len(STORE.events) if not STORE.durable else _durable_event_count(STORE)}
+            except Exception:
+                return self._json(503,{"error":"transit_storage_unavailable","message":"Transit storage is unavailable"})
+            return self._json(200,metrics)
         parts=path.split("/")
         if len(parts)==5 and parts[1:3]==["v1","vehicles"] and parts[4]=="obligations":s,r=STORE.obligations_for_plate(parts[3]);return self._json(s,r)
         if len(parts)==5 and parts[1:3]==["v1","obligations"] and parts[4]=="receipt":s,r=STORE.receipt(parts[3]);return self._json(s,r)

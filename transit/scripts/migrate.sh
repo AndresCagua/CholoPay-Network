@@ -3,12 +3,12 @@ set -eu
 : "${DB_URL:?DB_URL is required}"
 python - <<'PY'
 import os
-from urllib.parse import urlparse
+import pathlib
 import psycopg
-url=os.environ['DB_URL']
+url = os.environ['DB_URL']
+sql = pathlib.Path('/app/migrations/V2__transit_durable_recovery.sql').read_text()
 with psycopg.connect(url, autocommit=True) as conn:
     with conn.cursor() as cur:
-        cur.execute("CREATE TABLE IF NOT EXISTS transit_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
-        cur.execute("INSERT INTO transit_schema_migrations(version) VALUES ('runtime-bootstrap') ON CONFLICT DO NOTHING")
+        cur.execute(sql)
 print('P16 TRANSIT MIGRATION PASS')
 PY
