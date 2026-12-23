@@ -7,7 +7,7 @@ import (
 )
 
 func TestAuditEndpointsRequireBearerAuthorization(t *testing.T) {
-	t.Setenv("DIRECTORY_PORT_TOKEN", "audit-token")
+	t.Setenv("DIRECTORY_AUDIT_TOKEN", "audit-token")
 	mux := http.NewServeMux()
 	NewHandler(nil).Register(mux)
 	for _, path := range []string{"/internal/v1/directory/audit", "/internal/v1/directory/audit/export"} {

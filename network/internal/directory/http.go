@@ -110,7 +110,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(entry)
 }
 func (h *Handler) audit(w http.ResponseWriter, r *http.Request) {
-	if !authorizedBearer(r, os.Getenv("DIRECTORY_PORT_TOKEN")) {
+	if !authorizedBearer(r, os.Getenv("DIRECTORY_AUDIT_TOKEN")) {
 		writeDirectoryError(w, http.StatusUnauthorized, "se requiere autorización")
 		return
 	}
@@ -124,16 +124,20 @@ func (h *Handler) audit(w http.ResponseWriter, r *http.Request) {
 		}
 		participant = parsed
 	}
-	entries, err := h.store.Audit(r.Context(), participant, offset, limit)
+	entries, err := h.store.Audit(r.Context(), participant, offset, limit+1)
 	if err != nil {
 		writeDirectoryError(w, http.StatusServiceUnavailable, "directorio no disponible")
 		return
 	}
-	writeDirectoryJSON(w, http.StatusOK, map[string]any{"items": entries, "offset": offset, "limit": limit, "has_more": len(entries) == limit})
+	hasMore := len(entries) > limit
+	if hasMore {
+		entries = entries[:limit]
+	}
+	writeDirectoryJSON(w, http.StatusOK, map[string]any{"items": entries, "offset": offset, "limit": limit, "has_more": hasMore})
 }
 
 func (h *Handler) exportAudit(w http.ResponseWriter, r *http.Request) {
-	if !authorizedBearer(r, os.Getenv("DIRECTORY_PORT_TOKEN")) {
+	if !authorizedBearer(r, os.Getenv("DIRECTORY_AUDIT_TOKEN")) {
 		writeDirectoryError(w, http.StatusUnauthorized, "se requiere autorización")
 		return
 	}

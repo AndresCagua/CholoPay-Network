@@ -21,8 +21,8 @@ type AuditEntry struct {
 }
 
 func (s *Store) Audit(ctx context.Context, participantID uuid.UUID, offset, limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 100
+	if limit <= 0 || limit > 10000 {
+		limit = 10000
 	}
 	if offset < 0 {
 		offset = 0

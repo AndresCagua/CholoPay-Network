@@ -7,7 +7,7 @@ import (
 )
 
 func TestAuditExportRequiresAuthorization(t *testing.T) {
-	t.Setenv("DIRECTORY_PORT_TOKEN", "operator-token")
+	t.Setenv("DIRECTORY_AUDIT_TOKEN", "operator-token")
 	mux := http.NewServeMux()
 	NewHandler(nil).Register(mux)
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/directory/audit/export", nil)
