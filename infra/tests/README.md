@@ -2,6 +2,11 @@
 
 Todos los runners de esta página se ejecutan dentro de Docker o son wrappers externos que orquestan `docker compose`. No requieren runtimes, clientes PostgreSQL ni sockets Docker dentro de contenedores. Los resultados históricos no sustituyen una ejecución fresca.
 
+## P19
+
+- `p19_ledger_read_acceptance.sh`: aceptación Docker-only de lecturas, paginación, autorización, CSV y recuperación.
+- `p19_ledger_schema_check.sh`: contrato estático de índices y headers.
+
 ## P18
 
 - `p18_reconciliation_acceptance.sh`: aceptación Docker-only de evidencia durable, autorización, exportación y recuperación.

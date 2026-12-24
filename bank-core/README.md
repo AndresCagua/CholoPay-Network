@@ -2,6 +2,8 @@
 
 Núcleo bancario Spring Boot parametrizado para Banco Costa, Banco Sierra y Banco Oriente. Este primer corte implementa cuentas sintéticas, saldos en centavos enteros, diarios inmutables equilibrados, reservas y transferencias internas idempotentes. No implementa liquidación interbancaria.
 
+P19 agrega lecturas públicas de movimientos y journals con cursor por cuenta, autorización del cliente sintético, exportación CSV por página y `X-Has-More`. Todos los datos siguen siendo sintéticos.
+
 ## Compilación y pruebas exclusivas para Docker
 
 El host solo necesita Docker Engine y el complemento Compose. Java, Maven, Gradle y PostgreSQL los proporcionan los contenedores del proyecto y no deben instalarse ni invocarse en el host.

@@ -67,7 +67,9 @@ public class PublicAccountController {
                     .append(csv(entry.direction())).append(',').append(csv(entry.currency())).append(',').append(csv(journal.createdAt())).append('\n');
         }
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv"))
-                .header("Content-Disposition", "attachment; filename=receiver-journals-page.csv").body(csv.toString());
+                .header("Content-Disposition", "attachment; filename=receiver-journals-page.csv")
+                .header("X-Has-More", String.valueOf(page != null && page.nextCursor() != null))
+                .body(csv.toString());
     }
 
     private static String csv(Object value) {
