@@ -67,7 +67,9 @@ public class PublicAccountController {
                     .append(csv(entry.direction())).append(',').append(csv(entry.currency())).append(',').append(csv(journal.createdAt())).append('\n');
         }
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("text/csv"))
-                .header("Content-Disposition", "attachment; filename=receiver-journals-page.csv").body(csv.toString());
+                .header("Content-Disposition", "attachment; filename=receiver-journals-page.csv")
+                .header("X-Has-More", String.valueOf(page != null && page.nextCursor() != null))
+                .body(csv.toString());
     }
 
     private static String csv(Object value) {
@@ -86,6 +88,7 @@ public class PublicAccountController {
         } catch (SecurityException e) { return problem(401, "unauthorized", "la autorización del cliente no es válida"); }
           catch (JdbcPublicLedgerService.AccountNotAccessibleException e) { return problem(404, "account_not_found", "la cuenta no está disponible"); }
           catch (JdbcPublicLedgerService.InvalidCursorException e) { return problem(400, "invalid_cursor", "el cursor no es válido o no corresponde a esta cuenta y recurso"); }
+          catch (org.springframework.dao.DataAccessException e) { return problem(503, "storage_unavailable", "la lectura del ledger no está disponible"); }
     }
 
     private ResponseEntity<Problem> problem(int status, String code, String detail) {
