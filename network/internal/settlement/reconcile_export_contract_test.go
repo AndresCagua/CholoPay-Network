@@ -3,7 +3,7 @@ package settlement
 import "testing"
 
 func TestReconciliationExportContractName(t *testing.T) {
-	if "reconciliation-runs.csv" == "" {
-		t.Fatal("missing export filename")
+	if reconciliationExportFilename != "reconciliation-runs.csv" {
+		t.Fatalf("unexpected export filename: %s", reconciliationExportFilename)
 	}
 }

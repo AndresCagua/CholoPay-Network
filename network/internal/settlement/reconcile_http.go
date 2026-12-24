@@ -2,10 +2,14 @@ package settlement
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/google/uuid"
 	"net/http"
 	"strconv"
+	"time"
 )
+
+const reconciliationExportFilename = "reconciliation-runs.csv"
 
 type ReconciliationHandler struct{ store *Store }
 
@@ -15,6 +19,7 @@ func NewReconciliationHandler(store *Store) *ReconciliationHandler {
 func (h *ReconciliationHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/reconciliation/runs", h.create)
 	mux.HandleFunc("GET /internal/v1/reconciliation/runs/{id}", h.get)
+	mux.HandleFunc("GET /internal/v1/reconciliation/runs/{id}/differences", h.differences)
 	mux.HandleFunc("GET /internal/v1/reconciliation/runs", h.list)
 	mux.HandleFunc("GET /internal/v1/reconciliation/export", h.export)
 }
@@ -61,11 +66,50 @@ func (h *ReconciliationHandler) export(w http.ResponseWriter, r *http.Request) {
 		writeReconciliationError(w, http.StatusUnauthorized, "autenticación requerida")
 		return
 	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=reconciliation-runs.csv")
-	if err := h.store.ExportReconciliation(r.Context(), w); err != nil {
+	offset, limit := reconciliationPage(r)
+	items, err := h.store.ListReconciliationRuns(r.Context(), offset, limit+1)
+	if err != nil {
 		writeReconciliationError(w, http.StatusServiceUnavailable, "reconciliación no disponible")
+		return
 	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename="+reconciliationExportFilename)
+	w.Header().Set("X-Has-More", strconv.FormatBool(hasMore))
+	w.Header().Set("X-Next-Offset", strconv.Itoa(offset+len(items)))
+	w.Write([]byte("run_id,started_at,completed_at,difference_count\n"))
+	for _, item := range items {
+		completed := ""
+		if item.CompletedAt != nil {
+			completed = item.CompletedAt.UTC().Format(time.RFC3339Nano)
+		}
+		fmt.Fprintf(w, "%s,%s,%s,%d\n", item.RunID, item.StartedAt.UTC().Format(time.RFC3339Nano), completed, item.DifferenceCount)
+	}
+}
+func (h *ReconciliationHandler) differences(w http.ResponseWriter, r *http.Request) {
+	if !authorizedReplayBearer(r) {
+		writeReconciliationError(w, http.StatusUnauthorized, "autenticación requerida")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeReconciliationError(w, http.StatusBadRequest, "identificador inválido")
+		return
+	}
+	offset, limit := reconciliationPage(r)
+	items, err := h.store.ReconciliationDifferences(r.Context(), id, offset, limit+1)
+	if err != nil {
+		writeReconciliationError(w, http.StatusServiceUnavailable, "reconciliación no disponible")
+		return
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "offset": offset, "limit": limit, "has_more": hasMore})
 }
 func reconciliationPageValue(offset, limit int) [2]int {
 	if offset < 0 {
