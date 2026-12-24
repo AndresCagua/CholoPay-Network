@@ -88,6 +88,7 @@ public class PublicAccountController {
         } catch (SecurityException e) { return problem(401, "unauthorized", "la autorización del cliente no es válida"); }
           catch (JdbcPublicLedgerService.AccountNotAccessibleException e) { return problem(404, "account_not_found", "la cuenta no está disponible"); }
           catch (JdbcPublicLedgerService.InvalidCursorException e) { return problem(400, "invalid_cursor", "el cursor no es válido o no corresponde a esta cuenta y recurso"); }
+          catch (org.springframework.dao.DataAccessException e) { return problem(503, "storage_unavailable", "la lectura del ledger no está disponible"); }
     }
 
     private ResponseEntity<Problem> problem(int status, String code, String detail) {
