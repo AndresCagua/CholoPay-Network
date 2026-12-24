@@ -1,20 +1,30 @@
 name: ${COMPOSE_PROJECT_NAME:-cholopay-commerce}
-
 services:
+  commerce-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: commerce
+      POSTGRES_USER: commerce
+      POSTGRES_PASSWORD: commerce_local_only
+    healthcheck: {test: [CMD-SHELL, "pg_isready -U commerce -d commerce"], interval: 2s, timeout: 3s, retries: 20}
+    volumes: [commerce-data:/var/lib/postgresql/data]
+  commerce-migrator:
+    image: postgres:17-alpine
+    environment: {PGPASSWORD: commerce_local_only}
+    volumes: [./migrations:/migrations:ro]
+    command: ["sh", "-c", "until pg_isready -h commerce-db -U commerce -d commerce; do sleep 1; done; psql -h commerce-db -U commerce -d commerce -f /migrations/V1__commerce_checkout_durable.sql"]
+    depends_on: {commerce-db: {condition: service_healthy}}
   commerce:
-    build:
-      context: .
-      target: runtime
+    build: {context: ., target: runtime}
     environment:
       PORT: 8081
-    expose:
-      - "8081"
+      COMMERCE_DB_URL: postgresql://commerce:commerce_local_only@commerce-db:5432/commerce
+      COMMERCE_READ_TOKEN: commerce-local-read-token
+    expose: ["8081"]
     read_only: true
-    tmpfs:
-      - /tmp
-
+    tmpfs: [/tmp]
+    depends_on: {commerce-migrator: {condition: service_completed_successfully}}
   commerce-test:
-    build:
-      context: .
-      target: test
+    build: {context: ., target: test}
     profiles: [test]
+volumes: {commerce-data:}

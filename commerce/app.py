@@ -11,6 +11,7 @@ import os
 import threading
 import uuid
 from http import HTTPStatus
+from contextlib import closing
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,17 +28,55 @@ CATALOG = {
 class CommerceStore:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self.db_url = os.environ.get("COMMERCE_DB_URL", "")
         self.inventory = {"demo-coffee": 10, "demo-mug": 5}
         self.carts: dict[str, dict[str, Any]] = {}
         self.orders: dict[str, dict[str, Any]] = {}
         self.order_keys: dict[str, tuple[str, str]] = {}
         self.checkouts: dict[str, dict[str, Any]] = {}
         self.checkout_keys: dict[str, tuple[str, str]] = {}
+        self._load()
+
+    def _connect(self):
+        if not self.db_url:
+            return None
+        try:
+            import psycopg
+            return psycopg.connect(self.db_url)
+        except Exception:
+            return None
+
+    def _load(self) -> None:
+        connection = self._connect()
+        if connection is None:
+            return
+        with closing(connection) as conn, conn.cursor() as cur:
+            cur.execute("SELECT state FROM commerce_state WHERE id = 1")
+            row = cur.fetchone()
+            if row:
+                state = row[0]
+                self.inventory = state.get("inventory", self.inventory)
+                self.carts = state.get("carts", {})
+                self.orders = state.get("orders", {})
+                self.order_keys = {k: tuple(v) for k, v in state.get("order_keys", {}).items()}
+                self.checkouts = state.get("checkouts", {})
+                self.checkout_keys = {k: tuple(v) for k, v in state.get("checkout_keys", {}).items()}
+
+    def _persist(self) -> None:
+        connection = self._connect()
+        if connection is None:
+            return
+        state = {"inventory": self.inventory, "carts": self.carts, "orders": self.orders,
+                 "order_keys": self.order_keys, "checkouts": self.checkouts, "checkout_keys": self.checkout_keys}
+        with closing(connection) as conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO commerce_state(id, state) VALUES (1, %s) ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state", (json.dumps(state),))
+            conn.commit()
 
     def create_cart(self) -> dict[str, Any]:
         with self._lock:
             cart = {"id": str(uuid.uuid4()), "items": []}
             self.carts[cart["id"]] = cart
+            self._persist()
             return cart
 
     def get_cart(self, cart_id: str) -> dict[str, Any] | None:
@@ -55,6 +94,7 @@ class CommerceStore:
                     break
             else:
                 cart["items"].append({"sku": sku, "quantity": quantity})
+            self._persist()
             return cart
 
     def create_order(self, cart_id: str, idempotency_key: str) -> tuple[int, dict[str, Any]]:
@@ -89,6 +129,7 @@ class CommerceStore:
             }
             self.orders[order["id"]] = order
             self.order_keys[idempotency_key] = (order["id"], payload_fingerprint)
+            self._persist()
             return HTTPStatus.CREATED, order
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
@@ -178,10 +219,23 @@ class CommerceHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
+    def _authorized(self) -> bool:
+        expected = os.environ.get("COMMERCE_READ_TOKEN", "commerce-local-read-token")
+        return self.headers.get("Authorization") == f"Bearer {expected}"
+
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path == "/health/live":
             return self._json(HTTPStatus.OK, {"status": "ok", "service": "commerce-sandbox"})
+        if path == "/health/ready":
+            try:
+                if STORE.db_url and STORE._connect() is None:
+                    raise RuntimeError("database unavailable")
+                return self._json(HTTPStatus.OK, {"status": "ok", "durable": bool(STORE.db_url)})
+            except Exception:
+                return self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "storage_unavailable", "message": "commerce storage is unavailable"})
+        if path == "/metrics":
+            return self._json(HTTPStatus.OK, {"service": "commerce-sandbox", "orders": len(STORE.orders), "checkouts": len(STORE.checkouts)})
         if path == "/v1/catalog":
             return self._json(HTTPStatus.OK, {"items": list(CATALOG.values())})
         if path == "/v1/inventory":
@@ -191,6 +245,34 @@ class CommerceHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[1:3] == ["v1", "carts"]:
             cart = STORE.get_cart(parts[3])
             return self._json(HTTPStatus.OK if cart else HTTPStatus.NOT_FOUND, cart or {"error": "cart_not_found"})
+        if path == "/v1/orders/export":
+            if not self._authorized():
+                return self._json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized", "message": "commerce read authorization required"})
+            rows = ["id,cart_id,status,total_minor,currency"] + [f"{o['id']},{o['cart_id']},{o['status']},{o['total_minor']},{o['currency']}" for o in STORE.orders.values()]
+            encoded = ("\n".join(rows) + "\n").encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Disposition", 'attachment; filename="commerce-orders.csv"')
+            self.send_header("X-Has-More", "false")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+            return
+        if path == "/v1/orders":
+            if not self._authorized():
+                return self._json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized", "message": "commerce read authorization required"})
+            query = urlparse(self.path).query
+            params = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+            try:
+                limit = int(params.get("limit", "50"))
+            except ValueError:
+                limit = 0
+            if limit < 1 or limit > 100:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_limit", "message": "limit must be between 1 and 100"})
+            offset = max(0, int(params.get("offset", "0")))
+            orders = list(STORE.orders.values())
+            page = orders[offset:offset + limit]
+            return self._json(HTTPStatus.OK, {"items": page, "has_more": offset + len(page) < len(orders), "next_offset": offset + len(page) if offset + len(page) < len(orders) else None})
         if len(parts) == 4 and parts[1:3] == ["v1", "orders"]:
             order = STORE.get_order(parts[3])
             return self._json(HTTPStatus.OK if order else HTTPStatus.NOT_FOUND, order or {"error": "order_not_found"})
@@ -240,6 +322,7 @@ class CommerceHandler(BaseHTTPRequestHandler):
             with STORE._lock:
                 STORE.checkouts[checkout["id"]] = checkout
                 STORE.checkout_keys[key] = (checkout["id"], fingerprint)
+                STORE._persist()
             return self._json(HTTPStatus.CREATED, checkout)
         if len(parts) == 5 and parts[1:3] == ["v1", "checkouts"] and parts[4] == "confirm":
             checkout = STORE.get_checkout(parts[3])
@@ -256,6 +339,7 @@ class CommerceHandler(BaseHTTPRequestHandler):
             with STORE._lock:
                 checkout["payment_status"] = "succeeded" if result.get("status") == "succeeded" else "pending"
                 checkout["synthetic"] = GATEWAY_ADAPTER == "synthetic"
+                STORE._persist()
             return self._json(HTTPStatus.OK, checkout)
         return self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 

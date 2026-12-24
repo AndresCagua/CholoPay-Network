@@ -49,11 +49,15 @@ class CommerceFlowTest(unittest.TestCase):
     def request_with_headers(self, method, path, body=None, headers=None):
         data = json.dumps(body).encode() if body is not None else None
         request = Request(self.base + path, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+        def decode(response):
+            raw = response.read()
+            return raw.decode() if response.headers.get_content_type() == "text/csv" else json.loads(raw)
         try:
             with urlopen(request) as response:
-                return response.status, dict(response.headers), json.loads(response.read())
+                return response.status, dict(response.headers), decode(response)
         except HTTPError as error:
-            return error.code, dict(error.headers), json.loads(error.read())
+            raw = error.read()
+            return error.code, dict(error.headers), raw.decode() if error.headers.get_content_type() == "text/csv" else json.loads(raw)
 
     def request(self, method, path, body=None, headers=None):
         status, _, body = self.request_with_headers(method, path, body, headers)
@@ -186,6 +190,28 @@ class CommerceFlowTest(unittest.TestCase):
         status, error = self.request("POST", "/v1/checkout", {"cart_id": second_cart["id"]}, {"Idempotency-Key": "checkout-conflict"})
         self.assertEqual(status, 409)
         self.assertEqual(error["error"], "idempotency_key_payload_mismatch")
+
+    def test_read_contract_requires_auth_and_exports_csv(self):
+        status, error = self.request("GET", "/v1/orders")
+        self.assertEqual(status, 401)
+        status, headers, body = self.request_with_headers("GET", "/v1/orders/export", headers={"Authorization": "Bearer commerce-local-read-token"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/csv")
+        self.assertEqual(headers.get("X-Has-More"), "false")
+        self.assertIn("id,cart_id,status,total_minor,currency", body if isinstance(body, str) else "")
+
+    def test_pagination_rejects_out_of_range_limit(self):
+        status, _, error = self.request_with_headers("GET", "/v1/orders?limit=101", headers={"Authorization": "Bearer commerce-local-read-token"})
+        self.assertEqual(status, 400)
+        self.assertEqual(error["error"], "invalid_limit")
+
+    def test_readiness_and_metrics_are_observable(self):
+        status, ready = self.request("GET", "/health/ready")
+        self.assertEqual(status, 200)
+        self.assertIn("durable", ready)
+        status, metrics = self.request("GET", "/metrics")
+        self.assertEqual(status, 200)
+        self.assertEqual(metrics["service"], "commerce-sandbox")
 
     def test_invalid_item_does_not_change_cart(self):
         _, cart = self.request("POST", "/v1/carts", {})
