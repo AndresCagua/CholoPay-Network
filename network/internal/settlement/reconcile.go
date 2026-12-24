@@ -123,18 +123,9 @@ func (s *Store) ReconciliationRun(ctx context.Context, runID uuid.UUID) (Reconci
 	if err := s.db.QueryRowContext(ctx, "SELECT difference_count FROM reconciliation_run WHERE run_id=$1", runID).Scan(&count); err != nil {
 		return ReconciliationRun{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT difference_id,run_id,transfer_id,delivery_id,code,detail FROM reconciliation_difference WHERE run_id=$1 ORDER BY observed_at,difference_id`, runID)
+	differences, err := s.ReconciliationDifferences(ctx, runID, 0, 10000)
 	if err != nil {
 		return ReconciliationRun{}, err
 	}
-	defer rows.Close()
-	var differences []Difference
-	for rows.Next() {
-		var difference Difference
-		if err := rows.Scan(&difference.DifferenceID, &difference.RunID, &difference.TransferID, &difference.DeliveryID, &difference.Code, &difference.Detail); err != nil {
-			return ReconciliationRun{}, err
-		}
-		differences = append(differences, difference)
-	}
-	return ReconciliationRun{RunID: runID, DifferenceCount: count, Differences: differences}, rows.Err()
+	return ReconciliationRun{RunID: runID, DifferenceCount: count, Differences: differences}, nil
 }

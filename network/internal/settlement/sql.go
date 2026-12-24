@@ -22,6 +22,8 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		`CREATE TABLE IF NOT EXISTS reconciliation_run (run_id UUID PRIMARY KEY, started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, completed_at TIMESTAMPTZ, difference_count INTEGER NOT NULL DEFAULT 0 CHECK (difference_count >= 0))`,
 		`CREATE TABLE IF NOT EXISTS reconciliation_difference (difference_id UUID PRIMARY KEY, run_id UUID NOT NULL REFERENCES reconciliation_run(run_id), transfer_id UUID, delivery_id UUID, code VARCHAR(64) NOT NULL, detail TEXT NOT NULL, observed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 		`CREATE INDEX IF NOT EXISTS reconciliation_difference_run ON reconciliation_difference(run_id)`,
+		`CREATE INDEX IF NOT EXISTS reconciliation_run_started_order ON reconciliation_run(started_at DESC, run_id DESC)`,
+		`CREATE INDEX IF NOT EXISTS reconciliation_difference_run_order ON reconciliation_difference(run_id, observed_at, difference_id)`,
 	}
 	for _, q := range statements {
 		if _, err := db.ExecContext(ctx, q); err != nil {

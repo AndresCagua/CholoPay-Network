@@ -2,6 +2,11 @@
 
 Todos los runners de esta página se ejecutan dentro de Docker o son wrappers externos que orquestan `docker compose`. No requieren runtimes, clientes PostgreSQL ni sockets Docker dentro de contenedores. Los resultados históricos no sustituyen una ejecución fresca.
 
+## P18
+
+- `p18_reconciliation_acceptance.sh`: aceptación Docker-only de evidencia durable, autorización, exportación y recuperación.
+- `p18_reconciliation_schema_check.sh`: contrato estático de índices y rutas P18.
+
 ## P17
 
 - `p17_directory_audit_acceptance.sh`: aceptación Docker-only del historial durable, autorización fail-closed y exportación del directorio.
