@@ -13,10 +13,15 @@ const syntheticJournals: readonly ReceiverJournal[] = [
   { journal_id: "journal_sierra_0001", transaction_id: "transfer_sierra_0001", idempotency_key: "idem_sierra_0001", correlation_id: "cor_sierra_0001", entries: [{ account_id: SIERRA_RECEIVER_ACCOUNT_ID, amount_minor: 125, direction: "CREDIT", currency: "USD" }], created_at: "2025-03-08T14:20:04Z" },
 ];
 
+export function normalizeReceiverJournals(journals: readonly (ReceiverJournal & { id?: string })[]): ReceiverJournal[] {
+  return journals.map((journal) => ({ ...journal, journal_id: journal.id ?? journal.journal_id }));
+}
+
 export function createReceiverApi(accountId = env()["RECEIVER_ACCOUNT_ID"] ?? SIERRA_RECEIVER_ACCOUNT_ID, token = env()["RECEIVER_ACCESS_TOKEN"] ?? DEFAULT_RECEIVER_TOKEN, apiBaseUrl?: string) {
   const base = apiBaseUrl ?? env()["RECEIVER_API_BASE_URL"] ?? "synthetic://receiver-read";
+  const normalizedToken = token.trim();
   const request = async <T>(path: string): Promise<T> => {
-    const response = await fetch(`${base.replace(/\/$/, "")}${path}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
+    const response = await fetch(`${base.replace(/\/$/, "")}${path}`, { headers: { Accept: "application/json", Authorization: `Bearer ${normalizedToken}` } });
     if (!response.ok) {
       let detail = `La API receptora devolvió ${response.status}`;
       try { const problem = await response.json() as { message?: string; detail?: string }; detail = problem.message ?? problem.detail ?? detail; } catch { /* response may not be JSON */ }
@@ -27,7 +32,7 @@ export function createReceiverApi(accountId = env()["RECEIVER_ACCOUNT_ID"] ?? SI
   if (base.startsWith("synthetic://")) {
     const ensureSyntheticAccess = () => {
       if (accountId !== SIERRA_RECEIVER_ACCOUNT_ID) throw new Error("La cuenta receptora sintética no está disponible");
-      if (token !== DEFAULT_RECEIVER_TOKEN) throw new Error("La autorización de la cuenta receptora sintética no es válida");
+      if (normalizedToken !== DEFAULT_RECEIVER_TOKEN) throw new Error("La autorización de la cuenta receptora sintética no es válida");
     };
     const readJournals = async (cursor?: string): Promise<JournalPage> => {
       ensureSyntheticAccess();

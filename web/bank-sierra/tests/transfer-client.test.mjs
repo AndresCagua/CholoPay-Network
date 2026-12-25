@@ -38,8 +38,14 @@ test("rejects missing customer tokens and invalid transfer input before fetching
   const client = createTransferApi("/api", "customer-token", async () => { calls += 1; return jsonResponse({}); });
   await assert.rejects(client.read("account-1", { limit: 101 }), /límite/i);
   await assert.rejects(client.create({ sourceAccountId: "source-1", destinationAccountId: "destination-1", amountMinor: 0 }, "key"), /positivo/i);
+  await assert.rejects(client.create({ sourceAccountId: "source-1", destinationAccountId: "destination-1", amountMinor: Number.MAX_SAFE_INTEGER + 1 }, "key"), /positivo/i);
   await assert.rejects(client.create({ sourceAccountId: "source-1", destinationAccountId: "destination-1", amountMinor: 1 }, ""), /idempotencia/i);
   assert.equal(calls, 0);
+});
+
+test("surfaces malformed successful JSON instead of returning a false success", async () => {
+  const client = createTransferApi("/api", "customer-token", async () => new Response("truncated", { status: 202 }));
+  await assert.rejects(client.create({ sourceAccountId: "source-1", destinationAccountId: "destination-1", amountMinor: 125 }, "stable-key"), /Unexpected token|JSON/i);
 });
 
 test("surfaces the bank-provided transfer error and status", async () => {

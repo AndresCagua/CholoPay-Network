@@ -1,9 +1,9 @@
-import { ChangeDetectionStrategy, Component, OnInit } from "@angular/core";
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { SIERRA_PARTICIPANT_ID, TransferApiError, createTransferApi } from "./transfer-read-model";
 import type { TransferInput, TransferReadModel, TransferState } from "./transfer-read-model";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
-import { DEFAULT_RECEIVER_TOKEN, ReceiverBalance, ReceiverJournal, SIERRA_RECEIVER_ACCOUNT_ID, createReceiverApi, journalsToCsv } from "./receiver-read-model";
+import { DEFAULT_RECEIVER_TOKEN, ReceiverBalance, ReceiverJournal, SIERRA_RECEIVER_ACCOUNT_ID, createReceiverApi, journalsToCsv, normalizeReceiverJournals } from "./receiver-read-model";
 
 const STATE_LABELS: Record<TransferState, string> = { COMPLETED: "Completada (transferencia local)" };
 
@@ -49,35 +49,44 @@ export class AppComponent implements OnInit {
   accountId = SIERRA_RECEIVER_ACCOUNT_ID; token = DEFAULT_RECEIVER_TOKEN; accounts: BankAccount[] = []; balance: ReceiverBalance | null = null; movements: Movement[] = []; nextMovementCursor: string | null = null; moreMovementsLoading = false; journals: ReceiverJournal[] = []; receiverLoading = true; receiverError: string | null = null;
   transfers: TransferReadModel[] = []; nextTransferCursor: string | null = null; transferError: string | null = null; transferNotice: string | null = null;
   transferDestinationAccountId = ""; transferAmount = ""; transferSending = false; pendingTransfer: TransferInput | null = null; pendingTransferKey: string | null = null;
+  private loadGeneration = 0;
+  private readonly changeDetector: ChangeDetectorRef;
+  constructor(changeDetector: ChangeDetectorRef) { this.changeDetector = changeDetector; }
   ngOnInit(): void { this.loadReceiver(); }
   connectCustomer(): void { this.transferDestinationAccountId = ""; this.transferAmount = ""; this.transferError = null; this.transferNotice = null; this.loadReceiver(); }
   async loadReceiver(): Promise<void> {
+    const requestId = ++this.loadGeneration;
+    const token = this.token.trim();
     this.receiverLoading = true; this.receiverError = null; this.balance = null; this.movements = []; this.nextMovementCursor = null; this.journals = []; this.transfers = []; this.nextTransferCursor = null; this.transferError = null;
     try {
-      const accountApi = createAccountClient("/api", this.token);
+      const accountApi = createAccountClient("/api", token);
       const { accounts } = await accountApi.listAccounts();
+      if (requestId !== this.loadGeneration) return;
       this.accounts = accounts;
       if (accounts.length === 0) { this.accountId = ""; return; }
       if (!accounts.some((account) => account.account_id === this.accountId)) this.accountId = accounts[0].account_id;
-      const receiverApi = createReceiverApi(this.accountId, this.token, "/api");
+      const receiverApi = createReceiverApi(this.accountId, token, "/api");
       const [balance, movementPage, journals] = await Promise.all([accountApi.getBalance(this.accountId), accountApi.getMovements(this.accountId, { limit: 25 }), receiverApi.readAllJournals()]);
-      this.balance = balance; this.movements = movementPage.data; this.nextMovementCursor = movementPage.next_cursor; this.journals = journals;
-      try { const transferPage = await createTransferApi("/api", this.token).read(this.accountId, { limit: 25 }); this.transfers = transferPage.data; this.nextTransferCursor = transferPage.next_cursor; }
-      catch (reason) { this.transferError = reason instanceof Error ? reason.message : "No se pudo consultar el historial de transferencias"; }
-    } catch (reason) { this.receiverError = reason instanceof Error ? reason.message : "La API receptora no está disponible"; }
-    finally { this.receiverLoading = false; }
+      if (requestId !== this.loadGeneration) return;
+      this.balance = balance; this.movements = movementPage.data; this.nextMovementCursor = movementPage.next_cursor;
+      this.journals = normalizeReceiverJournals(journals);
+      try { const transferPage = await createTransferApi("/api", token).read(this.accountId, { limit: 25 }); if (requestId !== this.loadGeneration) return; this.transfers = transferPage.data; this.nextTransferCursor = transferPage.next_cursor; }
+      catch (reason) { if (requestId === this.loadGeneration) this.transferError = reason instanceof Error ? reason.message : "No se pudo consultar el historial de transferencias"; }
+    } catch (reason) { if (requestId === this.loadGeneration) this.receiverError = reason instanceof Error ? reason.message : "La API receptora no está disponible"; }
+    finally { if (requestId === this.loadGeneration) this.receiverLoading = false; this.changeDetector.markForCheck(); }
   }
   async loadMoreMovements(): Promise<void> {
-    if (!this.nextMovementCursor || !this.accountId) return;
+    if (!this.nextMovementCursor || !this.accountId || this.receiverLoading) return;
+    const requestId = this.loadGeneration; const accountId = this.accountId; const token = this.token.trim(); const cursor = this.nextMovementCursor;
     this.moreMovementsLoading = true; this.receiverError = null;
-    try { const page = await createAccountClient("/api", this.token).getMovements(this.accountId, { limit: 25, cursor: this.nextMovementCursor }); this.movements = [...this.movements, ...page.data]; this.nextMovementCursor = page.next_cursor; }
-    catch (reason) { this.receiverError = reason instanceof Error ? reason.message : "No se pudieron cargar más movimientos"; }
-    finally { this.moreMovementsLoading = false; }
+    try { const page = await createAccountClient("/api", token).getMovements(accountId, { limit: 25, cursor }); if (requestId === this.loadGeneration && accountId === this.accountId) { this.movements = [...this.movements, ...page.data]; this.nextMovementCursor = page.next_cursor; } }
+    catch (reason) { if (requestId === this.loadGeneration) this.receiverError = reason instanceof Error ? reason.message : "No se pudieron cargar más movimientos"; }
+    finally { if (requestId === this.loadGeneration) this.moreMovementsLoading = false; this.changeDetector.markForCheck(); }
   }
   downloadCsv(): void { const blob = new Blob([journalsToCsv(this.journals)], { type: "text/csv;charset=utf-8" }); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `receiver-journals-${this.accountId}.csv`; link.click(); URL.revokeObjectURL(url); }
   async submitTransfer(): Promise<void> {
     const amount = Number(this.transferAmount); const amountMinor = Math.round(amount * 100);
-    if (!this.token.trim() || !this.accountId || !this.transferDestinationAccountId.trim() || !Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - amountMinor) > 1e-6) { this.transferError = "Ingresá una cuenta destino y un importe positivo con hasta dos decimales."; return; }
+    if (!this.token.trim() || !this.accountId || !this.transferDestinationAccountId.trim() || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountMinor) || Math.abs(amount * 100 - amountMinor) > 1e-6) { this.transferError = "Ingresá una cuenta destino y un importe positivo con hasta dos decimales."; return; }
     const input: TransferInput = { sourceAccountId: this.accountId, destinationAccountId: this.transferDestinationAccountId.trim(), amountMinor, currency: this.balance?.currency ?? "USD" };
     const key = globalThis.crypto.randomUUID(); this.pendingTransfer = input; this.pendingTransferKey = key; await this.sendTransfer(input, key);
   }
@@ -86,14 +95,14 @@ export class AppComponent implements OnInit {
     this.transferSending = true; this.transferError = null; this.transferNotice = null;
     try { const result = await createTransferApi("/api", this.token).create(input, key); this.transferNotice = `Transferencia local completada: ${result.transaction_id}`; this.pendingTransfer = null; this.pendingTransferKey = null; this.transferDestinationAccountId = ""; this.transferAmount = ""; await this.loadReceiver(); }
     catch (reason) { if (reason instanceof TransferApiError && reason.status < 500) { this.pendingTransfer = null; this.pendingTransferKey = null; } this.transferError = reason instanceof Error ? reason.message : "No se pudo confirmar la transferencia"; }
-    finally { this.transferSending = false; }
+    finally { this.transferSending = false; this.changeDetector.markForCheck(); }
   }
   async loadMoreTransfers(): Promise<void> {
     if (!this.nextTransferCursor || !this.token.trim() || !this.accountId) return;
     this.transferSending = true; this.transferError = null;
     try { const page = await createTransferApi("/api", this.token).read(this.accountId, { limit: 25, cursor: this.nextTransferCursor }); this.transfers = [...this.transfers, ...page.data]; this.nextTransferCursor = page.next_cursor; }
     catch (reason) { this.transferError = reason instanceof Error ? reason.message : "No se pudieron cargar más transferencias"; }
-    finally { this.transferSending = false; }
+    finally { this.transferSending = false; this.changeDetector.markForCheck(); }
   }
   stateLabel(state: TransferState): string { return STATE_LABELS[state]; }
   formatAmount(amountMinor: number, currency: string): string { return new Intl.NumberFormat("es-EC", { style: "currency", currency, minimumFractionDigits: 2 }).format(amountMinor / 100); }

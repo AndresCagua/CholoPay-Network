@@ -35,6 +35,11 @@ test("does not call the bank API without a customer token", async () => {
   assert.equal(calls, 0);
 });
 
+test("surfaces malformed successful JSON instead of returning a false success", async () => {
+  const client = createAccountClient("/api", "customer-token", async () => new Response("truncated", { status: 200 }));
+  await assert.rejects(client.getBalance("account-1"), /Unexpected token|JSON/i);
+});
+
 test("surfaces the bank-provided authorization error", async () => {
   const client = createAccountClient("/api", "wrong-token", async () => jsonResponse({ detail: "Customer token is invalid", code: "unauthorized" }, 401));
   await assert.rejects(client.listAccounts(), /Customer token is invalid/);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
 import { createTransferApi, COSTA_PARTICIPANT_ID, stateLabels, TransferApiError } from "./transfers";
 import type { TransferInput, TransferReadModel } from "./transfers";
@@ -38,38 +38,49 @@ export default function Home() {
   const [transferAmount, setTransferAmount] = useState("");
   const [pendingTransfer, setPendingTransfer] = useState<TransferInput | null>(null);
   const [pendingTransferKey, setPendingTransferKey] = useState<string | null>(null);
+  const loadGeneration = useRef(0);
 
   async function loadAccount(accountId: string, token: string, append = false, cursor: string | null = null) {
+    const requestId = ++loadGeneration.current;
     const api = createAccountClient("/api", token);
-    if (append) setMoreLoading(true); else setAccountLoading(true);
+    if (append) setMoreLoading(true); else {
+      setAccountLoading(true);
+      setBalance(null);
+      setMovements([]);
+      setNextCursor(null);
+      setTransfers(null);
+      setTransferNextCursor(null);
+      setTransferError(null);
+    }
     setAccountError(null);
     try {
       const [accountBalance, page] = await Promise.all([
         api.getBalance(accountId),
         api.getMovements(accountId, { limit: 25, cursor }),
       ]);
+      if (requestId !== loadGeneration.current) return;
       setSelectedAccountId(accountId);
       setBalance(accountBalance);
       setMovements((current) => append ? [...current, ...page.data] : page.data);
       setNextCursor(page.next_cursor);
       if (!append) {
         setTransferLoading(true);
-        setTransferError(null);
         try {
           const transferPage = await createTransferApi("/api", token).read(accountId, { limit: 25 });
+          if (requestId !== loadGeneration.current) return;
           setTransfers(transferPage.data);
           setTransferNextCursor(transferPage.next_cursor);
         } catch (transferReason) {
+          if (requestId !== loadGeneration.current) return;
           setTransfers([]);
           setTransferNextCursor(null);
           setTransferError(transferReason instanceof Error ? transferReason.message : "No se pudo consultar el historial de transferencias");
-        } finally { setTransferLoading(false); }
+        } finally { if (requestId === loadGeneration.current) setTransferLoading(false); }
       }
     } catch (reason) {
-      setAccountError(reason instanceof Error ? reason.message : "No se pudieron consultar los movimientos");
+      if (requestId === loadGeneration.current) setAccountError(reason instanceof Error ? reason.message : "No se pudieron consultar los movimientos");
     } finally {
-      setAccountLoading(false);
-      setMoreLoading(false);
+      if (requestId === loadGeneration.current) { setAccountLoading(false); setMoreLoading(false); }
     }
   }
 
@@ -150,7 +161,7 @@ export default function Home() {
     event.preventDefault();
     const amount = Number(transferAmount);
     const amountMinor = Math.round(amount * 100);
-    if (!activeToken || !selectedAccountId || !transferDestination.trim() || !Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - amountMinor) > 1e-6) {
+    if (!activeToken || !selectedAccountId || !transferDestination.trim() || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountMinor) || Math.abs(amount * 100 - amountMinor) > 1e-6) {
       setTransferError("Ingresá una cuenta destino y un importe positivo con hasta dos decimales.");
       return;
     }
@@ -212,7 +223,7 @@ export default function Home() {
       {pendingTransfer && pendingTransferKey && <p className="notice" role="status">El resultado quedó incierto. Reintentá la misma solicitud para reutilizar su clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
       {transferNotice && <p className="notice" role="status">{transferNotice}</p>}
       {transferError && <p className="error" role="alert">{transferError}</p>}
-      {transfers === null && !transferError ? <p role="status">Ingresá un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <TransferCard key={transfer.transaction_id} transfer={transfer} />)}
+      {transferLoading ? <p role="status">Cargando transferencias…</p> : transfers === null && !transferError ? <p role="status">Ingresá un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <TransferCard key={transfer.transaction_id} transfer={transfer} />)}
       {transferNextCursor && <button type="button" disabled={transferLoading} onClick={() => void loadMoreTransfers()}>{transferLoading ? "Cargando…" : "Ver más transferencias"}</button>}
     </section>
     <p className="notice">La interfaz consulta APIs del banco; no accede a PostgreSQL ni modifica el ledger.</p>
