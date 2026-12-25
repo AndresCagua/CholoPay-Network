@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: CholoPay Commerce Sandbox, version: 20.0.0}
+paths:
+  /health/ready: {get: {responses: {'200': {description: Ready}, '503': {description: Storage unavailable}}}}
+  /metrics: {get: {responses: {'200': {description: Synthetic metrics}}}}
+  /v1/orders:
+    get:
+      security: [{commerceRead: []}]
+      parameters: [{name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}, {name: offset, in: query, schema: {type: integer, minimum: 0}}]
+      responses: {'200': {description: Page}, '400': {description: Invalid limit}, '401': {description: Unauthorized}}
+  /v1/orders/export:
+    get:
+      security: [{commerceRead: []}]
+      responses: {'200': {description: CSV export}, '401': {description: Unauthorized}}
+components:
+  securitySchemes: {commerceRead: {type: http, scheme: bearer}}

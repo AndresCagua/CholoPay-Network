@@ -1,30 +1,13 @@
-# Commerce sandbox
+# Commerce sandbox P20
 
-Superficie comercial mínima y sintética para el entorno aislado de CholoPay. Es deliberadamente independiente de la pasarela: el servicio solo usa memoria local al proceso, datos de catálogo iniciales y unidades menores sintéticas denominadas en USD. No procesa dinero, llama a servicios externos ni escribe un diario.
-
-## Uso exclusivo para Docker
-
-Desde este directorio:
+Servicio sintético de checkout, sin dinero real, persistido en PostgreSQL para demostrar recuperación. Todo se ejecuta con Docker:
 
 ```sh
 docker compose -f compose.yaml up --build commerce
 docker compose -f compose.yaml --profile test run --rm commerce-test
-docker compose -f compose.yaml down
+docker compose -f compose.yaml down -v
 ```
 
-La API está disponible en `http://localhost:18081` de forma predeterminada. Los datos desaparecen cuando se detiene el contenedor.
+La API no publica puertos por defecto. Configurá `COMMERCE_READ_TOKEN`, `COMMERCE_DB_ADMIN_PASSWORD` y `COMMERCE_DB_MIGRATOR_PASSWORD` en un archivo de entorno local no versionado; Compose falla cerrado si faltan. El rol runtime solo recibe `SELECT`, `INSERT` y `UPDATE` sobre `commerce_state`; el administrador inicializa PostgreSQL y el migrador aplica el esquema. `GET /v1/orders?limit=1&offset=0` devuelve `items`, `has_more` y `next_offset`; `GET /v1/orders/export` exporta todas las órdenes disponibles en una sola respuesta CSV; no admite `limit` ni `offset` y siempre devuelve `X-Has-More: false`. Las respuestas de error usan `{error,message}`. `GET /health/ready` devuelve 503 si PostgreSQL no está disponible. La persistencia usa un snapshot JSONB transaccional; no afirma exactly-once, ordering global, HA, PITR/WAL, RPO/RTO, TLS/mTLS ni dinero real.
 
-## API observable
-
-- `GET /health/live`
-- `GET /v1/catalog`
-- `POST /v1/carts` — crea un carrito vacío.
-- `GET /v1/carts/{cart_id}`
-- `POST /v1/carts/{cart_id}/items` — JSON `{ "sku": "demo-coffee", "quantity": 2 }`.
-- `POST /v1/orders` — JSON `{ "cart_id": "..." }` y la cabecera `Idempotency-Key` requerida.
-- `POST /v1/checkout` — JSON `{ "cart_id": "..." }` y la `Idempotency-Key` requerida; crea un pedido y una intención de pago de la pasarela, devolviendo `payment_status: "pending"` o `"succeeded"`.
-- `POST /v1/checkouts/{checkout_id}/confirm` — confirmación en el servidor con la `Idempotency-Key` requerida; una redirección del navegador nunca se considera prueba de pago.
-- `GET /v1/orders/{order_id}`
-- `GET /v1/inventory`
-
-Crear un pedido comprueba y decrementa atómicamente el inventario sintético. Repetir un pedido con la misma clave de idempotencia devuelve el pedido original sin un segundo decremento. El checkout usa `GATEWAY_URL` y `GATEWAY_API_KEY` para la pasarela HTTP, o el adaptador explícitamente denominado `GATEWAY_ADAPTER=synthetic` (el valor predeterminado cuando no se configura una URL). Si la pasarela HTTP responde `429`, el comercio conserva el estado del pedido/checkout, devuelve el mismo `429` con su cuerpo `{ "error", "message" }` y propaga `Retry-After`; reintentar con la misma clave conserva la idempotencia. Los errores HTTP distintos de `429` continúan siendo `502`. El adaptador sintético no cambia. Solo expone estados de pago `pending`/`succeeded`; no tiene una ruta de éxito basada en redirección. Reiniciar el proceso restablece todo el estado.
+Endpoints heredados: `/health/live`, `/v1/catalog`, carritos, órdenes, checkout y confirmación sintéticos. El adaptador de gateway continúa siendo sintético por defecto.
