@@ -243,7 +243,8 @@ paths:
         '404': {description: Clave no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/qr/verify:
     post:
-      summary: Verificar un QR sintético y consumir un QR dinámico una sola vez
+      summary: Verificar un QR sintético sin consumirlo
+      description: La verificación es de solo lectura y no reserva ni consume el QR dinámico; no confirma que un pago se haya ejecutado.
       security: []
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerify'}}}}
       responses:

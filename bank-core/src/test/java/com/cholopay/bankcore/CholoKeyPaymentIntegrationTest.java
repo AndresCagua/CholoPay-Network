@@ -92,6 +92,26 @@ class CholoKeyPaymentIntegrationTest {
     }
 
     @Test
+    void verifyingDynamicQrDoesNotConsumeIt() throws Exception {
+        UUID keyId = UUID.randomUUID();
+        UUID payloadId = UUID.randomUUID();
+        Instant expiresAt = Instant.now().plusSeconds(300);
+        String payload = dynamicPayload(payloadId, keyId, 250, "verify-only", expiresAt);
+        qrPayloads.add(payloadId);
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id, key_id, payload_hash, amount_minor, reference, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                payloadId, keyId, sha256(payload), 250, "verify-only", java.sql.Timestamp.from(expiresAt));
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
+                UUID.randomUUID().toString(), "PERSONAL", "ACTIVE", 1));
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post("/v1/qr/verify").contentType("application/json")
+                            .content(mapper.writeValueAsString(Map.of("payload", payload))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(true));
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payloadId));
+    }
+
+    @Test
     void customerCanPayVerifiedDynamicQrThroughTheInterNetworkTransferPath() throws Exception {
         JsonNode payer = onboard("qr-payer-" + UUID.randomUUID());
         String customerToken = payer.path("access_token").asText();
@@ -114,6 +134,9 @@ class CholoKeyPaymentIntegrationTest {
                 keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
                 destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
 
+        mvc.perform(post("/v1/qr/verify").contentType("application/json")
+                        .content(mapper.writeValueAsString(Map.of("payload", payload))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(true));
         String idempotencyKey = "wallet-qr-" + UUID.randomUUID();
         JsonNode first = mapper.readTree(pay(customerToken, idempotencyKey, sourceAccount, payload)
                 .andExpect(status().isAccepted())
