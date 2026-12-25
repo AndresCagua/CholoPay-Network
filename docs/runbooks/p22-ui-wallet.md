@@ -15,7 +15,7 @@ El navegador llama a `/api` en el mismo origen. Next.js (Costa) y Nginx (Sierra 
 - Oriente: `http://127.0.0.1:3003`
 
 ```sh
-docker compose --env-file infra/config.env.template \
+CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.env.template \
   -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
   up -d --build bank-costa-web bank-sierra-web bank-oriente-web
 ```

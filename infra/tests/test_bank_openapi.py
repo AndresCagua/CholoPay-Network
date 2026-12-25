@@ -100,6 +100,7 @@ def main():
     assert_problem(qr_payment, [400, 401, 409, 422, 503])
     assert qr_payment["parameters"][0]["name"] == "Idempotency-Key"
     assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["state"]["const"] == "PENDING"
+    assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["reference"]["type"] == ["string", "null"]
 
     internal = {
         "/internal/v1/directory/keys": "post",
