@@ -52,6 +52,13 @@ def main():
     customer_tokens = {}
     account_ids = {}
     for bank_name, bank in BANKS.items():
+        for forbidden in ("/api/internal/v1/inter-network/transfers", "/api/v1/transfers/internal"):
+            try:
+                with urllib.request.urlopen(f"{bank['ui']}{forbidden}", timeout=5) as response:
+                    status = response.status
+            except urllib.error.HTTPError as error:
+                status = error.code
+            require(status in (403, 404), f"{bank_name}: proxy exposed {forbidden} with HTTP {status}")
         reference = f"p22-ui-{bank_name}-{uuid.uuid4()}"
         status, customer = request(
             f"{bank['api']}/v1/customers",
