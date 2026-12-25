@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-project=${COMPOSE_PROJECT_NAME:-cholopay-p21}
+project="cholopay-p21-acceptance-$$"
 compose="docker compose -p $project -f disputes/compose.yaml"
 curl="docker run --rm --network ${project}_default curlimages/curl:8.10.1"
 token=${DISPUTES_API_TOKEN:?set DISPUTES_API_TOKEN}
@@ -30,6 +30,14 @@ $compose stop disputes-db >/dev/null
 outage=$($curl -sS -o /dev/null -w '%{http_code}' http://disputes:8082/health/ready || true)
 test "$outage" = 503
 $compose start disputes-db >/dev/null
+db_container=$($compose ps -q disputes-db)
+db_ready=0
+for _ in $(seq 1 40); do
+  state=$(docker inspect --format '{{.State.Health.Status}}' "$db_container")
+  if [ "$state" = healthy ]; then db_ready=1; break; fi
+  sleep 1
+done
+test "$db_ready" -eq 1
 $compose restart disputes >/dev/null
 recovered=0
 for _ in $(seq 1 40); do
@@ -39,10 +47,9 @@ done
 test "$recovered" -eq 1
 replay=$($curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -H 'Idempotency-Key: p21-case-a' -d '{"checkout_reference":"co_synthetic_a","reason":"duplicate","description":"synthetic case A"}' http://disputes:8082/v1/disputes)
 printf '%s' "$replay" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["id"]=="'"$id1"'" and d["status"]=="EVIDENCE_REQUIRED" and len(d["events"])==2'
-if docker run --rm --network ${project}_default -e PGPASSWORD="$DISPUTES_DB_APP_PASSWORD" postgres:17-alpine psql -h disputes-db -U disputes_app -d disputes -v ON_ERROR_STOP=1 -c 'CREATE TABLE forbidden_runtime_ddl(id integer)' >/dev/null 2>&1; then
-  echo 'runtime DB role unexpectedly has DDL privileges' >&2
-  exit 1
-fi
+$curl -fsS -H "Authorization: Bearer $token" "http://disputes:8082/v1/disputes/$id1" | python3 -c 'import json,sys; assert json.load(sys.stdin)["id"]=="'"$id1"'"'
+ddl_output=$(docker run --rm --network ${project}_default -e PGPASSWORD="$DISPUTES_DB_APP_PASSWORD" postgres:17-alpine psql -h disputes-db -U disputes_app -d disputes -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c 'CREATE TABLE forbidden_runtime_ddl(id integer)' 2>&1) && { echo 'runtime DB role unexpectedly has DDL privileges' >&2; exit 1; }
+printf '%s' "$ddl_output" | grep -q '42501' || { printf '%s\n' "$ddl_output" >&2; exit 1; }
 metrics=$($curl -fsS http://disputes:8082/metrics)
 echo "$metrics" | grep -q '"cases":2'
 printf '%s\n' 'P21 DISPUTES DURABLE PASS' 'P21 LIFECYCLE PASS' 'P21 PAGINATION PASS' 'P21 AUTHORIZATION PASS' 'P21 EXPORT PASS' 'P21 OUTAGE PASS' 'P21 OBSERVABILITY PASS'

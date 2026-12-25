@@ -76,6 +76,95 @@ class DisputesContractTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(error["error"], "invalid_transition")
 
+    def test_create_and_transition_idempotency_namespaces_do_not_collide(self):
+        _, _, case = self.create_case("create-original")
+        collision_key = f"transition:{case['id']}:review"
+        status, _, _ = self.request("POST", "/v1/disputes", {"checkout_reference": "co_synthetic_other", "reason": "duplicate", "description": "another case"}, idempotency_key=collision_key)
+        self.assertEqual(status, 201)
+        status, _, transitioned = self.request("POST", f"/v1/disputes/{case['id']}/transitions", {"target": "UNDER_REVIEW", "actor": "reviewer", "reason": "review evidence"}, idempotency_key="review")
+        self.assertEqual(status, 200)
+        self.assertEqual(transitioned["status"], "UNDER_REVIEW")
+
+    def test_csv_formula_fields_are_neutralized_without_changing_case(self):
+        status, _, case = self.request("POST", "/v1/disputes", {"checkout_reference": "=HYPERLINK(1)", "reason": "=1+1", "description": "synthetic"}, idempotency_key="formula-case")
+        self.assertEqual(status, 201)
+        status, _, detail = self.request("GET", f"/v1/disputes/{case['id']}")
+        self.assertEqual(detail["reason"], "=1+1")
+        status, _, csv_body = self.request("GET", "/v1/disputes/export")
+        self.assertEqual(status, 200)
+        self.assertIn("'=HYPERLINK(1)", csv_body)
+        self.assertIn("'=1+1", csv_body)
+
+    def test_read_does_not_observe_state_while_failed_write_is_uncommitted(self):
+        store = app.STORE
+        original_persist = store.persist
+        store.db_enabled = False
+        store.loaded = True
+        entered, release, reader_started, reader_done = (threading.Event() for _ in range(4))
+        post_result, read_result = [], []
+        def blocked_failure():
+            entered.set()
+            release.wait(3)
+            raise RuntimeError("simulated storage failure")
+        store.persist = blocked_failure
+        try:
+            writer = threading.Thread(target=lambda: post_result.append(self.request("POST", "/v1/disputes", {"checkout_reference": "co_pending", "reason": "duplicate", "description": "pending"}, idempotency_key="pending-write")))
+            writer.start()
+            self.assertTrue(entered.wait(2))
+            def read_page():
+                reader_started.set()
+                read_result.append(self.request("GET", "/v1/disputes"))
+                reader_done.set()
+            reader = threading.Thread(target=read_page)
+            reader.start()
+            self.assertTrue(reader_started.wait(2))
+            completed_before_rollback = reader_done.wait(0.1)
+            release.set()
+            writer.join(2)
+            reader.join(2)
+            self.assertFalse(completed_before_rollback)
+            self.assertEqual(post_result[0][0], 503)
+            self.assertEqual(read_result[0][2]["items"], [])
+        finally:
+            release.set()
+            store.persist = original_persist
+            store.db_enabled = False
+            store.loaded = True
+            store.needs_reload = False
+            store.restore({"cases": {}, "keys": {}, "transition_keys": {}, "events": []})
+
+    def test_ambiguous_commit_retry_reloads_durable_idempotency_result(self):
+        store = app.STORE
+        original_persist, original_load = store.persist, store.load
+        store.db_enabled = True
+        store.loaded = True
+        durable = {}
+        def commit_then_lose_ack():
+            durable.update(store.snapshot())
+            raise RuntimeError("commit acknowledgement lost")
+        def reload_durable():
+            store.restore(json.loads(json.dumps(durable)))
+            store.loaded = True
+            store.needs_reload = False
+        store.persist, store.load = commit_then_lose_ack, reload_durable
+        payload = {"checkout_reference": "co_synthetic_uncertain", "reason": "duplicate", "description": "uncertain commit"}
+        try:
+            status, _, failed = self.request("POST", "/v1/disputes", payload, idempotency_key="ambiguous-create")
+            self.assertEqual(status, 503)
+            self.assertEqual(failed["error"], "storage_unavailable")
+            status, _, listed = self.request("GET", "/v1/disputes")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(listed["items"]), 1)
+            status, _, replay = self.request("POST", "/v1/disputes", payload, idempotency_key="ambiguous-create")
+            self.assertEqual(status, 200)
+            self.assertEqual(replay["id"], durable["cases"][replay["id"]]["id"])
+        finally:
+            store.persist, store.load = original_persist, original_load
+            store.db_enabled = False
+            store.loaded = True
+            store.needs_reload = False
+            store.restore({"cases": {}, "keys": {}, "transition_keys": {}, "events": []})
+
     def test_reads_fail_closed_and_pagination_checks_bounds_and_continuation(self):
         status, _, unauthorized = self.request("GET", "/v1/disputes", token="")
         self.assertEqual(status, 401)
