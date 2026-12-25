@@ -28,7 +28,7 @@ function App() {
   const loadGeneration = useRef(0);
 
   async function loadAccount(accountId: string, token: string, append = false, cursor: string | null = null) {
-    const requestId = ++loadGeneration.current;
+    const requestId = append ? loadGeneration.current : ++loadGeneration.current;
     const api = createAccountClient("/api", token);
     if (append) setMoreLoading(true); else {
       setLoading(true);
@@ -38,6 +38,7 @@ function App() {
       setTransfers(null);
       setTransferNextCursor(null);
       setTransferError(null);
+      setTransferLoading(false);
     }
     setAccountError(null);
     try {
