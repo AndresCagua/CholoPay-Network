@@ -1,0 +1,32 @@
+name: ${COMPOSE_PROJECT_NAME:-cholopay-disputes}
+services:
+  disputes-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: disputes
+      POSTGRES_USER: disputes_admin
+      POSTGRES_PASSWORD: ${DISPUTES_DB_ADMIN_PASSWORD:?set DISPUTES_DB_ADMIN_PASSWORD}
+    healthcheck: {test: [CMD-SHELL, "pg_isready -U disputes_admin -d disputes"], interval: 2s, timeout: 3s, retries: 20}
+    volumes: [disputes-data:/var/lib/postgresql/data]
+  disputes-migrator:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${DISPUTES_DB_ADMIN_PASSWORD:?set DISPUTES_DB_ADMIN_PASSWORD}
+      DISPUTES_DB_APP_PASSWORD: ${DISPUTES_DB_APP_PASSWORD:?set DISPUTES_DB_APP_PASSWORD}
+    volumes: [./migrations:/migrations:ro]
+    command: ["sh", "-c", "until pg_isready -h disputes-db -U disputes_admin -d disputes; do sleep 1; done; psql -h disputes-db -U disputes_admin -d disputes -v ON_ERROR_STOP=1 -c \"DO \\$\\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'disputes_app') THEN CREATE ROLE disputes_app LOGIN PASSWORD '$$DISPUTES_DB_APP_PASSWORD'; END IF; END \\$\\$;\"; psql -h disputes-db -U disputes_admin -d disputes -v ON_ERROR_STOP=1 -f /migrations/V1__disputes.sql"]
+    depends_on: {disputes-db: {condition: service_healthy}}
+  disputes:
+    build: {context: ., target: runtime}
+    environment:
+      PORT: 8082
+      DISPUTES_DB_URL: postgresql://disputes_app:${DISPUTES_DB_APP_PASSWORD:?set DISPUTES_DB_APP_PASSWORD}@disputes-db:5432/disputes
+      DISPUTES_API_TOKEN: ${DISPUTES_API_TOKEN:?set DISPUTES_API_TOKEN}
+    expose: ["8082"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on: {disputes-migrator: {condition: service_completed_successfully}}
+  disputes-test:
+    build: {context: ., target: test}
+    profiles: [test]
+volumes: {disputes-data:}
