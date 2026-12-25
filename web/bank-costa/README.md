@@ -1,5 +1,15 @@
 # Panel web de Banco Costa
 
-Lee `GET {NEXT_PUBLIC_TRANSFER_API_BASE_URL}/v1/participants/bank-costa/transfers` mediante `app/transfers.ts`. El adaptador sintético es el predeterminado cuando falta la URL base; es de solo lectura y está limitado al participante, y existe únicamente para ejercitar el límite de la API pública hasta que bank-core exponga esta proyección. El navegador nunca accede a una base de datos, un libro mayor ni al sistema de archivos. Las respuestas de carga, error y ausencia de datos son explícitas.
+El panel usa el token de cliente sintético ingresado en pantalla para consultar `GET /v1/accounts`, `GET /v1/accounts/{accountId}/balance` y páginas de `GET /v1/accounts/{accountId}/movements`. El token queda en memoria de la página y no se escribe en almacenamiento persistente. El cliente web llama a `/api`; Next.js reenvía la ruta desde el servidor al `BANK_API_ORIGIN` de Docker. El navegador no necesita resolver nombres DNS de Compose ni acceder a PostgreSQL.
 
-Verificación de Docker: `docker build -t cholopay-bank-costa-web ./web/bank-costa`.
+Las lecturas mantienen el alcance del cliente que presenta el bearer: un token administrativo o de otro banco no habilita las cuentas. Los cursores se reenvían sin interpretarlos. La sección de transferencias usa `GET /v1/accounts/{accountId}/transfers` y `POST /v1/transfers` por el proxy `/api`, con clave de idempotencia estable para reintentos inciertos; el backend exige ambas cuentas del mismo cliente. El historial muestra el estado local `COMPLETED`, no interbank ni settlement. La interfaz no accede a PostgreSQL ni modifica directamente el ledger.
+
+Para levantar las tres interfaces con publicación opcional y solo en loopback:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
+  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+```
+
+Abrí `http://127.0.0.1:3001` para Costa. `infra/compose.yaml` permanece sin puertos publicados; `infra/compose.ui.yaml` es el overlay local opcional. La aceptación Docker-only de este recorrido es `infra/tests/p22_accounts_acceptance.sh`.

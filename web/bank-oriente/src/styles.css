@@ -51,6 +51,22 @@ dd { margin: 0.35rem 0 0; color: #172033; font-size: 0.9rem; }
 .metadata-grid { grid-template-columns: repeat(2, 1fr); }
 .metadata-grid dd { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.82rem; }
 .fixture-note { margin: 1.25rem 0 0; color: #718096; font-size: 0.78rem; text-align: center; }
+.customer-form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin: 1.25rem 0 0.75rem; }
+.customer-form label, .account-picker { display: grid; gap: 0.4rem; color: #52627a; font-size: 0.8rem; font-weight: 700; }
+.customer-form input, .account-picker select { min-width: 15rem; padding: 0.7rem; border: 1px solid #c8d3e0; border-radius: 0.5rem; background: white; color: #172033; font: inherit; }
+.customer-form button, .movement-list button { border: 0; border-radius: 0.5rem; padding: 0.75rem 0.9rem; background: #145b90; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+.customer-form button:disabled, .movement-list button:disabled { cursor: not-allowed; opacity: 0.55; }
+.customer-form .secondary-button { background: #e5ebf2; color: #172033; }
+.account-picker { margin: 1.25rem 0; }
+.balance-card { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1.25rem; margin-top: 1rem; padding: 1.2rem; border-radius: 0.75rem; background: #e5f2fb; }
+.balance-card > div { min-width: 11rem; }
+.balance-card .amount { margin-top: 0.4rem; }
+.balance-card > p { align-self: end; color: #52627a; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.movement-list { margin-top: 1.5rem; }
+.movement-card { display: flex; justify-content: space-between; gap: 1rem; padding: 0.85rem 0; border-bottom: 1px solid #e6ebf2; }
+.movement-card > div { display: grid; gap: 0.3rem; }
+.movement-card time { color: #718096; font-size: 0.78rem; }
+.error { color: #a12424; font-weight: 700; }
 
 @media (max-width: 42rem) {
   .hero, .section-heading { flex-direction: column; }

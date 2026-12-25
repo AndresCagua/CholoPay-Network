@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "scripts": {
     "build": "ng build",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "dev": "ng serve --host 0.0.0.0"
   },
   "dependencies": {

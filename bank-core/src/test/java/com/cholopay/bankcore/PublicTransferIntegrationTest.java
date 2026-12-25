@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -69,12 +71,85 @@ class PublicTransferIntegrationTest {
     }
 
     @Test
+    void customerCanReadOnlyTheirOwnCompletedTransferHistory() throws Exception {
+        JsonNode alice = onboard("history-alice-" + UUID.randomUUID());
+        JsonNode bob = onboard("history-bob-" + UUID.randomUUID());
+        String aliceToken = alice.path("access_token").asText();
+        UUID source = account(alice);
+        UUID destination = provisionAccount(aliceToken);
+        seed(source, 500);
+        transfer(aliceToken, source, destination, 125, "history-owned", "USD").andExpect(status().isAccepted());
+        int journalsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM journal", Integer.class);
+        long sourceBalanceBefore = balance(source);
+        long destinationBalanceBefore = balance(destination);
+
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].source_account_id").value(source.toString()))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].destination_account_id").value(destination.toString()))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].amount_minor").value(125))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].currency").value("USD"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].state").value("COMPLETED"));
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").header("Authorization", "Bearer " + bob.path("access_token").asText()))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").header("Authorization", "Bearer test-token"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/v1/accounts/" + source + "/transfers")).andExpect(status().isUnauthorized());
+        assertEquals(journalsBefore, jdbc.queryForObject("SELECT COUNT(*) FROM journal", Integer.class));
+        assertEquals(sourceBalanceBefore, balance(source));
+        assertEquals(destinationBalanceBefore, balance(destination));
+    }
+
+    @Test
+    void transferHistoryPaginatesAndRejectsInvalidCursor() throws Exception {
+        JsonNode alice = onboard("history-pages-" + UUID.randomUUID());
+        String token = alice.path("access_token").asText();
+        UUID source = account(alice), destination = provisionAccount(token);
+        seed(source, 1000);
+        JsonNode first = mapper.readTree(transfer(token, source, destination, 100, "history-page-1", "USD")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        transfer(token, source, destination, 100, "history-page-1", "USD").andExpect(status().isAccepted());
+        JsonNode second = mapper.readTree(transfer(token, source, destination, 200, "history-page-2", "USD")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+
+        JsonNode pageOne = mapper.readTree(mvc.perform(get("/v1/accounts/" + source + "/transfers").param("limit", "1")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(second.path("transaction_id").asText(), pageOne.path("data").get(0).path("transaction_id").asText());
+        assertEquals("COMPLETED", pageOne.path("data").get(0).path("state").asText());
+        assertEquals(source.toString(), pageOne.path("data").get(0).path("source_account_id").asText());
+        assertEquals(destination.toString(), pageOne.path("data").get(0).path("destination_account_id").asText());
+        assertEquals(200, pageOne.path("data").get(0).path("amount_minor").asLong());
+        assertEquals("DEBIT", pageOne.path("data").get(0).path("direction").asText());
+        String cursor = pageOne.path("next_cursor").asText();
+        if (cursor.isBlank()) throw new AssertionError("first transfer page must return an opaque cursor");
+        JsonNode pageTwo = mapper.readTree(mvc.perform(get("/v1/accounts/" + source + "/transfers").param("limit", "1").param("cursor", cursor)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(first.path("transaction_id").asText(), pageTwo.path("data").get(0).path("transaction_id").asText());
+        assertTrue(pageTwo.path("next_cursor").isNull(), "the final transfer page must have a null cursor");
+        mvc.perform(get("/v1/accounts/" + destination + "/transfers").param("cursor", cursor)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("invalid_cursor"));
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").param("limit", "0")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("invalid_limit"));
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").param("limit", "101")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("invalid_limit"));
+        mvc.perform(get("/v1/accounts/" + source + "/transfers").param("cursor", "not-a-cursor")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("invalid_cursor"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key LIKE '%:history-page-1'", Integer.class));
+    }
+
+    @Test
     void rejectsInvalidRequestsInsufficientFundsAndConflictingIdempotencyWithoutMutation() throws Exception {
         JsonNode alice = onboard("validation-" + UUID.randomUUID());
         UUID source = account(alice);
         UUID destination = UUID.randomUUID();
         jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id, customer_id) SELECT ?, owner_ref, 'USD', 0, 0, participant_id, customer_id FROM ledger_account WHERE id = ?", destination, source);
         createdAccounts.add(destination);
+        seed(source, 500);
         String token = alice.path("access_token").asText();
         transfer(token, source, destination, 0, "public-invalid", "USD").andExpect(status().isBadRequest());
         transfer(token, source, destination, 600, "public-funds", "USD").andExpect(status().isUnprocessableEntity());
@@ -106,6 +181,11 @@ class PublicTransferIntegrationTest {
     }
 
     private UUID account(JsonNode customer) { return UUID.fromString(customer.path("accounts").get(0).path("account_id").asText()); }
+    private UUID provisionAccount(String token) throws Exception {
+        String body = mvc.perform(post("/v1/accounts").header("Authorization", "Bearer " + token))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return UUID.fromString(mapper.readTree(body).path("account_id").asText());
+    }
     private void seed(UUID account, long amount) { jdbc.update("UPDATE ledger_account SET posted_balance_minor = ? WHERE id = ?", amount, account); }
     private long balance(UUID account) { return jdbc.queryForObject("SELECT posted_balance_minor - reserved_balance_minor FROM ledger_account WHERE id = ?", Long.class, account); }
     private org.springframework.test.web.servlet.ResultActions transfer(String token, UUID source, UUID destination, long amount, String key, String currency) throws Exception {
