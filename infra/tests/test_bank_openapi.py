@@ -36,6 +36,18 @@ def main():
     assert transfer["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("PublicTransferInput")
     assert ref(transfer, "PublicTransferResult")
     assert_problem(transfer, [400, 401, 404, 409, 422])
+    invalid_description = transfer["responses"]["400"]["description"].lower()
+    assert "importe" in invalid_description and "json" in invalid_description and "uuid" in invalid_description
+
+    history = bank["paths"]["/v1/accounts/{accountId}/transfers"]["get"]
+    assert_security(history, [{"customerBearer": []}])
+    assert ref(history, "TransferHistoryPage")
+    assert_problem(history, [400, 401, 404])
+    limit = next(parameter for parameter in history["parameters"] if parameter["name"] == "limit")
+    assert limit["schema"]["minimum"] == 1 and limit["schema"]["maximum"] == 100
+    history_item = bank["components"]["schemas"]["TransferHistoryItem"]["properties"]
+    assert history_item["state"]["const"] == "COMPLETED"
+    assert "idempotency_key" not in history_item and "correlation_id" not in history_item
 
     # T3 contract remains present.
     for path, method in [

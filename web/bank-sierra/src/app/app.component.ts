@@ -1,10 +1,11 @@
 import { ChangeDetectionStrategy, Component, OnInit } from "@angular/core";
 import { FormsModule } from "@angular/forms";
-import { SIERRA_PARTICIPANT_ID, TransferReadModel, TransferState, createTransferApi } from "./transfer-read-model";
+import { SIERRA_PARTICIPANT_ID, TransferApiError, createTransferApi } from "./transfer-read-model";
+import type { TransferInput, TransferReadModel, TransferState } from "./transfer-read-model";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
 import { DEFAULT_RECEIVER_TOKEN, ReceiverBalance, ReceiverJournal, SIERRA_RECEIVER_ACCOUNT_ID, createReceiverApi, journalsToCsv } from "./receiver-read-model";
 
-const STATE_LABELS: Record<TransferState, string> = { INSTRUCTION_ACCEPTED: "Instrucción aceptada", FUNDS_RESERVED: "Fondos reservados", SETTLED: "SETTLED — liquidación de red confirmada", CREDIT_PENDING: "Crédito pendiente", COMPLETED: "COMPLETED — beneficiario acreditado", UNKNOWN: "Estado desconocido" };
+const STATE_LABELS: Record<TransferState, string> = { COMPLETED: "Completada (transferencia local)" };
 
 @Component({
   selector: "sierra-root", standalone: true, imports: [FormsModule], changeDetection: ChangeDetectionStrategy.OnPush,
@@ -14,8 +15,8 @@ const STATE_LABELS: Record<TransferState, string> = { INSTRUCTION_ACCEPTED: "Ins
       <section class="notice" aria-label="Límite de acceso a datos"><strong>Cuenta autenticada</strong><span>Balance y journals visibles únicamente para la cuenta receptora autenticada. No es un ledger global ni dinero real.</span></section>
 
       <section aria-labelledby="receiver-heading"><div class="section-heading"><div><p class="eyebrow">Consulta autenticada</p><h2 id="receiver-heading">Cuenta y ledger receptor</h2></div><button type="button" (click)="loadReceiver()">Actualizar</button></div>
-        <form class="auth-form" (submit)="$event.preventDefault(); loadReceiver()"><label>Token sintético de cliente <input [(ngModel)]="token" name="token" type="password" autocomplete="off" aria-label="Token sintético de cliente"></label><button type="submit" [disabled]="receiverLoading">Consultar cuentas</button></form>
-        @if (accounts.length > 0) { <label class="account-picker">Cuenta <select [(ngModel)]="accountId" name="accountId" aria-label="Cuenta autenticada" (ngModelChange)="loadReceiver()">@for (account of accounts; track account.account_id) { <option [value]="account.account_id">{{ account.account_id }} · {{ account.currency }}</option> }</select></label> }
+        <form class="auth-form" (submit)="$event.preventDefault(); connectCustomer()"><label>Token sintético de cliente <input [(ngModel)]="token" name="token" type="password" autocomplete="off" aria-label="Token sintético de cliente" [disabled]="receiverLoading || transferSending || pendingTransfer !== null"></label><button type="submit" [disabled]="receiverLoading || transferSending || pendingTransfer !== null">Consultar cuentas</button></form>
+        @if (accounts.length > 0) { <label class="account-picker">Cuenta <select [(ngModel)]="accountId" name="accountId" aria-label="Cuenta autenticada" (ngModelChange)="loadReceiver()" [disabled]="receiverLoading || transferSending || pendingTransfer !== null">@for (account of accounts; track account.account_id) { <option [value]="account.account_id">{{ account.account_id }} · {{ account.currency }}</option> }</select></label> }
         @if (receiverLoading) { <p class="empty" role="status">Cargando cuenta, saldo y movimientos…</p> }
         @if (receiverError) { <p class="empty" role="alert">{{ receiverError }}</p> }
         @if (balance) { <article class="balance-card"><div><p class="eyebrow">Saldo disponible</p><p class="balance">{{ formatAmount(balance.available_balance_minor, balance.currency) }}</p></div><dl class="metadata"><div><dt>ID de cuenta</dt><dd>{{ balance.account_id }}</dd></div><div><dt>Saldo contable</dt><dd>{{ formatAmount(balance.balance_minor, balance.currency) }}</dd></div><div><dt>Moneda</dt><dd>{{ balance.currency }}</dd></div><div><dt>Journals consultados</dt><dd>{{ journals.length }}</dd></div></dl></article> }
@@ -24,9 +25,18 @@ const STATE_LABELS: Record<TransferState, string> = { INSTRUCTION_ACCEPTED: "Ins
         @for (journal of journals; track journal.journal_id) { <article class="journal-card"><div class="card-topline"><div><p class="transfer-id">{{ journal.journal_id }}</p><strong>{{ journal.transaction_id }}</strong></div><span class="count">{{ journal.created_at }}</span></div><dl class="metadata"><div><dt>Idempotencia</dt><dd>{{ journal.idempotency_key }}</dd></div><div><dt>Correlación</dt><dd>{{ journal.correlation_id }}</dd></div><div><dt>Cuenta</dt><dd>{{ journal.entries[0]?.account_id }}</dd></div><div><dt>Importe / dirección</dt><dd>{{ formatAmount(journal.entries[0]?.amount_minor ?? 0, journal.entries[0]?.currency ?? "USD") }} · {{ journal.entries[0]?.direction }}</dd></div></dl></article> } @empty { @if (!receiverLoading && !receiverError) { <p class="empty">No hay journals para esta cuenta autenticada.</p> } }
       </section>
 
-      <section aria-labelledby="transfers-heading"><div class="section-heading"><div><p class="eyebrow">Proyección autorizada</p><h2 id="transfers-heading">Actividad de transferencias</h2></div><span class="count">{{ visibleTransfers.length }} visibles</span></div>
-        @if (loading) { <p class="empty" role="status">Cargando transferencias…</p> } @if (error) { <p class="empty" role="alert">{{ error }}</p> }
-        @for (transfer of visibleTransfers; track transfer.transfer_id) { <article class="transfer-card" [attr.aria-label]="'Transferencia ' + transfer.transfer_id"><div class="card-topline"><div><p class="transfer-id">{{ transfer.transfer_id }}</p><p class="amount">{{ formatAmount(transfer.amount_minor, transfer.currency) }}</p></div><span class="state" [class.state-settled]="transfer.state === 'SETTLED'" [class.state-completed]="transfer.state === 'COMPLETED'">{{ stateLabel(transfer.state) }}</span></div><dl class="route"><div><dt>Desde</dt><dd>{{ transfer.source_participant_id }}</dd></div><div class="arrow" aria-hidden="true">→</div><div><dt>Hacia</dt><dd>{{ transfer.destination_participant_id }}</dd></div></dl><dl class="metadata"><div><dt>Versión del esquema</dt><dd>{{ transfer.schema_version }}</dd></div><div><dt>Alcance del participante</dt><dd>{{ transfer.participant_id }}</dd></div><div><dt>ID de correlación</dt><dd>{{ transfer.correlation_id }}</dd></div><div><dt>ID de causación</dt><dd>{{ transfer.causation_id ?? "—" }}</dd></div><div><dt>Clave de idempotencia</dt><dd>{{ transfer.idempotency_key }}</dd></div><div><dt>ID de traza</dt><dd>{{ transfer.trace_id }}</dd></div><div><dt>Creada (UTC)</dt><dd>{{ transfer.created_at }}</dd></div><div><dt>Liquidada (UTC)</dt><dd>{{ transfer.settled_at ?? "No liquidada" }}</dd></div><div><dt>Última actualización (UTC)</dt><dd>{{ transfer.last_updated_at }}</dd></div></dl></article> } @empty { <p class="empty">No hay transferencias autorizadas para este participante.</p> }
+      <section aria-labelledby="transfers-heading">
+        <div class="section-heading"><div><p class="eyebrow">Historial customer-scoped</p><h2 id="transfers-heading">Transferencias de esta cuenta</h2></div><span class="count">{{ transfers.length }} visibles</span></div>
+        @if (accounts.length > 0) { <form class="auth-form" (submit)="$event.preventDefault(); submitTransfer()">
+          <label>Cuenta destino del mismo cliente <input [(ngModel)]="transferDestinationAccountId" name="transferDestinationAccountId" autocomplete="off" required [disabled]="transferSending || pendingTransfer !== null"></label>
+          <label>Importe USD <input [(ngModel)]="transferAmount" name="transferAmount" type="number" min="0.01" step="0.01" required [disabled]="transferSending || pendingTransfer !== null"></label>
+          <button type="submit" [disabled]="transferSending || pendingTransfer !== null">Enviar transferencia</button>
+        </form> }
+        @if (pendingTransfer && pendingTransferKey) { <section class="notice" role="status"><strong>Resultado incierto.</strong><span>Reintentá exactamente la misma solicitud para reutilizar la clave de idempotencia.</span><button type="button" [disabled]="transferSending" (click)="retryPendingTransfer()">Reintentar misma solicitud</button></section> }
+        @if (transferNotice) { <p class="notice" role="status">{{ transferNotice }}</p> }
+        @if (transferError) { <p class="empty" role="alert">{{ transferError }}</p> }
+        @for (transfer of transfers; track transfer.transaction_id) { <article class="transfer-card" [attr.aria-label]="'Transferencia ' + transfer.transaction_id"><div class="card-topline"><div><p class="transfer-id">{{ transfer.transaction_id }}</p><p class="amount">{{ formatAmount(transfer.amount_minor, transfer.currency) }}</p></div><span class="state state-completed">{{ stateLabel(transfer.state) }}</span></div><dl class="route"><div><dt>Origen</dt><dd>{{ transfer.source_account_id }}</dd></div><div class="arrow" aria-hidden="true">→</div><div><dt>Destino</dt><dd>{{ transfer.destination_account_id }}</dd></div></dl><dl class="metadata"><div><dt>Dirección de la cuenta</dt><dd>{{ transfer.direction === 'DEBIT' ? 'Salida' : 'Entrada' }}</dd></div><div><dt>Journal</dt><dd>{{ transfer.journal_id }}</dd></div><div><dt>Creada</dt><dd>{{ transfer.created_at }}</dd></div></dl></article> } @empty { @if (!receiverLoading && !receiverError && !transferError) { <p class="empty">No hay transferencias para esta cuenta autenticada.</p> } }
+        @if (nextTransferCursor) { <button type="button" [disabled]="transferSending" (click)="loadMoreTransfers()">Ver más transferencias</button> }
       </section>
     </main>
   `,
@@ -37,10 +47,12 @@ const STATE_LABELS: Record<TransferState, string> = { INSTRUCTION_ACCEPTED: "Ins
 export class AppComponent implements OnInit {
   readonly participantId = SIERRA_PARTICIPANT_ID; readonly defaultAccountId = SIERRA_RECEIVER_ACCOUNT_ID;
   accountId = SIERRA_RECEIVER_ACCOUNT_ID; token = DEFAULT_RECEIVER_TOKEN; accounts: BankAccount[] = []; balance: ReceiverBalance | null = null; movements: Movement[] = []; nextMovementCursor: string | null = null; moreMovementsLoading = false; journals: ReceiverJournal[] = []; receiverLoading = true; receiverError: string | null = null;
-  visibleTransfers: TransferReadModel[] = []; loading = true; error: string | null = null;
-  ngOnInit(): void { this.loadReceiver(); createTransferApi(this.participantId).read().then((transfers) => { this.visibleTransfers = transfers; this.loading = false; }).catch((reason: unknown) => { this.error = reason instanceof Error ? reason.message : "La API de transferencias no está disponible"; this.loading = false; }); }
+  transfers: TransferReadModel[] = []; nextTransferCursor: string | null = null; transferError: string | null = null; transferNotice: string | null = null;
+  transferDestinationAccountId = ""; transferAmount = ""; transferSending = false; pendingTransfer: TransferInput | null = null; pendingTransferKey: string | null = null;
+  ngOnInit(): void { this.loadReceiver(); }
+  connectCustomer(): void { this.transferDestinationAccountId = ""; this.transferAmount = ""; this.transferError = null; this.transferNotice = null; this.loadReceiver(); }
   async loadReceiver(): Promise<void> {
-    this.receiverLoading = true; this.receiverError = null; this.balance = null; this.movements = []; this.nextMovementCursor = null; this.journals = [];
+    this.receiverLoading = true; this.receiverError = null; this.balance = null; this.movements = []; this.nextMovementCursor = null; this.journals = []; this.transfers = []; this.nextTransferCursor = null; this.transferError = null;
     try {
       const accountApi = createAccountClient("/api", this.token);
       const { accounts } = await accountApi.listAccounts();
@@ -50,6 +62,8 @@ export class AppComponent implements OnInit {
       const receiverApi = createReceiverApi(this.accountId, this.token, "/api");
       const [balance, movementPage, journals] = await Promise.all([accountApi.getBalance(this.accountId), accountApi.getMovements(this.accountId, { limit: 25 }), receiverApi.readAllJournals()]);
       this.balance = balance; this.movements = movementPage.data; this.nextMovementCursor = movementPage.next_cursor; this.journals = journals;
+      try { const transferPage = await createTransferApi("/api", this.token).read(this.accountId, { limit: 25 }); this.transfers = transferPage.data; this.nextTransferCursor = transferPage.next_cursor; }
+      catch (reason) { this.transferError = reason instanceof Error ? reason.message : "No se pudo consultar el historial de transferencias"; }
     } catch (reason) { this.receiverError = reason instanceof Error ? reason.message : "La API receptora no está disponible"; }
     finally { this.receiverLoading = false; }
   }
@@ -61,6 +75,26 @@ export class AppComponent implements OnInit {
     finally { this.moreMovementsLoading = false; }
   }
   downloadCsv(): void { const blob = new Blob([journalsToCsv(this.journals)], { type: "text/csv;charset=utf-8" }); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `receiver-journals-${this.accountId}.csv`; link.click(); URL.revokeObjectURL(url); }
+  async submitTransfer(): Promise<void> {
+    const amount = Number(this.transferAmount); const amountMinor = Math.round(amount * 100);
+    if (!this.token.trim() || !this.accountId || !this.transferDestinationAccountId.trim() || !Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - amountMinor) > 1e-6) { this.transferError = "Ingresá una cuenta destino y un importe positivo con hasta dos decimales."; return; }
+    const input: TransferInput = { sourceAccountId: this.accountId, destinationAccountId: this.transferDestinationAccountId.trim(), amountMinor, currency: this.balance?.currency ?? "USD" };
+    const key = globalThis.crypto.randomUUID(); this.pendingTransfer = input; this.pendingTransferKey = key; await this.sendTransfer(input, key);
+  }
+  async retryPendingTransfer(): Promise<void> { if (this.pendingTransfer && this.pendingTransferKey) await this.sendTransfer(this.pendingTransfer, this.pendingTransferKey); }
+  private async sendTransfer(input: TransferInput, key: string): Promise<void> {
+    this.transferSending = true; this.transferError = null; this.transferNotice = null;
+    try { const result = await createTransferApi("/api", this.token).create(input, key); this.transferNotice = `Transferencia local completada: ${result.transaction_id}`; this.pendingTransfer = null; this.pendingTransferKey = null; this.transferDestinationAccountId = ""; this.transferAmount = ""; await this.loadReceiver(); }
+    catch (reason) { if (reason instanceof TransferApiError && reason.status < 500) { this.pendingTransfer = null; this.pendingTransferKey = null; } this.transferError = reason instanceof Error ? reason.message : "No se pudo confirmar la transferencia"; }
+    finally { this.transferSending = false; }
+  }
+  async loadMoreTransfers(): Promise<void> {
+    if (!this.nextTransferCursor || !this.token.trim() || !this.accountId) return;
+    this.transferSending = true; this.transferError = null;
+    try { const page = await createTransferApi("/api", this.token).read(this.accountId, { limit: 25, cursor: this.nextTransferCursor }); this.transfers = [...this.transfers, ...page.data]; this.nextTransferCursor = page.next_cursor; }
+    catch (reason) { this.transferError = reason instanceof Error ? reason.message : "No se pudieron cargar más transferencias"; }
+    finally { this.transferSending = false; }
+  }
   stateLabel(state: TransferState): string { return STATE_LABELS[state]; }
   formatAmount(amountMinor: number, currency: string): string { return new Intl.NumberFormat("es-EC", { style: "currency", currency, minimumFractionDigits: 2 }).format(amountMinor / 100); }
 }

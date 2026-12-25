@@ -2,7 +2,7 @@
 
 El panel usa el token de cliente sintético ingresado en pantalla para consultar `GET /v1/accounts`, `GET /v1/accounts/{accountId}/balance` y páginas de `GET /v1/accounts/{accountId}/movements`. El token queda en memoria de la página y no se escribe en almacenamiento persistente. El cliente web llama a `/api`; Next.js reenvía la ruta desde el servidor al `BANK_API_ORIGIN` de Docker. El navegador no necesita resolver nombres DNS de Compose ni acceder a PostgreSQL.
 
-Las lecturas mantienen el alcance del cliente que presenta el bearer: un token administrativo o de otro banco no habilita las cuentas. El cursor de movimientos se reenvía sin interpretarlo. Esta interfaz no modifica el ledger ni afirma que los datos sean dinero real. La sección de transferencias existente conserva su adaptador sintético de solo lectura hasta el siguiente slice P22.
+Las lecturas mantienen el alcance del cliente que presenta el bearer: un token administrativo o de otro banco no habilita las cuentas. Los cursores se reenvían sin interpretarlos. La sección de transferencias usa `GET /v1/accounts/{accountId}/transfers` y `POST /v1/transfers` por el proxy `/api`, con clave de idempotencia estable para reintentos inciertos; el backend exige ambas cuentas del mismo cliente. El historial muestra el estado local `COMPLETED`, no interbank ni settlement. La interfaz no accede a PostgreSQL ni modifica directamente el ledger.
 
 Para levantar las tres interfaces con publicación opcional y solo en loopback:
 

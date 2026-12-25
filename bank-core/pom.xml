@@ -29,7 +29,7 @@
   <profiles>
     <profile>
       <id>integration</id>
-      <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><excludedGroups></excludedGroups></configuration></plugin></plugins></build>
+      <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><excludedGroups>__no_exclusion__</excludedGroups></configuration></plugin></plugins></build>
     </profile>
   </profiles>
 </project>

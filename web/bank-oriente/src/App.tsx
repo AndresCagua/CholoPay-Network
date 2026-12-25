@@ -1,14 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
-import { BANCO_ORIENTE_PARTICIPANT_ID, createTransferApi, formatAmount, maskIdempotencyKey, transferStates, type TransferReadModel } from "./transfer";
+import { BANCO_ORIENTE_PARTICIPANT_ID, createTransferApi, formatAmount, TransferApiError } from "./transfer";
+import type { TransferInput, TransferReadModel } from "./transfer";
 
-const stateLabels: Record<TransferReadModel["state"], string> = {
-  INSTRUCTION_ACCEPTED: "Instrucción aceptada",
-  FUNDS_RESERVED: "Fondos reservados",
-  SETTLED: "Liquidada",
-  CREDIT_PENDING: "Crédito pendiente",
-  COMPLETED: "Completada",
-};
+const stateLabels: Record<TransferReadModel["state"], string> = { COMPLETED: "Completada (transferencia local)" };
 
 function App() {
   const [customerToken, setCustomerToken] = useState("");
@@ -22,11 +17,14 @@ function App() {
   const [moreLoading, setMoreLoading] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [transfers, setTransfers] = useState<TransferReadModel[] | null>(null);
+  const [transferNextCursor, setTransferNextCursor] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
-
-  useEffect(() => {
-    createTransferApi(BANCO_ORIENTE_PARTICIPANT_ID).read().then(setTransfers).catch((reason: unknown) => setTransferError(reason instanceof Error ? reason.message : "La API de transferencias no está disponible"));
-  }, []);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [transferLoading, setTransferLoading] = useState(false);
+  const [transferDestination, setTransferDestination] = useState("");
+  const [transferAmount, setTransferAmount] = useState("");
+  const [pendingTransfer, setPendingTransfer] = useState<TransferInput | null>(null);
+  const [pendingTransferKey, setPendingTransferKey] = useState<string | null>(null);
 
   async function loadAccount(accountId: string, token: string, append = false, cursor: string | null = null) {
     const api = createAccountClient("/api", token);
@@ -41,6 +39,19 @@ function App() {
       setBalance(accountBalance);
       setMovements((current) => append ? [...current, ...page.data] : page.data);
       setNextCursor(page.next_cursor);
+      if (!append) {
+        setTransferLoading(true);
+        setTransferError(null);
+        try {
+          const transferPage = await createTransferApi("/api", token).read(accountId, { limit: 25 });
+          setTransfers(transferPage.data);
+          setTransferNextCursor(transferPage.next_cursor);
+        } catch (transferReason) {
+          setTransfers([]);
+          setTransferNextCursor(null);
+          setTransferError(transferReason instanceof Error ? transferReason.message : "No se pudo consultar el historial de transferencias");
+        } finally { setTransferLoading(false); }
+      }
     } catch (reason) {
       setAccountError(reason instanceof Error ? reason.message : "No se pudieron consultar los movimientos");
     } finally {
@@ -58,6 +69,14 @@ function App() {
     setBalance(null);
     setMovements([]);
     setNextCursor(null);
+    setTransfers(null);
+    setTransferNextCursor(null);
+    setTransferError(null);
+    setTransferNotice(null);
+    setTransferDestination("");
+    setTransferAmount("");
+    setPendingTransfer(null);
+    setPendingTransferKey(null);
     try {
       const { accounts: ownedAccounts } = await createAccountClient("/api", token).listAccounts();
       setActiveToken(token);
@@ -83,10 +102,55 @@ function App() {
     setMovements([]);
     setNextCursor(null);
     setAccountError(null);
+    setTransfers(null);
+    setTransferNextCursor(null);
+    setTransferError(null);
+    setTransferNotice(null);
+    setTransferDestination("");
+    setTransferAmount("");
+    setPendingTransfer(null);
+    setPendingTransferKey(null);
+  }
+
+  async function sendTransfer(input: TransferInput, key: string) {
+    setTransferLoading(true);
+    setTransferError(null);
+    setTransferNotice(null);
+    try {
+      const result = await createTransferApi("/api", activeToken).create(input, key);
+      setTransferNotice(`Transferencia local completada: ${result.transaction_id}`);
+      setPendingTransfer(null);
+      setPendingTransferKey(null);
+      setTransferDestination("");
+      setTransferAmount("");
+      await loadAccount(input.sourceAccountId, activeToken);
+    } catch (reason) {
+      if (reason instanceof TransferApiError && reason.status < 500) { setPendingTransfer(null); setPendingTransferKey(null); }
+      setTransferError(reason instanceof Error ? reason.message : "No se pudo confirmar la transferencia");
+    } finally { setTransferLoading(false); }
+  }
+
+  async function submitTransfer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = Number(transferAmount); const amountMinor = Math.round(amount * 100);
+    if (!activeToken || !selectedAccountId || !transferDestination.trim() || !Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - amountMinor) > 1e-6) {
+      setTransferError("Ingresá una cuenta destino y un importe positivo con hasta dos decimales."); return;
+    }
+    const input: TransferInput = { sourceAccountId: selectedAccountId, destinationAccountId: transferDestination.trim(), amountMinor, currency: selectedAccount?.currency ?? "USD" };
+    const key = globalThis.crypto.randomUUID(); setPendingTransfer(input); setPendingTransferKey(key); await sendTransfer(input, key);
+  }
+
+  async function retryPendingTransfer() { if (pendingTransfer && pendingTransferKey) await sendTransfer(pendingTransfer, pendingTransferKey); }
+
+  async function loadMoreTransfers() {
+    if (!activeToken || !selectedAccountId || !transferNextCursor) return;
+    setTransferLoading(true); setTransferError(null);
+    try { const page = await createTransferApi("/api", activeToken).read(selectedAccountId, { limit: 25, cursor: transferNextCursor }); setTransfers((current) => [...(current ?? []), ...page.data]); setTransferNextCursor(page.next_cursor); }
+    catch (reason) { setTransferError(reason instanceof Error ? reason.message : "No se pudieron cargar más transferencias"); }
+    finally { setTransferLoading(false); }
   }
 
   const selectedAccount = accounts.find((account) => account.account_id === selectedAccountId);
-  const transfer = transfers?.[0] ?? null;
 
   return (
     <main>
@@ -103,14 +167,14 @@ function App() {
         <div className="section-heading"><div><p className="eyebrow">Consulta autenticada</p><h2 id="accounts-heading">Cuentas, saldo y movimientos</h2></div></div>
         <form className="customer-form" onSubmit={connectCustomer}>
           <label htmlFor="customer-token">Token sintético del cliente</label>
-          <input id="customer-token" aria-label="Token sintético del cliente" type="password" autoComplete="off" value={customerToken} onChange={(event) => setCustomerToken(event.target.value)} />
-          <button type="submit" disabled={loading || !customerToken.trim()}>{loading ? "Consultando…" : "Consultar cuentas"}</button>
-          {activeToken && <button type="button" className="secondary-button" onClick={clearCustomer}>Cerrar sesión</button>}
+          <input id="customer-token" aria-label="Token sintético del cliente" type="password" autoComplete="off" value={customerToken} onChange={(event) => setCustomerToken(event.target.value)} disabled={pendingTransfer !== null || loading || transferLoading} />
+          <button type="submit" disabled={loading || transferLoading || !customerToken.trim() || pendingTransfer !== null}>{loading ? "Consultando…" : "Consultar cuentas"}</button>
+          {activeToken && <button type="button" className="secondary-button" onClick={clearCustomer} disabled={pendingTransfer !== null || loading || transferLoading}>Cerrar sesión</button>}
         </form>
         <p className="fixture-note">El token queda solo en memoria. Usá un access token de cliente sintético; los tokens administrativos no son válidos aquí.</p>
         {accountError && <p className="error" role="alert">{accountError}</p>}
         {accounts.length > 0 && <label className="account-picker">Cuenta
-          <select aria-label="Cuenta" value={selectedAccountId} onChange={(event) => void loadAccount(event.target.value, activeToken)}>
+          <select aria-label="Cuenta" value={selectedAccountId} onChange={(event) => void loadAccount(event.target.value, activeToken)} disabled={pendingTransfer !== null || loading || transferLoading}>
             {accounts.map((account) => <option key={account.account_id} value={account.account_id}>{account.account_id} · {account.currency}</option>)}
           </select>
         </label>}
@@ -121,13 +185,19 @@ function App() {
 
       <p className="fixture-note">La interfaz consulta APIs del banco y no accede a bases de datos.</p>
       <section aria-labelledby="transfers-heading">
-        <div className="section-heading"><div><p className="eyebrow">Modelo de lectura autorizado</p><h2 id="transfers-heading">Actividad de transferencias</h2></div><span>{transfers?.length ?? 0} visibles</span></div>
-        {transferError ? <p className="error" role="alert">{transferError}</p> : transfers === null ? <p role="status">Cargando transferencias…</p> : transfer ? (
-          <>
-            <section aria-label="Estado de la transferencia" className="state-panel"><p>Transferencia {transfer.transfer_id}</p><strong className="current-state">{stateLabels[transfer.state]}</strong><ol className="state-list">{transferStates.map((state) => <li className={state === transfer.state ? "active" : ""} key={state}>{stateLabels[state]}</li>)}</ol></section>
-            <article className="transfer-card"><h3>{formatAmount(transfer.amount_minor, transfer.currency)}</h3><p>{transfer.source_participant_id} → {transfer.destination_participant_id}</p><dl className="metadata-grid"><div><dt>idempotency_key</dt><dd>{maskIdempotencyKey(transfer.idempotency_key)}</dd></div><div><dt>correlation_id</dt><dd>{transfer.correlation_id}</dd></div><div><dt>Creada</dt><dd>{transfer.created_at}</dd></div><div><dt>Liquidada</dt><dd>{transfer.settled_at ?? "No liquidada"}</dd></div></dl></article>
-          </>
-        ) : <p>No hay transferencias autorizadas para este participante.</p>}
+        <div className="section-heading"><div><p className="eyebrow">Historial customer-scoped</p><h2 id="transfers-heading">Transferencias de esta cuenta</h2></div><span>{transfers?.length ?? 0} visibles</span></div>
+        {activeToken && selectedAccount && <form className="customer-form" onSubmit={submitTransfer}>
+          <label htmlFor="transfer-destination">Cuenta destino del mismo cliente</label>
+          <input id="transfer-destination" value={transferDestination} onChange={(event) => setTransferDestination(event.target.value)} disabled={transferLoading || pendingTransfer !== null} required />
+          <label htmlFor="transfer-amount">Importe USD</label>
+          <input id="transfer-amount" type="number" min="0.01" step="0.01" value={transferAmount} onChange={(event) => setTransferAmount(event.target.value)} disabled={transferLoading || pendingTransfer !== null} required />
+          <button type="submit" disabled={transferLoading || pendingTransfer !== null}>Enviar transferencia</button>
+        </form>}
+        {pendingTransfer && pendingTransferKey && <p className="fixture-note" role="status">Resultado incierto: reintentá exactamente la misma solicitud para reutilizar la clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
+        {transferNotice && <p className="fixture-note" role="status">{transferNotice}</p>}
+        {transferError && <p className="error" role="alert">{transferError}</p>}
+        {transfers === null && !transferError ? <p role="status">Ingresá un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <article className="transfer-card" key={transfer.transaction_id}><h3>{formatAmount(transfer.amount_minor, transfer.currency)}</h3><strong>{stateLabels[transfer.state]} · {transfer.direction === "DEBIT" ? "Salida" : "Entrada"}</strong><p>{transfer.source_account_id} → {transfer.destination_account_id}</p><dl className="metadata-grid"><div><dt>ID de transacción</dt><dd>{transfer.transaction_id}</dd></div><div><dt>Journal</dt><dd>{transfer.journal_id}</dd></div><div><dt>Creada</dt><dd>{transfer.created_at}</dd></div></dl></article>)}
+        {transferNextCursor && <button type="button" disabled={transferLoading} onClick={() => void loadMoreTransfers()}>{transferLoading ? "Cargando…" : "Ver más transferencias"}</button>}
       </section>
     </main>
   );
