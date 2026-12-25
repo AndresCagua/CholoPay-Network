@@ -38,6 +38,17 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("upgrade transfer_instruction: %w", err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS qr_source_binding (
+		transfer_id UUID PRIMARY KEY,
+		idempotency_key VARCHAR(160) NOT NULL UNIQUE,
+		source_participant_id UUID NOT NULL,
+		source_account_id UUID NOT NULL,
+		request_digest CHAR(64) NOT NULL,
+		request_payload JSONB NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create qr_source_binding: %w", err)
+	}
 	_, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS transfer_instruction_state ON transfer_instruction(state, updated_at)")
 	return err
 }

@@ -12,6 +12,16 @@ La imagen de ejecución es distroless y se comunica únicamente en la red Compos
 
 La creación legacy de instrucciones en `POST /internal/v1/transfers` rechaza temporalmente las solicitudes que incluyan `protocol_version`, `source_account_id` o `payment_fingerprint`: esos campos pertenecen al protocolo QR interbancario aún no implementado y no se deben descartar silenciosamente. Este rechazo no autentica al participante ni cubre otras rutas de ingreso; no constituye evidencia de liquidación ni habilita captura.
 
+## Vínculos QR en preparación
+
+`POST /internal/v1/qr-instructions` registra únicamente una declaración durable de vínculo, aislada de `transfer_instruction`. No crea una instrucción liquidable ni demuestra propiedad de cuenta, reserva, captura o liquidación. Su respuesta `202` y estado `BINDING_RECORDED` no son confirmación de pago.
+
+Está deshabilitado por defecto. Para habilitarlo en un entorno sintético, configurar `QR_INSTRUCTION_PARTICIPANT_TOKENS` como objeto JSON con UUID canónico de participante como clave y bearer exclusivo como valor; por ejemplo, `{"00000000-0000-4000-8000-000000000101":"synthetic-token-for-testing-only"}`. Los valores deben tener al menos 16 caracteres, ser distintos y mantenerse secretos; una configuración ausente, inválida o con valores duplicados rechaza la solicitud. La petición usa `Authorization: Bearer <token>` y el UUID de origen debe coincidir con ese token. El transporte local Compose no ofrece TLS: no usar este mecanismo fuera de un entorno aislado y protegido. No usar el ejemplo como credencial real.
+
+El JSON exige `protocol_version` (`p22-qr-v1`), `transfer_id`, `idempotency_key`, `source_participant_id`, `destination_participant_id`, `source_account_id`, `destination_account_id`, `clearing_account_id`, `amount_minor`, `currency` (`USD`), `payment_fingerprint` (64 caracteres hexadecimales minúsculos) y `correlation_id`. Un replay idéntico retorna el mismo resultado; un cambio bajo la misma clave o transferencia retorna `409`. Este registro es un primer paso y no habilita el resto del protocolo financiero.
+
+`GET /internal/v1/settlements/{transfer_id}/evidence` consulta, con el token del participante origen, un journal central ya confirmado que coincida con ese vínculo persistido en participante, destino, cuentas, importe, moneda y correlación. Solo se publica cuando ambas filas son visibles en PostgreSQL; por tanto, `journal_created_at` es el timestamp del registro comprometido, no un instante de commit separado. La respuesta reporta `SETTLED_JOURNAL_COMMITTED` y `payer_capture: NOT_PROVEN`. La tabla de vínculo no prueba que la cuenta pertenezca al cliente ni que el banco haya reservado o debitado fondos. No existe aún un flujo público que cree la instrucción de red a partir de este claim; sin vínculo y journal coincidentes la consulta es `404`. Captura/entrega no deben inferirse de esta respuesta.
+
 ## P17 — auditoría del directorio
 
 El historial interno del directorio tiene consulta JSON paginada y exportación CSV. Ambas rutas requieren bearer de operador y permanecen privadas en Compose. Los datos son sintéticos y respaldados por el historial PostgreSQL; no constituyen un archivo de auditoría productivo.

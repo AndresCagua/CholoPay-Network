@@ -93,6 +93,33 @@ var (
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
+func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participantID uuid.UUID) (qrSettlementEvidence, error) {
+	var evidence qrSettlementEvidence
+	err := s.db.QueryRowContext(ctx, `SELECT j.transfer_id::text, j.source_participant_id::text, b.source_account_id::text,
+		j.destination_participant_id::text, j.destination_account_id::text, j.clearing_account_id::text,
+		j.amount_minor, j.currency, b.request_payload->>'payment_fingerprint', j.journal_id::text,
+		j.request_hash, j.created_at
+		FROM settlement_journal j JOIN qr_source_binding b ON b.transfer_id=j.transfer_id
+		WHERE j.transfer_id=$1 AND b.source_participant_id=$2
+		AND j.source_participant_id=b.source_participant_id
+		AND j.destination_participant_id=(b.request_payload->>'destination_participant_id')::uuid
+		AND j.destination_account_id=(b.request_payload->>'destination_account_id')::uuid
+		AND j.clearing_account_id=(b.request_payload->>'clearing_account_id')::uuid
+		AND j.amount_minor=(b.request_payload->>'amount_minor')::bigint
+		AND j.currency=b.request_payload->>'currency'
+		AND j.correlation_id=(b.request_payload->>'correlation_id')::uuid`, transferID, participantID).Scan(
+		&evidence.TransferID, &evidence.SourceParticipantID, &evidence.SourceAccountID,
+		&evidence.DestinationParticipantID, &evidence.DestinationAccountID, &evidence.ClearingAccountID,
+		&evidence.AmountMinor, &evidence.Currency, &evidence.PaymentFingerprint, &evidence.JournalID,
+		&evidence.RequestHash, &evidence.JournalCreatedAt)
+	if err != nil {
+		return qrSettlementEvidence{}, err
+	}
+	evidence.State = "SETTLED_JOURNAL_COMMITTED"
+	evidence.PayerCapture = "NOT_PROVEN"
+	return evidence, nil
+}
+
 func (s *Store) SettlementAccount(ctx context.Context, participantID uuid.UUID) (SettlementAccountView, error) {
 	var account SettlementAccountView
 	err := s.db.QueryRowContext(ctx, `SELECT participant_id, balance_minor, currency, created_at, updated_at FROM settlement_account WHERE participant_id=$1`, participantID).Scan(

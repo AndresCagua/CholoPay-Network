@@ -42,6 +42,62 @@ func TestReplayHTTPRejectsMissingOperatorTokenConfiguration(t *testing.T) {
 	}
 }
 
+func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	source, destination := uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, transferID, correlationID, sourceAccount := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(context.Background(), source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(context.Background(), destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
+	if _, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-evidence-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID})
+	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	NewHandler(store).Register(mux)
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token","`+destination.String()+`":"synthetic-destination-token"}`)
+	for _, token := range []string{"", "unrecognized-participant-token"} {
+		req := httptest.NewRequest(http.MethodGet, "/internal/v1/settlements/"+transferID.String()+"/evidence", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("invalid participant token: expected 401, got %d", response.Code)
+		}
+	}
+	wrongParticipant := httptest.NewRequest(http.MethodGet, "/internal/v1/settlements/"+transferID.String()+"/evidence", nil)
+	wrongParticipant.Header.Set("Authorization", "Bearer synthetic-destination-token")
+	wrongResponse := httptest.NewRecorder()
+	mux.ServeHTTP(wrongResponse, wrongParticipant)
+	if wrongResponse.Code != http.StatusNotFound {
+		t.Fatalf("valid token for other participant should not discover evidence, got %d", wrongResponse.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/internal/v1/settlements/"+transferID.String()+"/evidence", nil)
+	req.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("matching journal evidence: expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var evidence qrSettlementEvidence
+	if err := json.NewDecoder(response.Body).Decode(&evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence.JournalID == "" || evidence.State != "SETTLED_JOURNAL_COMMITTED" || evidence.SourceAccountID != sourceAccount.String() || evidence.PayerCapture != "NOT_PROVEN" {
+		t.Fatalf("unexpected evidence: %+v", evidence)
+	}
+}
+
 func TestSettlementHTTPReportsSettledOnlyAfterJournalCommit(t *testing.T) {
 	db, store := testStore(t)
 	defer db.Close()
