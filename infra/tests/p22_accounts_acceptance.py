@@ -1,0 +1,99 @@
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+BANKS = {
+    "costa": {
+        "api": "http://bank-core:8080",
+        "ui": "http://bank-costa-web:3000",
+        "admin_token": os.environ["COSTA_BANK_API_TOKEN"],
+    },
+    "sierra": {
+        "api": "http://bank-core-sierra:8080",
+        "ui": "http://bank-sierra-web",
+        "admin_token": os.environ["SIERRA_BANK_API_TOKEN"],
+    },
+    "oriente": {
+        "api": "http://bank-core-oriente:8080",
+        "ui": "http://bank-oriente-web",
+        "admin_token": os.environ["ORIENTE_BANK_API_TOKEN"],
+    },
+}
+
+
+def request(url, method="GET", token=None, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as response:
+            payload = response.read()
+            return response.status, json.loads(payload) if payload else None
+    except urllib.error.HTTPError as error:
+        payload = error.read()
+        return error.code, json.loads(payload) if payload else None
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def main():
+    customer_tokens = {}
+    account_ids = {}
+    for bank_name, bank in BANKS.items():
+        reference = f"p22-ui-{bank_name}-{uuid.uuid4()}"
+        status, customer = request(
+            f"{bank['api']}/v1/customers",
+            method="POST",
+            token=bank["admin_token"],
+            body={"synthetic_reference": reference},
+        )
+        require(status == 201, f"{bank_name}: customer onboarding returned {status}")
+        token = customer.get("access_token")
+        accounts = customer.get("accounts")
+        require(isinstance(token, str) and token, f"{bank_name}: onboarding omitted customer token")
+        require(isinstance(accounts, list) and accounts, f"{bank_name}: onboarding omitted customer accounts")
+        customer_tokens[bank_name] = token
+        account_ids[bank_name] = accounts[0]["account_id"]
+
+        status, response = request(f"{bank['ui']}/api/v1/accounts", token=token)
+        require(status == 200, f"{bank_name}: UI proxy account list returned {status}")
+        require([item["account_id"] for item in response["accounts"]] == [account_ids[bank_name]], f"{bank_name}: UI proxy returned an unexpected account set")
+
+        account_id = account_ids[bank_name]
+        status, balance = request(f"{bank['ui']}/api/v1/accounts/{account_id}/balance", token=token)
+        require(status == 200 and balance["account_id"] == account_id, f"{bank_name}: UI proxy balance read failed")
+        status, movements = request(f"{bank['ui']}/api/v1/accounts/{account_id}/movements?limit=25", token=token)
+        require(status == 200 and isinstance(movements.get("data"), list), f"{bank_name}: UI proxy movements read failed")
+        require(movements.get("next_cursor") is None, f"{bank_name}: a fresh synthetic account unexpectedly has another movement page")
+
+        status, _ = request(f"{bank['ui']}/api/v1/accounts", token=bank["admin_token"])
+        require(status == 401, f"{bank_name}: bank-admin token was accepted for customer account reads")
+        status, _ = request(f"{bank['ui']}/api/v1/accounts")
+        require(status == 401, f"{bank_name}: missing customer token was accepted")
+
+    require(len(set(customer_tokens.values())) == len(BANKS), "Separate bank onboarding returned duplicate customer tokens")
+    for bank_name in ("sierra", "oriente"):
+        status, response = request(f"{BANKS[bank_name]['api']}/v1/accounts", token=customer_tokens["costa"])
+        require(status in (200, 401), f"{bank_name}: direct bank-core returned unexpected HTTP {status} for Costa's token")
+        if status == 200:
+            require(response.get("accounts") == [], f"{bank_name}: direct bank-core exposed accounts for Costa's token")
+        status, response = request(f"{BANKS[bank_name]['ui']}/api/v1/accounts", token=customer_tokens["costa"])
+        require(status in (200, 401), f"{bank_name}: UI proxy returned unexpected HTTP {status} for Costa's token")
+        if status == 200:
+            require(response.get("accounts") == [], f"{bank_name}: UI proxy exposed accounts for Costa's token")
+
+    print("P22 ACCOUNTS ACCEPTANCE PASS: three-bank customer scope, same-origin proxies, balances, movements, missing/admin token rejection, and cross-bank data isolation")
+
+
+if __name__ == "__main__":
+    main()

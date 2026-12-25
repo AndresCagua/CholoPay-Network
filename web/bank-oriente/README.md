@@ -1,5 +1,15 @@
 # Panel web de Banco Oriente
 
-Lee `GET {VITE_TRANSFER_API_BASE_URL}/v1/participants/bank-oriente/transfers` mediante `src/transfer.ts`. Sin una URL base se usa el adaptador sintético de solo lectura para ejercitar el mismo límite de la API pública; impone el alcance del participante y no accede a bases de datos, libros mayores ni al sistema de archivos. Los estados de carga, error y ausencia de datos son explícitos.
+El panel usa el token de cliente sintético ingresado en pantalla para consultar `GET /v1/accounts`, `GET /v1/accounts/{accountId}/balance` y páginas de `GET /v1/accounts/{accountId}/movements`. El token queda en memoria y no se persiste. El cursor de movimientos se reenvía como valor opaco.
 
-Verificación de Docker: `docker build -t cholopay-bank-oriente-web ./web/bank-oriente`.
+El navegador llama a `/api` en el mismo origen. Nginx reenvía esa ruta a `bank-core-oriente` dentro de Compose y conserva el bearer de cliente; no hay acceso directo a PostgreSQL ni a nombres DNS privados desde el navegador. La autorización sigue siendo customer-scoped y fail-closed. La sección existente de transferencias continúa como lectura sintética hasta el slice P22 de transferencias.
+
+Para levantar las tres interfaces con publicación opcional y solo en loopback:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
+  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+```
+
+Abrí `http://127.0.0.1:3003` para Oriente. El Compose base no publica puertos; la aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.

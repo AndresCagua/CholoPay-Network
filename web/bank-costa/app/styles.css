@@ -49,6 +49,22 @@ h3 { font-size: 15px; margin: 30px 0 14px; }
 .metadata dd { font-family: monospace; font-size: 12px; margin: 0; overflow-wrap: anywhere; text-align: right; }
 .timestamps { color: var(--muted); display: flex; flex-wrap: wrap; font-size: 11px; gap: 12px 24px; margin-top: 22px; }
 .notice { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 22px 0 0; }
+.shell > section { margin: 0 0 28px; padding: 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+.customer-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 20px 0 12px; }
+.customer-form label, .account-picker { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.customer-form input, .account-picker select { min-width: 230px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font: inherit; }
+.customer-form button, .movements-panel button { border: 0; border-radius: 8px; padding: 11px 15px; background: var(--accent); color: white; font: inherit; font-weight: 700; cursor: pointer; }
+.customer-form button:disabled, .movements-panel button:disabled { cursor: not-allowed; opacity: .55; }
+.customer-form .secondary-button { background: #e8eeeb; color: var(--ink); }
+.account-picker { margin: 20px 0; }
+.balance-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; padding: 22px; border-radius: 14px; background: var(--accent-soft); }
+.account-id { grid-column: 1 / -1; margin: 0; color: var(--muted); font-family: monospace; overflow-wrap: anywhere; }
+.movements-panel { margin-top: 24px; }
+.movement-row { display: flex; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.movement-row div { display: grid; gap: 5px; }
+.movement-row time { color: var(--muted); font-size: 12px; }
+.movement-row > span { align-self: center; font-weight: 700; }
+.error { margin: 16px 0; color: #a32828; font-weight: 700; }
 @media (max-width: 640px) {
   .shell { padding-top: 32px; }
   .page-header, .amount-row, .participants { flex-direction: column; }

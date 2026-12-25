@@ -1,0 +1,65 @@
+services:
+  bank-costa-web:
+    profiles: [ui]
+    build:
+      context: ../web/bank-costa
+      target: runtime
+      args:
+        BANK_API_ORIGIN: http://bank-core:8080
+    environment:
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${COSTA_WEB_PORT:-3001}:3000"
+    depends_on:
+      bank-core: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, "wget -qO- http://127.0.0.1:3000/ >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  bank-sierra-web:
+    profiles: [ui]
+    build:
+      context: ../web/bank-sierra
+      target: runtime
+    ports:
+      - "127.0.0.1:${SIERRA_WEB_PORT:-3002}:80"
+    depends_on:
+      bank-core-sierra: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, "wget -qO- http://127.0.0.1/ >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  bank-oriente-web:
+    profiles: [ui]
+    build:
+      context: ../web/bank-oriente
+      target: runtime
+    ports:
+      - "127.0.0.1:${ORIENTE_WEB_PORT:-3003}:80"
+    depends_on:
+      bank-core-oriente: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, "wget -qO- http://127.0.0.1/ >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  p22-ui-acceptance:
+    profiles: [ui-test]
+    image: python:3.13-alpine
+    command: [python, /tests/p22_accounts_acceptance.py]
+    environment:
+      COSTA_BANK_API_TOKEN: ${BANK_API_TOKEN:-bank-local-test-only}
+      SIERRA_BANK_API_TOKEN: ${SIERRA_BANK_API_TOKEN:-bank-sierra-local-test-only}
+      ORIENTE_BANK_API_TOKEN: ${ORIENTE_BANK_API_TOKEN:-bank-oriente-local-test-only}
+    volumes:
+      - ./tests/p22_accounts_acceptance.py:/tests/p22_accounts_acceptance.py:ro
+    depends_on:
+      bank-costa-web: {condition: service_healthy}
+      bank-sierra-web: {condition: service_healthy}
+      bank-oriente-web: {condition: service_healthy}
+    restart: "no"

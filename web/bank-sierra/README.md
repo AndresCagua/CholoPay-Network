@@ -1,7 +1,15 @@
 # Panel web de Banco Sierra
 
-Panel sintético autenticado del receptor. Lee `GET {RECEIVER_API_BASE_URL}/v1/accounts/{accountId}/balance` y journals paginados con el token de cliente configurado en `globalThis.__env.RECEIVER_ACCESS_TOKEN`; la cuenta puede configurarse con `RECEIVER_ACCOUNT_ID`. El adaptador predeterminado `synthetic://receiver-read` ejercita dos páginas y muestra cuenta, balance, journals y errores.
+El panel autentica con el token de cliente sintético ingresado en la pantalla y consulta `GET /v1/accounts`, saldos y páginas de movimientos. La cuenta se selecciona desde la lista devuelta por el banco; el cursor se reenvía opacamente. El token queda solo en memoria. La ruta same-origin `/api` es proxied por Nginx a `bank-core-sierra` dentro de la red privada de Compose.
 
-El botón CSV genera la descarga en el navegador a partir de todas las páginas recorridas mediante `next_cursor`. El alcance es únicamente la cuenta receptora autenticada: no representa un ledger global, ordering global ni dinero real. La sección existente de transferencias permanece como lectura limitada.
+La sección existente de journals sigue limitada a la cuenta autenticada y usa el mismo token. `createReceiverApi` conserva el adaptador `synthetic://receiver-read` como valor predeterminado para compatibilidad; la interfaz real le pasa explícitamente `/api`. El CSV se genera en el navegador a partir de las páginas recorridas para esa cuenta, no representa un ledger global. La sección de transferencias sigue siendo de solo lectura y conserva el fixture actual hasta el slice P22 correspondiente.
 
-Verificación de Docker: `docker build -t cholopay-bank-sierra-web ./web/bank-sierra`.
+Para levantar las tres interfaces con publicación opcional y solo en loopback:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
+  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+```
+
+Abrí `http://127.0.0.1:3002` para Sierra. El Compose base no publica puertos; el proxy no agrega CORS ni expone los servicios bancarios al host. La aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.
