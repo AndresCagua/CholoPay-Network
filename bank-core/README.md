@@ -24,6 +24,8 @@ docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d 
 
 El servicio solo es accesible para otros servicios Compose en `http://bank-core:8080`; de forma predeterminada no se publica ningún puerto al host. Si más adelante se añade un proxy de desarrollo local, debe comprobarse su puerto del host antes de enlazarlo.
 
+`POST /internal/v1/inter-network/transfers` es una interfaz entre servicios, no para clientes. Requiere `Idempotency-Key`, `X-CholoPay-Request-Timestamp` (segundos Unix), `X-CholoPay-Request-Id` (UUID) y `X-CholoPay-Signature`. La firma es HMAC-SHA256 en Base64 con `NETWORK_ADAPTER_SECRET` sobre `timestamp.requestId.canonical`. La cadena canónica une con `:` los valores codificados individualmente en Base64 UTF-8, en este orden: `sourceAccountId`, `destinationAccountId`, `sourceParticipantId`, `destinationParticipantId`, `sourceNetworkId`, `destinationNetworkId`, `amountMinor`, `currency`, clave de idempotencia, `correlationId`, `causationId`, `traceId`, `occurredAt`; un valor nulo se representa por `-`. La firma del outbox hacia la red usa otro contrato y no cambia con esta interfaz.
+
 ## Comportamiento financiero
 
 - Las cantidades son centavos de USD enteros positivos.

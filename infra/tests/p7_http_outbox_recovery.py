@@ -1,5 +1,8 @@
 """Docker-only probe for HTTP outbox recovery; orchestration stays in the host shell."""
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -74,6 +77,16 @@ def wait_bank_http(timeout=90):
     raise AssertionError(f"bank-core no recuperó su listener HTTP dentro de {timeout}s")
 
 
+def signed_order_headers(body, key):
+    fields = [body.get(name) for name in ("sourceAccountId", "destinationAccountId", "sourceParticipantId", "destinationParticipantId", "sourceNetworkId", "destinationNetworkId", "amountMinor", "currency")]
+    fields += [key] + [body.get(name) for name in ("correlationId", "causationId", "traceId", "occurredAt")]
+    canonical = ":".join("-" if value is None else base64.b64encode(str(value).encode()).decode() for value in fields)
+    timestamp, request_id = str(int(time.time())), str(uuid.uuid4())
+    message = f"{timestamp}.{request_id}.{canonical}".encode()
+    signature = base64.b64encode(hmac.new(os.environ["NETWORK_ADAPTER_SECRET"].encode(), message, hashlib.sha256).digest()).decode()
+    return {"Idempotency-Key": key, "X-CholoPay-Request-Timestamp": timestamp, "X-CholoPay-Request-Id": request_id, "X-CholoPay-Signature": signature}
+
+
 def prepare():
     wait_bank_http()
     key = PREFIX + str(uuid.uuid4())
@@ -94,7 +107,7 @@ def prepare():
     }
     status, response = http_json(
         "POST", f"{BANK_URL}/internal/v1/inter-network/transfers", body,
-        {"Idempotency-Key": key},
+        signed_order_headers(body, key),
     )
     assert status == 202, (status, response)
     event_id, aggregate_id, payload_hash, envelope, state, attempts = latest_outbox()

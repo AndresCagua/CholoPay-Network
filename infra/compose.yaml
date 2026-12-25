@@ -300,6 +300,7 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-cholopay}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
+      NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
       P7_MODE: ${P7_MODE:-prepare}
       P7_IDEMPOTENCY_PREFIX: ${P7_IDEMPOTENCY_PREFIX:-p7-http-recovery-}
     volumes:
@@ -647,6 +648,8 @@ services:
   phase20-kafka-order:
     image: python:3.13-alpine
     profiles: [events]
+    environment:
+      NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
     volumes:
       - ./tests/phase20_kafka_order.py:/tests/phase20_kafka_order.py:ro
     command: ["python", "/tests/phase20_kafka_order.py"]

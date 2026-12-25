@@ -33,7 +33,11 @@ public class InterNetworkTransferController {
 
     @PostMapping
     public ResponseEntity<InterNetworkTransferService.OrderResult> order(
+            @RequestHeader(value = "X-CholoPay-Request-Timestamp", required = false) String timestamp,
+            @RequestHeader(value = "X-CholoPay-Request-Id", required = false) String requestId,
+            @RequestHeader(value = "X-CholoPay-Signature", required = false) String signature,
             @RequestHeader("Idempotency-Key") String key, @RequestBody Request request) {
+        if (!authenticator.verify(timestamp, requestId, canonicalOrder(request, key), signature)) return ResponseEntity.status(401).build();
         return ResponseEntity.accepted().body(service.order(new InterNetworkTransferService.OrderRequest(
                 request.sourceAccountId(), request.destinationAccountId(), request.sourceParticipantId(),
                 request.destinationParticipantId(), request.sourceNetworkId(), request.destinationNetworkId(),
@@ -50,6 +54,16 @@ public class InterNetworkTransferController {
         return String.join(":", request.transferId().toString(), request.sourceAccountId().toString(),
                 request.sourceParticipantId().toString(), request.destinationParticipantId().toString(),
                 request.sourceNetworkId().toString(), request.destinationNetworkId().toString(), Long.toString(request.amountMinor()), request.currency(), idempotencyKey);
+    }
+
+    static String canonicalOrder(Request request, String key) {
+        return java.util.stream.Stream.of(request.sourceAccountId(), request.destinationAccountId(),
+                        request.sourceParticipantId(), request.destinationParticipantId(), request.sourceNetworkId(),
+                        request.destinationNetworkId(), request.amountMinor(), request.currency(), key,
+                        request.correlationId(), request.causationId(), request.traceId(), request.occurredAt())
+                .map(value -> value == null ? "-" : java.util.Base64.getEncoder().encodeToString(
+                        value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .collect(java.util.stream.Collectors.joining(":"));
     }
 
     public record Request(UUID sourceAccountId, UUID destinationAccountId, UUID sourceParticipantId,
