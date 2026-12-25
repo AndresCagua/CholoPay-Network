@@ -61,4 +61,28 @@ Nota de verificación: la suite completa `mvn -Pintegration test` corre 70 tests
 
 ### Límites
 
-La aceptación demuestra comportamiento local con datos sintéticos, no dinero real ni operación productiva. No implica ordering global, exactly-once, alta disponibilidad, RPO/RTO, TLS/mTLS productivo ni una API de ledger público. CholoKey/QR se verifica en el slice posterior de P22.
+La aceptación demuestra comportamiento local con datos sintéticos, no dinero real ni operación productiva. No implica ordering global, exactly-once, alta disponibilidad, RPO/RTO, TLS/mTLS productivo ni una API de ledger público.
+
+## T3: pagos CholoKey/QR en la billetera
+
+La billetera requiere compilar con `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`; el origen debe servir el prefijo `/api` y reenviarlo a bank-core. La UI solicita un bearer de cliente, carga sus cuentas por `GET /api/v1/accounts` y permite elegir una cuenta propia. El cliente no usa una ruta autenticada con credenciales administrativas.
+
+Para pagar, el cliente envía `POST /api/v1/qr/payments` con `source_account_id`, el payload QR CholoPay versionado y `Idempotency-Key`. Un QR estático requiere `amount_minor`; uno dinámico usa el importe del payload. El backend valida la titularidad de la cuenta, resuelve la CholoKey activa/verificada en el directorio y delega la orden en `InterNetworkTransferService.order`, sin cambiar semántica del ledger.
+
+Los payloads QR dinámicos se consumen transaccionalmente con la orden. El replay de la misma clave devuelve el resultado original; una clave diferente para el mismo payload consumido entra en conflicto. Un fallo de transferencia revierte también el consumo QR. La UI conserva la solicitud y clave para reintentar un resultado incierto. Muestra el estado real `PENDING`; no afirma que la transferencia esté liquidada. El campo de QR acepta texto pegado y no abre la cámara.
+
+#### Verificación focalizada en Docker
+
+```sh
+OPERATOR_CONSOLE_TOKEN=local-test-only CHOLONET_HMAC_SECRET=local-test-only \
+  docker compose -f infra/compose.yaml --profile test run --build --rm --entrypoint sh bank-core-test \
+  -c 'mvn -Pintegration -Dtest=CholoKeyPaymentIntegrationTest,CholoKeyControllerTest -DfailIfNoTests=true test'
+
+docker run --rm -v "$PWD:/contract:ro" -w /contract python:3.13-alpine sh -c \
+  'python -m pip install --no-cache-dir --root-user-action=ignore pyyaml && python infra/tests/test_bank_openapi.py'
+
+docker build -t cholopay-wallet:test mobile/wallet
+docker run --rm cholopay-wallet:test
+```
+
+La integración focalizada cubre replay dinámico, rollback y retry, QR estático con importe obligatorio, aislamiento entre clientes, autenticación y estado de pago. La suite Flutter cubre el cliente HTTP, carga de cuenta, respuesta `PENDING`, modo sin origen configurado y reintento con clave estable. La suite completa de bank-core conserva fallas de limpieza de fixtures de otras pruebas documentadas arriba; no es evidencia requerida para este slice.

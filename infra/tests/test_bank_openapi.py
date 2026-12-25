@@ -68,11 +68,17 @@ def main():
         "/v1/keys/{keyId}/qr": ("get", None, "QrResponse"),
         "/v1/keys/{keyId}/qr/dynamic": ("post", "DynamicQrCreate", "QrResponse"),
         "/v1/qr/verify": ("post", "QrVerify", "QrVerification"),
+        "/v1/qr/payments": ("post", "QrPaymentInput", "QrPaymentResult"),
     }
     for path, (method, request_schema, response_schema) in public.items():
         assert path in bank["paths"]
         operation = bank["paths"][path][method]
-        expected_security = [] if path == "/v1/qr/verify" else [{"bearerAuth": []}]
+        if path == "/v1/qr/verify":
+            expected_security = []
+        elif path == "/v1/qr/payments":
+            expected_security = [{"customerBearer": []}]
+        else:
+            expected_security = [{"bearerAuth": []}]
         assert_security(operation, expected_security)
         if request_schema:
             body = operation["requestBody"]
@@ -90,6 +96,10 @@ def main():
     assert_problem(bank["paths"]["/v1/keys/{keyId}/qr"]["get"], [404, 409])
     assert_problem(bank["paths"]["/v1/keys/{keyId}/qr/dynamic"]["post"], [400, 404])
     assert_problem(bank["paths"]["/v1/qr/verify"]["post"], [409])
+    qr_payment = bank["paths"]["/v1/qr/payments"]["post"]
+    assert_problem(qr_payment, [400, 401, 409, 422, 503])
+    assert qr_payment["parameters"][0]["name"] == "Idempotency-Key"
+    assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["state"]["const"] == "PENDING"
 
     internal = {
         "/internal/v1/directory/keys": "post",
@@ -115,7 +125,7 @@ def main():
         assert "202" in operation["responses"]
     assert "/v1/keys/{keyId}" not in network["paths"]
 
-    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification"]:
+    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification", "QrPaymentInput", "QrPaymentResult"]:
         assert schema in bank["components"]["schemas"]
     for schema in ["DirectoryKey", "DirectoryKeyCreate", "DirectoryLifecycle", "DirectoryResolve", "DirectoryResolution"]:
         assert schema in network["components"]["schemas"]

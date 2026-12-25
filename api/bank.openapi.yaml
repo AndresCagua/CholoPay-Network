@@ -249,6 +249,20 @@ paths:
       responses:
         '200': {description: QR aceptado, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerification'}}}}
         '409': {description: QR inválido, expirado o ya utilizado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/qr/payments:
+    post:
+      summary: Pagar una CholoKey verificada o un QR sintético con una cuenta propia
+      description: Requiere bearer de cliente y `Idempotency-Key`. Un QR dinámico se consume atómicamente con la orden de transferencia; un replay idéntico devuelve la misma transferencia. El estado `PENDING` no afirma liquidación.
+      security: [{customerBearer: []}]
+      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentInput'}}}}
+      responses:
+        '202': {description: Orden de transferencia aceptada en estado local PENDING, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
+        '400': {description: Solicitud, importe o QR inválido, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '401': {description: Bearer de cliente ausente, inválido, administrativo o sin acceso a la cuenta de origen, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '409': {description: QR no disponible, expirado, utilizado o conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '422': {description: Fondos disponibles insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '503': {description: Configuración, directorio o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
 components:
   securitySchemes:
     adminBearer: {type: http, scheme: bearer, bearerFormat: BANK_API_TOKEN, description: Token administrativo exacto configurado en BANK_API_TOKEN}
@@ -293,4 +307,6 @@ components:
     DynamicQrCreate: {type: object, required: [amountMinor, reference, expiresAt], properties: {amountMinor: {type: integer, format: int64, minimum: 1}, reference: {type: string, minLength: 1, maxLength: 160}, expiresAt: {type: string, format: date-time}}}
     QrResponse: {type: object, required: [payload, environment], properties: {payload: {type: string}, environment: {type: string, const: synthetic}}}
     QrVerify: {type: object, required: [payload], properties: {payload: {type: string}}}
+    QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; opcional y validado contra QR dinámico}}}
+    QrPaymentResult: {type: object, required: [transfer_id, event_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, event_id: {type: string, format: uuid}, state: {type: string, const: PENDING}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: string, nullable: true}}}
     QrVerification: {type: object, required: [accepted, reason, keyId, amountMinor, reference, expiresAt], properties: {accepted: {type: boolean, const: true}, reason: {type: string}, keyId: {type: string, format: uuid, nullable: true}, amountMinor: {type: integer, format: int64}, reference: {type: string, nullable: true}, expiresAt: {type: string, format: date-time, nullable: true}}}
