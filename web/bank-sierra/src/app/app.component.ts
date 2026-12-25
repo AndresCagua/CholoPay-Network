@@ -57,7 +57,7 @@ export class AppComponent implements OnInit {
   async loadReceiver(): Promise<void> {
     const requestId = ++this.loadGeneration;
     const token = this.token.trim();
-    this.receiverLoading = true; this.receiverError = null; this.balance = null; this.movements = []; this.nextMovementCursor = null; this.journals = []; this.transfers = []; this.nextTransferCursor = null; this.transferError = null;
+    this.receiverLoading = true; this.moreMovementsLoading = false; this.receiverError = null; this.balance = null; this.movements = []; this.nextMovementCursor = null; this.journals = []; this.transfers = []; this.nextTransferCursor = null; this.transferError = null;
     try {
       const accountApi = createAccountClient("/api", token);
       const { accounts } = await accountApi.listAccounts();
