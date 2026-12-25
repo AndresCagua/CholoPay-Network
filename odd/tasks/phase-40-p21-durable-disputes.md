@@ -13,11 +13,11 @@ Issue #39 · Rama `feat/p21-durable-disputes` · Slice aprobado para el laborato
 - T1 S1-S3: API, lifecycle, persistence and contract tests; inline; commit `7d1b4e2`.
 - T2 S2-S4: auth, audit, pagination, export and observability; inline; commits `7d1b4e2`, `42520ce`.
 - T3 S3-S5: Docker acceptance, OpenAPI and docs; inline; commit `42520ce`.
-- T4 S1-S5: address PR #40 review findings: isolate idempotency namespaces, lock and reconcile confirmed snapshots before reads, neutralize CSV formulas, safely handle DB credentials, isolate acceptance projects and strengthen DDL/recovery checks; inline; Risk: item 1, 2, 4; commit `cdb74a7`.
+- T4 S1-S5: address PR #40 review findings: isolate idempotency namespaces, lock and reconcile confirmed snapshots before reads, neutralize CSV formulas, safely handle DB credentials, isolate acceptance projects and strengthen DDL/recovery checks; inline; Risk: item 1, 2, 4; commit `11a6c94`.
 
 ## Log
 - L1: `compa ya están las reviews, ya sabes todo el flujo completo. Resuelve las reviews, commiteas, mergea. Creas una nueva issue GRANDE, solucionas la issue, creas la PR, comiteas y disparas el revisor de manera manual`
 - L2: Issue #39 P21 creada con aprobación explícita del usuario para implementación; scope excluye dominios cerrados y mantiene límites sintéticos.
 - L3: Five HTTP contract tests pass in the Docker test image; acceptance emitted all seven P21 PASS markers, including outage/restart/replay and runtime DDL denial. 20 files, 691 insertions in the total slice.
 - L4: CodeRabbit PR #40 found namespace collision between create/transition idempotency, uncommitted state exposure in reads, CSV formula injection, unsafe SQL and URI password encoding, shared acceptance project cleanup, missing PostgreSQL wait, permissive DDL-failure assertion, missing detail route in OpenAPI, and runbook access/foreground guidance. Correct valid findings; no second CodeRabbit review on this candidate.
-- L5: T4 committed as `cdb74a7`. Nine Dockerized contract tests passed, including ambiguous-commit read reconciliation and concurrent failed-write visibility. Docker acceptance passed all seven P21 markers with an externally set shared compose name and a DB password containing quote and percent. `git diff --check` passed.
+- L5: T4 committed as `11a6c94`. Nine Dockerized contract tests passed, including ambiguous-commit read reconciliation and concurrent failed-write visibility. Docker acceptance passed all seven P21 markers with an externally set shared compose name and a DB password containing quote and percent. `git diff --check` passed.
