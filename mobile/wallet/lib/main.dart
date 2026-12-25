@@ -84,6 +84,8 @@ class _WalletShellState extends State<WalletShell> {
   Object? paymentError;
   QrPaymentResult? paymentResult;
   String? pendingIdempotencyKey;
+  bool _uncertainPaymentAttempt = false;
+  int _accountsRequestGeneration = 0;
   String? _retryToken;
   String? _retryAccountId;
   String? _retryPayload;
@@ -129,6 +131,7 @@ class _WalletShellState extends State<WalletShell> {
   Future<void> _loadAccounts() async {
     final client = widget.choloKeyPaymentsClient;
     final token = _customerTokenController.text.trim();
+    final requestGeneration = ++_accountsRequestGeneration;
     if (client == null) {
       setState(() => accountsError = 'Configura CHOLONET_WALLET_API_BASE_URL para usar el pago QR.');
       return;
@@ -148,7 +151,7 @@ class _WalletShellState extends State<WalletShell> {
     });
     try {
       final result = await client.fetchAccounts(customerToken: token);
-      if (!mounted) return;
+      if (!mounted || requestGeneration != _accountsRequestGeneration) return;
       setState(() {
         sourceAccounts = result;
         selectedAccount = result.isEmpty ? null : result.first;
@@ -156,7 +159,7 @@ class _WalletShellState extends State<WalletShell> {
         accountsLoaded = true;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || requestGeneration != _accountsRequestGeneration) return;
       setState(() {
         accountsError = error;
         accountsLoading = false;
@@ -167,9 +170,11 @@ class _WalletShellState extends State<WalletShell> {
 
   void _customerTokenChanged(String _) {
     if (pendingIdempotencyKey != null || paymentResult != null) return;
+    _accountsRequestGeneration++;
     setState(() {
       sourceAccounts = const [];
       selectedAccount = null;
+      accountsLoading = false;
       accountsLoaded = false;
       accountsError = null;
       paymentError = null;
@@ -228,6 +233,7 @@ class _WalletShellState extends State<WalletShell> {
         paymentResult = result;
         paymentLoading = false;
         pendingIdempotencyKey = null;
+        _uncertainPaymentAttempt = false;
         _clearRetryDraft();
       });
     } catch (error) {
@@ -237,9 +243,11 @@ class _WalletShellState extends State<WalletShell> {
       setState(() {
         paymentError = error;
         paymentLoading = false;
-        if (definitiveRejection) {
+        if (definitiveRejection && !_uncertainPaymentAttempt) {
           pendingIdempotencyKey = null;
           _clearRetryDraft();
+        } else if (!definitiveRejection) {
+          _uncertainPaymentAttempt = true;
         }
       });
     }
@@ -271,6 +279,7 @@ class _WalletShellState extends State<WalletShell> {
       paymentResult = null;
       paymentError = null;
       pendingIdempotencyKey = null;
+      _uncertainPaymentAttempt = false;
       _clearRetryDraft();
       _qrPayloadController.clear();
       _amountController.clear();
