@@ -1,0 +1,4 @@
+# Export these variables in your shell or an ignored local environment file before starting Compose.
+COMMERCE_DB_ADMIN_PASSWORD=<required-local-secret>
+COMMERCE_DB_MIGRATOR_PASSWORD=<required-distinct-local-secret>
+COMMERCE_READ_TOKEN=<required-private-bearer>

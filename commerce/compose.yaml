@@ -4,22 +4,24 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: commerce
-      POSTGRES_USER: commerce
-      POSTGRES_PASSWORD: commerce_local_only
-    healthcheck: {test: [CMD-SHELL, "pg_isready -U commerce -d commerce"], interval: 2s, timeout: 3s, retries: 20}
+      POSTGRES_USER: commerce_admin
+      POSTGRES_PASSWORD: ${COMMERCE_DB_ADMIN_PASSWORD:?set COMMERCE_DB_ADMIN_PASSWORD in the untracked environment file}
+    healthcheck: {test: [CMD-SHELL, "pg_isready -U commerce_admin -d commerce"], interval: 2s, timeout: 3s, retries: 20}
     volumes: [commerce-data:/var/lib/postgresql/data]
   commerce-migrator:
     image: postgres:17-alpine
-    environment: {PGPASSWORD: commerce_local_only}
+    environment:
+      PGPASSWORD: ${COMMERCE_DB_ADMIN_PASSWORD:?set COMMERCE_DB_ADMIN_PASSWORD in the untracked environment file}
+      COMMERCE_DB_APP_PASSWORD: ${COMMERCE_DB_MIGRATOR_PASSWORD:?set COMMERCE_DB_MIGRATOR_PASSWORD in the untracked environment file}
     volumes: [./migrations:/migrations:ro]
-    command: ["sh", "-c", "until pg_isready -h commerce-db -U commerce -d commerce; do sleep 1; done; psql -h commerce-db -U commerce -d commerce -f /migrations/V1__commerce_checkout_durable.sql"]
+    command: ["sh", "-c", "until pg_isready -h commerce-db -U commerce_admin -d commerce; do sleep 1; done; psql -h commerce-db -U commerce_admin -d commerce -v ON_ERROR_STOP=1 -c \"DO \\$\\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'commerce_app') THEN CREATE ROLE commerce_app LOGIN PASSWORD '$$COMMERCE_DB_APP_PASSWORD'; END IF; END \\$\\$;\"; psql -h commerce-db -U commerce_admin -d commerce -v ON_ERROR_STOP=1 -f /migrations/V1__commerce_checkout_durable.sql"]
     depends_on: {commerce-db: {condition: service_healthy}}
   commerce:
     build: {context: ., target: runtime}
     environment:
       PORT: 8081
-      COMMERCE_DB_URL: postgresql://commerce:commerce_local_only@commerce-db:5432/commerce
-      COMMERCE_READ_TOKEN: commerce-local-read-token
+      COMMERCE_DB_URL: postgresql://commerce_app:${COMMERCE_DB_MIGRATOR_PASSWORD:?set COMMERCE_DB_MIGRATOR_PASSWORD}@commerce-db:5432/commerce
+      COMMERCE_READ_TOKEN: ${COMMERCE_READ_TOKEN:?set COMMERCE_READ_TOKEN in the untracked environment file}
     expose: ["8081"]
     read_only: true
     tmpfs: [/tmp]

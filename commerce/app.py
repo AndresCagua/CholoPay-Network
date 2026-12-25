@@ -6,6 +6,7 @@ pasarela de pagos, no llama a servicios externos ni mueve dinero real.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import threading
@@ -35,7 +36,11 @@ class CommerceStore:
         self.order_keys: dict[str, tuple[str, str]] = {}
         self.checkouts: dict[str, dict[str, Any]] = {}
         self.checkout_keys: dict[str, tuple[str, str]] = {}
-        self._load()
+        self._loaded = False
+        if self.db_url:
+            self._load()
+        else:
+            self._loaded = True
 
     def _connect(self):
         if not self.db_url:
@@ -47,9 +52,12 @@ class CommerceStore:
             return None
 
     def _load(self) -> None:
+        if not self.db_url:
+            self._loaded = True
+            return
         connection = self._connect()
         if connection is None:
-            return
+            raise RuntimeError("commerce database is unavailable during state restoration")
         with closing(connection) as conn, conn.cursor() as cur:
             cur.execute("SELECT state FROM commerce_state WHERE id = 1")
             row = cur.fetchone()
@@ -61,22 +69,43 @@ class CommerceStore:
                 self.order_keys = {k: tuple(v) for k, v in state.get("order_keys", {}).items()}
                 self.checkouts = state.get("checkouts", {})
                 self.checkout_keys = {k: tuple(v) for k, v in state.get("checkout_keys", {}).items()}
+            self._loaded = True
+
+    def _state(self) -> dict[str, Any]:
+        return copy.deepcopy({"inventory": self.inventory, "carts": self.carts, "orders": self.orders,
+                              "order_keys": self.order_keys, "checkouts": self.checkouts, "checkout_keys": self.checkout_keys})
+
+    def _restore_state(self, state: dict[str, Any]) -> None:
+        self.inventory = state["inventory"]
+        self.carts = state["carts"]
+        self.orders = state["orders"]
+        self.order_keys = state["order_keys"]
+        self.checkouts = state["checkouts"]
+        self.checkout_keys = state["checkout_keys"]
 
     def _persist(self) -> None:
+        if not self.db_url:
+            return
+        if not self._loaded:
+            raise RuntimeError("commerce state has not been restored")
         connection = self._connect()
         if connection is None:
-            return
-        state = {"inventory": self.inventory, "carts": self.carts, "orders": self.orders,
-                 "order_keys": self.order_keys, "checkouts": self.checkouts, "checkout_keys": self.checkout_keys}
+            raise RuntimeError("commerce database is unavailable")
+        state = self._state()
         with closing(connection) as conn, conn.cursor() as cur:
             cur.execute("INSERT INTO commerce_state(id, state) VALUES (1, %s) ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state", (json.dumps(state),))
             conn.commit()
 
     def create_cart(self) -> dict[str, Any]:
         with self._lock:
+            before = self._state()
             cart = {"id": str(uuid.uuid4()), "items": []}
             self.carts[cart["id"]] = cart
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._restore_state(before)
+                raise
             return cart
 
     def get_cart(self, cart_id: str) -> dict[str, Any] | None:
@@ -88,20 +117,26 @@ class CommerceStore:
             cart = self.carts.get(cart_id)
             if cart is None:
                 return None
+            before = self._state()
             for item in cart["items"]:
                 if item["sku"] == sku:
                     item["quantity"] += quantity
                     break
             else:
                 cart["items"].append({"sku": sku, "quantity": quantity})
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._restore_state(before)
+                raise
             return cart
 
     def create_order(self, cart_id: str, idempotency_key: str) -> tuple[int, dict[str, Any]]:
         with self._lock:
+            before = self._state()
             cart = self.carts.get(cart_id)
             if cart is None:
-                return HTTPStatus.NOT_FOUND, {"error": "cart_not_found"}
+                return HTTPStatus.NOT_FOUND, {"error": "cart_not_found", "message": "cart was not found"}
             payload_fingerprint = json.dumps(cart["items"], sort_keys=True)
             previous = self.order_keys.get(idempotency_key)
             if previous:
@@ -129,7 +164,11 @@ class CommerceStore:
             }
             self.orders[order["id"]] = order
             self.order_keys[idempotency_key] = (order["id"], payload_fingerprint)
-            self._persist()
+            try:
+                self._persist()
+            except Exception:
+                self._restore_state(before)
+                raise
             return HTTPStatus.CREATED, order
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
@@ -220,8 +259,8 @@ class CommerceHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def _authorized(self) -> bool:
-        expected = os.environ.get("COMMERCE_READ_TOKEN", "commerce-local-read-token")
-        return self.headers.get("Authorization") == f"Bearer {expected}"
+        expected = os.environ.get("COMMERCE_READ_TOKEN", "")
+        return bool(expected) and self.headers.get("Authorization") == f"Bearer {expected}"
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/") or "/"
@@ -229,8 +268,11 @@ class CommerceHandler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.OK, {"status": "ok", "service": "commerce-sandbox"})
         if path == "/health/ready":
             try:
-                if STORE.db_url and STORE._connect() is None:
-                    raise RuntimeError("database unavailable")
+                if STORE.db_url:
+                    if not STORE._loaded:
+                        STORE._load()
+                    if STORE._connect() is None:
+                        raise RuntimeError("database unavailable")
                 return self._json(HTTPStatus.OK, {"status": "ok", "durable": bool(STORE.db_url)})
             except Exception:
                 return self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "storage_unavailable", "message": "commerce storage is unavailable"})
@@ -269,7 +311,12 @@ class CommerceHandler(BaseHTTPRequestHandler):
                 limit = 0
             if limit < 1 or limit > 100:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_limit", "message": "limit must be between 1 and 100"})
-            offset = max(0, int(params.get("offset", "0")))
+            try:
+                offset = int(params.get("offset", "0"))
+            except ValueError:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_offset", "message": "offset must be a non-negative integer"})
+            if offset < 0:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_offset", "message": "offset must be a non-negative integer"})
             orders = list(STORE.orders.values())
             page = orders[offset:offset + limit]
             return self._json(HTTPStatus.OK, {"items": page, "has_more": offset + len(page) < len(orders), "next_offset": offset + len(page) if offset + len(page) < len(orders) else None})
@@ -278,6 +325,9 @@ class CommerceHandler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.OK if order else HTTPStatus.NOT_FOUND, order or {"error": "order_not_found"})
         return self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
+    def _storage_error(self) -> None:
+        self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "storage_unavailable", "message": "commerce storage is unavailable"})
+
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/")
         try:
@@ -285,21 +335,31 @@ class CommerceHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
         if path == "/v1/carts":
-            return self._json(HTTPStatus.CREATED, STORE.create_cart())
+            try:
+                return self._json(HTTPStatus.CREATED, STORE.create_cart())
+            except Exception:
+                return self._storage_error()
         parts = path.split("/")
         if len(parts) == 5 and parts[1:3] == ["v1", "carts"] and parts[4] == "items":
             sku, quantity = body.get("sku"), body.get("quantity")
             if sku not in CATALOG or not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
                 return self._json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": "invalid_item"})
-            cart = STORE.add_item(parts[3], sku, quantity)
-            return self._json(HTTPStatus.OK if cart else HTTPStatus.NOT_FOUND, cart or {"error": "cart_not_found"})
+            try:
+                cart = STORE.add_item(parts[3], sku, quantity)
+            except Exception:
+                return self._storage_error()
+            return self._json(HTTPStatus.OK if cart else HTTPStatus.NOT_FOUND, cart or {"error": "cart_not_found", "message": "cart was not found"})
         if path == "/v1/orders":
             cart_id, key = body.get("cart_id"), self.headers.get("Idempotency-Key")
             if not cart_id or not key:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "cart_id_and_idempotency_key_required"})
-            status, order = STORE.create_order(cart_id, key)
+            try:
+                status, order = STORE.create_order(cart_id, key)
+            except Exception:
+                return self._storage_error()
             return self._json(status, order)
         if path == "/v1/checkout":
+            before = STORE._state()
             cart_id, key = body.get("cart_id"), self.headers.get("Idempotency-Key")
             if not cart_id or not key:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "cart_id_and_idempotency_key_required"})
@@ -322,9 +382,14 @@ class CommerceHandler(BaseHTTPRequestHandler):
             with STORE._lock:
                 STORE.checkouts[checkout["id"]] = checkout
                 STORE.checkout_keys[key] = (checkout["id"], fingerprint)
-                STORE._persist()
+                try:
+                    STORE._persist()
+                except Exception:
+                    STORE._restore_state(before)
+                    return self._storage_error()
             return self._json(HTTPStatus.CREATED, checkout)
         if len(parts) == 5 and parts[1:3] == ["v1", "checkouts"] and parts[4] == "confirm":
+            before = STORE._state()
             checkout = STORE.get_checkout(parts[3])
             key = self.headers.get("Idempotency-Key")
             if not checkout:
@@ -339,7 +404,11 @@ class CommerceHandler(BaseHTTPRequestHandler):
             with STORE._lock:
                 checkout["payment_status"] = "succeeded" if result.get("status") == "succeeded" else "pending"
                 checkout["synthetic"] = GATEWAY_ADAPTER == "synthetic"
-                STORE._persist()
+                try:
+                    STORE._persist()
+                except Exception:
+                    STORE._restore_state(before)
+                    return self._storage_error()
             return self._json(HTTPStatus.OK, checkout)
         return self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 

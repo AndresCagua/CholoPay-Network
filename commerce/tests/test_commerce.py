@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler
@@ -36,6 +37,7 @@ class CommerceFlowTest(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
 
     def setUp(self):
+        os.environ["COMMERCE_READ_TOKEN"] = "commerce-local-read-token"
         app.STORE = app.CommerceStore()
         app.GATEWAY_URL = ""
         app.GATEWAY_ADAPTER = "synthetic"
@@ -191,6 +193,42 @@ class CommerceFlowTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(error["error"], "idempotency_key_payload_mismatch")
 
+    def test_configured_database_startup_failure_does_not_mark_store_loaded(self):
+        original = app.CommerceStore._connect
+        app.CommerceStore._connect = lambda self: None
+        try:
+            with self.assertRaises(RuntimeError):
+                app.CommerceStore.__new__(app.CommerceStore)
+                store = app.CommerceStore.__new__(app.CommerceStore)
+                store._lock = threading.RLock()
+                store.db_url = "postgresql://unavailable"
+                store.inventory = {"demo-coffee": 10, "demo-mug": 5}
+                store.carts = {}
+                store.orders = {}
+                store.order_keys = {}
+                store.checkouts = {}
+                store.checkout_keys = {}
+                store._loaded = False
+                store._load()
+            self.assertFalse(store._loaded)
+        finally:
+            app.CommerceStore._connect = original
+
+    def test_configured_database_failure_rolls_back_cart_and_returns_503(self):
+        _, cart = self.request("POST", "/v1/carts", {})
+        original = app.STORE._persist
+        app.STORE.db_url = "postgresql://unavailable"
+        app.STORE._persist = lambda: (_ for _ in ()).throw(RuntimeError("db down"))
+        try:
+            status, error = self.request("POST", f"/v1/carts/{cart['id']}/items", {"sku": "demo-coffee", "quantity": 1})
+            self.assertEqual(status, 503)
+            self.assertEqual(error, {"error": "storage_unavailable", "message": "commerce storage is unavailable"})
+            _, unchanged = self.request("GET", f"/v1/carts/{cart['id']}")
+            self.assertEqual(unchanged["items"], [])
+        finally:
+            app.STORE._persist = original
+            app.STORE.db_url = ""
+
     def test_read_contract_requires_auth_and_exports_csv(self):
         status, error = self.request("GET", "/v1/orders")
         self.assertEqual(status, 401)
@@ -199,6 +237,12 @@ class CommerceFlowTest(unittest.TestCase):
         self.assertEqual(headers.get("Content-Type"), "text/csv")
         self.assertEqual(headers.get("X-Has-More"), "false")
         self.assertIn("id,cart_id,status,total_minor,currency", body if isinstance(body, str) else "")
+
+    def test_pagination_rejects_invalid_and_negative_offsets(self):
+        for offset in ("abc", "-1"):
+            status, _, error = self.request_with_headers("GET", f"/v1/orders?offset={offset}", headers={"Authorization": "Bearer commerce-local-read-token"})
+            self.assertEqual(status, 400)
+            self.assertEqual(error["error"], "invalid_offset")
 
     def test_pagination_rejects_out_of_range_limit(self):
         status, _, error = self.request_with_headers("GET", "/v1/orders?limit=101", headers={"Authorization": "Bearer commerce-local-read-token"})
