@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$ROOT"
 export CHOLONET_HMAC_SECRET="${CHOLONET_HMAC_SECRET:-p22-local-test-only}"
 PROJECT="cholopay-p22-ui-$$"
