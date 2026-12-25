@@ -27,15 +27,18 @@ func NewHandler(store *Store, secret ...string) *Handler {
 }
 
 type createRequest struct {
-	TransferID               uuid.UUID  `json:"transfer_id"`
-	IdempotencyKey           string     `json:"idempotency_key"`
-	SourceParticipantID      uuid.UUID  `json:"source_participant_id"`
-	DestinationParticipantID *uuid.UUID `json:"destination_participant_id"`
-	DestinationAccountID     *uuid.UUID `json:"destination_account_id"`
-	ClearingAccountID        *uuid.UUID `json:"clearing_account_id"`
-	AmountMinor              int64      `json:"amount_minor"`
-	Currency                 string     `json:"currency"`
-	CorrelationID            uuid.UUID  `json:"correlation_id"`
+	ProtocolVersion          json.RawMessage `json:"protocol_version"`
+	SourceAccountID          json.RawMessage `json:"source_account_id"`
+	PaymentFingerprint       json.RawMessage `json:"payment_fingerprint"`
+	TransferID               uuid.UUID       `json:"transfer_id"`
+	IdempotencyKey           string          `json:"idempotency_key"`
+	SourceParticipantID      uuid.UUID       `json:"source_participant_id"`
+	DestinationParticipantID *uuid.UUID      `json:"destination_participant_id"`
+	DestinationAccountID     *uuid.UUID      `json:"destination_account_id"`
+	ClearingAccountID        *uuid.UUID      `json:"clearing_account_id"`
+	AmountMinor              int64           `json:"amount_minor"`
+	Currency                 string          `json:"currency"`
+	CorrelationID            uuid.UUID       `json:"correlation_id"`
 }
 type transitionRequest struct {
 	State       transfer.State `json:"state"`
@@ -54,6 +57,12 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || req.IdempotencyKey == "" || req.AmountMinor <= 0 || req.Currency != "USD" {
 		http.Error(w, "instrucción de transferencia no válida", http.StatusBadRequest)
+		return
+	}
+	// The versioned QR protocol is not implemented here yet. Never silently
+	// discard its identity fields and accept it as a legacy instruction.
+	if req.ProtocolVersion != nil || req.SourceAccountID != nil || req.PaymentFingerprint != nil {
+		http.Error(w, "protocolo QR no disponible", http.StatusUnauthorized)
 		return
 	}
 	result, err := h.store.Create(r.Context(), Instruction{TransferID: req.TransferID, IdempotencyKey: req.IdempotencyKey, SourceParticipantID: req.SourceParticipantID, DestinationParticipantID: req.DestinationParticipantID, DestinationAccountID: req.DestinationAccountID, ClearingAccountID: req.ClearingAccountID, AmountMinor: req.AmountMinor, Currency: req.Currency, CorrelationID: req.CorrelationID})
