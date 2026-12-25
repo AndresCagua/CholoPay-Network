@@ -11,8 +11,8 @@ Issue #39 · Rama `feat/p21-durable-disputes` · Slice aprobado para el laborato
 
 ## Tasks
 - T1 S1-S3: API, lifecycle, persistence and contract tests; inline; commit `7d1b4e2`.
-- T2 S2-S4: auth, audit, pagination, export and observability; inline; commit pending.
-- T3 S3-S5: Docker acceptance, OpenAPI and docs; inline; commit pending.
+- T2 S2-S4: auth, audit, pagination, export and observability; inline; commits `7d1b4e2`, `42520ce`.
+- T3 S3-S5: Docker acceptance, OpenAPI and docs; inline; commit `42520ce`.
 
 ## Log
 - L1: `compa ya están las reviews, ya sabes todo el flujo completo. Resuelve las reviews, commiteas, mergea. Creas una nueva issue GRANDE, solucionas la issue, creas la PR, comiteas y disparas el revisor de manera manual`
