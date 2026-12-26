@@ -54,11 +54,11 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
-	if _, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount); err != nil {
-		t.Fatal(err)
-	}
 	payload, _ := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-evidence-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID})
 	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -93,8 +93,42 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&evidence); err != nil {
 		t.Fatal(err)
 	}
-	if evidence.JournalID == "" || evidence.State != "SETTLED_JOURNAL_COMMITTED" || evidence.SourceAccountID != sourceAccount.String() || evidence.PayerCapture != "NOT_PROVEN" {
+	if evidence.JournalID == "" || evidence.State != "SETTLED_JOURNAL_COMMITTED" || evidence.SourceAccountID != sourceAccount.String() || evidence.PaymentFingerprint != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || evidence.PayerCapture != "NOT_PROVEN" {
 		t.Fatalf("unexpected evidence: %+v", evidence)
+	}
+}
+
+func TestSettlementRejectsQRClaimEconomicMismatchWithoutJournal(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	source, destination, transferID, sourceAccount, destinationAccount, clearingAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(context.Background(), source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(context.Background(), destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
+	payload, _ := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-mismatch-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID})
+	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-mismatch-key", source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Settle(context.Background(), transferID, source, destination, 199, "qr-mismatch-key", correlationID, destinationAccount, clearingAccount); err == nil {
+		t.Fatal("expected source claim mismatch to reject settlement")
+	}
+	var journals int
+	if err := db.QueryRow(`SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	if journals != 0 {
+		t.Fatalf("mismatched claim wrote %d journals", journals)
+	}
+	account, err := store.SettlementAccount(context.Background(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account.BalanceMinor != 500 {
+		t.Fatalf("mismatched claim changed settlement balance to %d", account.BalanceMinor)
 	}
 }
 
