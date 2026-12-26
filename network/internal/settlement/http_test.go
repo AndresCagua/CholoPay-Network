@@ -65,8 +65,24 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	if _, err := db.Exec(`UPDATE settlement_journal SET qr_source_account_id=NULL,qr_payment_fingerprint=NULL WHERE transfer_id=$1`, transferID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE qr_source_binding SET request_payload=jsonb_set(request_payload,'{transfer_id}',to_jsonb($2::text)) WHERE transfer_id=$1`, transferID, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
 	if err := Migrate(context.Background(), db); err != nil {
-		t.Fatalf("backfill legacy QR journal: %v", err)
+		t.Fatalf("reject mismatched historical QR identity: %v", err)
+	}
+	var backfilled bool
+	if err := db.QueryRow(`SELECT qr_source_account_id IS NOT NULL OR qr_payment_fingerprint IS NOT NULL FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&backfilled); err != nil {
+		t.Fatal(err)
+	}
+	if backfilled {
+		t.Fatal("migration copied values from a claim with mismatched payload transfer_id")
+	}
+	if _, err := db.Exec(`UPDATE qr_source_binding SET request_payload=$2::jsonb WHERE transfer_id=$1`, transferID, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(context.Background(), db); err != nil {
+		t.Fatalf("backfill matching legacy QR journal: %v", err)
 	}
 	replayed, err := store.Settle(context.Background(), transferID, source, destination, 200, "different-settlement-key", correlationID, destinationAccount, clearingAccount)
 	if err != nil {
