@@ -318,7 +318,15 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	}
 	var existing Journal
 	err = tx.QueryRowContext(ctx, `SELECT journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id FROM settlement_journal WHERE idempotency_key=$1`, idempotencyKey).Scan(&existing.JournalID, &existing.TransferID, &existing.IdempotencyKey, &existing.RequestHash, &existing.SourceParticipantID, &existing.DestinationParticipantID, &existing.DestinationAccountID, &existing.ClearingAccountID, &existing.AmountMinor, &existing.Currency, &existing.CorrelationID)
+	lookupByTransferID := false
+	if errors.Is(err, sql.ErrNoRows) && qrSourceAccountID != nil {
+		err = tx.QueryRowContext(ctx, `SELECT journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&existing.JournalID, &existing.TransferID, &existing.IdempotencyKey, &existing.RequestHash, &existing.SourceParticipantID, &existing.DestinationParticipantID, &existing.DestinationAccountID, &existing.ClearingAccountID, &existing.AmountMinor, &existing.Currency, &existing.CorrelationID)
+		lookupByTransferID = err == nil
+	}
 	if err == nil {
+		if (lookupByTransferID || qrSourceAccountID != nil) && existing.TransferID != transferID {
+			return Journal{}, ErrIdempotencyConflict
+		}
 		var storedQRAccount, storedFingerprint sql.NullString
 		if scanErr := tx.QueryRowContext(ctx, `SELECT qr_source_account_id::text,qr_payment_fingerprint FROM settlement_journal WHERE journal_id=$1`, existing.JournalID).Scan(&storedQRAccount, &storedFingerprint); scanErr != nil {
 			return Journal{}, scanErr
@@ -397,8 +405,9 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 
 func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceID, destinationID, destinationAccountID, clearingAccountID uuid.UUID, amountMinor int64, correlationID uuid.UUID) (any, any, error) {
 	var sourceAccountID uuid.UUID
+	var idempotencyKey string
 	var payload []byte
-	err := tx.QueryRowContext(ctx, `SELECT source_account_id,request_payload FROM qr_source_binding WHERE transfer_id=$1 FOR UPDATE`, transferID).Scan(&sourceAccountID, &payload)
+	err := tx.QueryRowContext(ctx, `SELECT source_account_id,idempotency_key,request_payload FROM qr_source_binding WHERE transfer_id=$1 FOR UPDATE`, transferID).Scan(&sourceAccountID, &idempotencyKey, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -408,6 +417,8 @@ func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceI
 	var binding struct {
 		ProtocolVersion          string    `json:"protocol_version"`
 		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
 		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
 		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
 		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
@@ -417,7 +428,7 @@ func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceI
 		PaymentFingerprint       string    `json:"payment_fingerprint"`
 		CorrelationID            uuid.UUID `json:"correlation_id"`
 	}
-	if json.Unmarshal(payload, &binding) != nil || binding.ProtocolVersion != "p22-qr-v1" || binding.TransferID != transferID || binding.SourceParticipantID != sourceID || binding.DestinationParticipantID != destinationID || binding.DestinationAccountID != destinationAccountID || binding.ClearingAccountID != clearingAccountID || binding.AmountMinor != amountMinor || binding.Currency != "USD" || binding.CorrelationID != correlationID || len(binding.PaymentFingerprint) != 64 {
+	if json.Unmarshal(payload, &binding) != nil || binding.ProtocolVersion != "p22-qr-v1" || binding.TransferID != transferID || binding.IdempotencyKey != idempotencyKey || binding.SourceAccountID != sourceAccountID || binding.SourceParticipantID != sourceID || binding.DestinationParticipantID != destinationID || binding.DestinationAccountID != destinationAccountID || binding.ClearingAccountID != clearingAccountID || binding.AmountMinor != amountMinor || binding.Currency != "USD" || binding.CorrelationID != correlationID || len(binding.PaymentFingerprint) != 64 {
 		return nil, nil, ErrIdempotencyConflict
 	}
 	return sourceAccountID, binding.PaymentFingerprint, nil

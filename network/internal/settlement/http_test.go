@@ -58,8 +58,22 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", string(payload)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount); err != nil {
+	journal, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE settlement_journal SET qr_source_account_id=NULL,qr_payment_fingerprint=NULL WHERE transfer_id=$1`, transferID); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(context.Background(), db); err != nil {
+		t.Fatalf("backfill legacy QR journal: %v", err)
+	}
+	replayed, err := store.Settle(context.Background(), transferID, source, destination, 200, "different-settlement-key", correlationID, destinationAccount, clearingAccount)
+	if err != nil {
+		t.Fatalf("QR transfer retry should resolve by stable transfer ID: %v", err)
+	}
+	if replayed.JournalID != journal.JournalID {
+		t.Fatalf("QR retry returned journal %s, want %s", replayed.JournalID, journal.JournalID)
 	}
 	mux := http.NewServeMux()
 	NewHandler(store).Register(mux)
