@@ -35,6 +35,33 @@ paths:
         '401': {description: Token ausente, inválido o de otro participante}
         '409': {description: Conflicto de identidad o contenido para la misma clave/transferencia}
         '503': {description: Persistencia no disponible}
+  /internal/v1/settlements:
+    post:
+      summary: Crear journal de liquidación para la instrucción lista
+      description: Requiere un bearer exclusivo cuyo participante coincida con source_participant_id; autenticación y coincidencia se validan antes de cualquier mutación del ledger.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transfer_id, source_participant_id, destination_participant_id, amount_minor, idempotency_key, destination_account_id, clearing_account_id]
+              properties:
+                transfer_id: {type: string, format: uuid}
+                source_participant_id: {type: string, format: uuid}
+                destination_participant_id: {type: string, format: uuid}
+                amount_minor: {type: integer, minimum: 1}
+                idempotency_key: {type: string, minLength: 1}
+                correlation_id: {type: string, format: uuid}
+                destination_account_id: {type: string, format: uuid}
+                clearing_account_id: {type: string, format: uuid}
+      responses:
+        '201': {description: Journal liquidado y persistido, content: {application/json: {schema: {type: object, required: [transfer_id, state, journal_id], properties: {transfer_id: {type: string, format: uuid}, state: {type: string, const: SETTLED}, journal_id: {type: string, format: uuid}}}}}}
+        '400': {description: Solicitud o cuentas inválidas}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen; no se muta el ledger}
+        '409': {description: Conflicto de idempotencia}
+        '422': {description: Instrucción no liquidable o fallo de liquidación}
   /internal/v1/settlements/{transfer_id}/evidence:
     get:
       summary: Consultar evidencia de journal central para el participante origen autenticado

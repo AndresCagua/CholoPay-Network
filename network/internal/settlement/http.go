@@ -313,6 +313,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "se requieren cuentas de destino y compensación válidas y distintas", http.StatusBadRequest)
 		return
 	}
+	sourceParticipantID, ok := authenticatedQRParticipant(r)
+	if !ok || sourceParticipantID != request.SourceParticipantID {
+		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
+		return
+	}
 	journal, err := h.store.Settle(r.Context(), request.TransferID, request.SourceParticipantID, request.DestinationParticipantID, request.AmountMinor, request.IdempotencyKey, request.CorrelationID, request.DestinationAccountID, request.ClearingAccountID)
 	if err == ErrIdempotencyConflict {
 		http.Error(w, err.Error(), http.StatusConflict)

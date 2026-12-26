@@ -18,6 +18,8 @@ DB_USER = os.environ["POSTGRES_USER"]
 DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
 
 COSTA = uuid.UUID("00000000-0000-4000-8000-000000000101")
+QR_PARTICIPANT_TOKENS = json.loads(os.environ["QR_INSTRUCTION_PARTICIPANT_TOKENS"])
+COSTA_SETTLEMENT_TOKEN = QR_PARTICIPANT_TOKENS[str(COSTA)]
 TARGETS = (
     {
         "name": "sierra",
@@ -156,6 +158,7 @@ def settle_target(target):
             "idempotency_key": f"{idempotency_key}-settlement",
             "correlation_id": str(correlation_id),
         },
+        headers={"Authorization": f"Bearer {COSTA_SETTLEMENT_TOKEN}"},
     )
     assert status == 201 and body.get("state") == "SETTLED", (target["name"], "settle", status, body)
     wait_for_completion(transfer_id)

@@ -177,6 +177,67 @@ func TestSettlementRejectsQRClaimEconomicMismatchWithoutJournal(t *testing.T) {
 	}
 }
 
+func TestSettlementHTTPRequiresSourceParticipantBearerBeforeMutation(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	source, destination := uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, transferID, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(context.Background(), source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(context.Background(), destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token","`+destination.String()+`":"synthetic-destination-token"}`)
+	mux := http.NewServeMux()
+	NewHandler(store).Register(mux)
+	payload, err := json.Marshal(map[string]any{"transfer_id": transferID, "source_participant_id": source, "destination_participant_id": destination, "amount_minor": 200, "idempotency_key": "http-auth-settlement-key", "correlation_id": correlationID, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, authorization := range []string{"", "Bearer synthetic-destination-token", "Bearer unknown-participant-token"} {
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements", bytes.NewReader(payload))
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != http.StatusUnauthorized || response.Body.String() != "autenticación requerida\n" {
+			t.Fatalf("Authorization %q: expected exact 401 authentication rejection, got %d %q", authorization, response.Code, response.Body.String())
+		}
+		var journals int
+		if err := db.QueryRow(`SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&journals); err != nil {
+			t.Fatal(err)
+		}
+		account, err := store.SettlementAccount(context.Background(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if journals != 0 || account.BalanceMinor != 500 {
+			t.Fatalf("rejected request changed state: journals=%d source_balance=%d", journals, account.BalanceMinor)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("source participant token should settle: got %d %q", response.Code, response.Body.String())
+	}
+	var journals int
+	if err := db.QueryRow(`SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	account, err := store.SettlementAccount(context.Background(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journals != 1 || account.BalanceMinor != 300 {
+		t.Fatalf("authorized settlement effects: journals=%d source_balance=%d", journals, account.BalanceMinor)
+	}
+}
+
 func TestSettlementHTTPReportsSettledOnlyAfterJournalCommit(t *testing.T) {
 	db, store := testStore(t)
 	defer db.Close()
@@ -197,8 +258,14 @@ func TestSettlementHTTPReportsSettledOnlyAfterJournalCommit(t *testing.T) {
 	NewHandler(store).Register(mux)
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	payload, _ := json.Marshal(map[string]any{"transfer_id": transferID, "source_participant_id": source, "destination_participant_id": destination, "amount_minor": 200, "idempotency_key": "http-settlement-key", "correlation_id": uuid.New(), "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount})
-	response, err := http.Post(server.URL+"/internal/v1/settlements", "application/json", bytes.NewReader(payload))
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+	payload, _ := json.Marshal(map[string]any{"transfer_id": transferID, "source_participant_id": source, "destination_participant_id": destination, "amount_minor": 200, "idempotency_key": "http-settlement-key", "correlation_id": correlationID, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount})
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/internal/v1/settlements", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

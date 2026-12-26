@@ -111,6 +111,10 @@ def main():
     assert bank["components"]["schemas"]["QrReservationInput"]["properties"]["payment_fingerprint"]["pattern"] == "^[0-9a-f]{64}$"
     assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["reference"]["type"] == ["string", "null"]
 
+    settlement = network["paths"]["/internal/v1/settlements"]["post"]
+    assert_security(settlement, [{"qrParticipantBearer": []}])
+    assert "401" in settlement["responses"]
+
     internal = {
         "/internal/v1/directory/keys": "post",
         "/internal/v1/directory/keys/{keyID}": "get",

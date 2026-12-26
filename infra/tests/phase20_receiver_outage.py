@@ -19,6 +19,8 @@ OPERATOR_TOKEN = os.environ["OPERATOR_CONSOLE_TOKEN"]
 DB_USER = os.environ["POSTGRES_USER"]
 DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
 COSTA = uuid.UUID("00000000-0000-4000-8000-000000000101")
+QR_PARTICIPANT_TOKENS = json.loads(os.environ["QR_INSTRUCTION_PARTICIPANT_TOKENS"])
+COSTA_SETTLEMENT_TOKEN = QR_PARTICIPANT_TOKENS[str(COSTA)]
 SIERRA = uuid.UUID("00000000-0000-4000-8000-000000000102")
 DESTINATION = uuid.UUID("00000000-0000-4000-8000-000000000013")
 CLEARING = uuid.UUID("00000000-0000-4000-8000-000000000012")
@@ -39,7 +41,13 @@ def http_json(method, url, body=None, token=None):
             return response.status, json.loads(payload) if payload else {}
     except urllib.error.HTTPError as error:
         payload = error.read()
-        return error.code, json.loads(payload) if payload else {}
+        if not payload:
+            return error.code, {}
+        try:
+            detail = json.loads(payload)
+        except json.JSONDecodeError:
+            detail = {"detail": payload.decode("utf-8", errors="replace")}
+        return error.code, detail
 
 
 def http_text(method, url, token=None):
@@ -95,7 +103,7 @@ def prepare():
     }
     status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers", body)
     assert status == 202, ("crear transferencia", status)
-    for state in ("VALIDATING", "FUNDS_RESERVED", "READY_FOR_SETTLEMENT"):
+    for state in ("VALIDATING", "FUNDS_RESERVED"):
         status, _ = http_json(
             "POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions",
             {"state": state, "causation_id": str(uuid.uuid4())},
@@ -121,15 +129,25 @@ def reverse_transfers():
             "network-db", "cholopay_network",
             "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
         )[0][0]
+        mark_ready_for_settlement(transfer_id)
         status, body = http_json(
             "POST", f"{NETWORK_URL}/internal/v1/settlements",
             {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
              "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
              "clearing_account_id": str(CLEARING), "amount_minor": amount,
              "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
+            token=COSTA_SETTLEMENT_TOKEN,
         )
         assert status == 201 and body.get("state") == "SETTLED", (status, body)
     print(f"PHASE20 REVERSE SETTLE PASS: transfers={[str(row[0]) for row in rows]}")
+
+
+def mark_ready_for_settlement(transfer_id):
+    status, _ = http_json(
+        "POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions",
+        {"state": "READY_FOR_SETTLEMENT", "causation_id": str(uuid.uuid4())},
+    )
+    assert status == 204, ("READY_FOR_SETTLEMENT", status)
 
 
 def prepare_reverse():
@@ -146,7 +164,7 @@ def prepare_reverse():
         }
         status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers", body)
         assert status == 202, ("crear transferencia", status)
-        for state in ("VALIDATING", "FUNDS_RESERVED", "READY_FOR_SETTLEMENT"):
+        for state in ("VALIDATING", "FUNDS_RESERVED"):
             status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions", {"state": state, "causation_id": str(uuid.uuid4())})
             assert status == 204, (state, status)
     print("PHASE20 REVERSE PREPARE PASS: two independent transfers")
@@ -188,12 +206,14 @@ def settle():
         "network-db", "cholopay_network",
         "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
     )[0][0]
+    mark_ready_for_settlement(transfer_id)
     status, body = http_json(
         "POST", f"{NETWORK_URL}/internal/v1/settlements",
         {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
          "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
          "clearing_account_id": str(CLEARING), "amount_minor": 125,
          "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
+        token=COSTA_SETTLEMENT_TOKEN,
     )
     assert status == 201 and body.get("state") == "SETTLED", (status, body)
     print(f"PHASE20 SETTLE PASS: transfer_id={transfer_id} receptor no disponible esperado")
@@ -241,7 +261,7 @@ def replay():
 def reconcile(expected_code=None, scoped=True):
     transfer_id, _ = transfer()
     query = f"?transfer_id={transfer_id}" if scoped else ""
-    status, body = http_json("POST", f"{NETWORK_URL}/internal/v1/reconciliation/runs{query}")
+    status, body = http_json("POST", f"{NETWORK_URL}/internal/v1/reconciliation/runs{query}", token=OPERATOR_TOKEN)
     assert status == 201, (status, body)
     differences = body.get("Differences", body.get("differences", [])) or []
     target_differences = [
@@ -276,7 +296,7 @@ def historical_reconciliation():
     )
     assert len(delivery_row) == 1 and delivery_row[0][0] == first_delivery_id
     delivery_id, event_id = delivery_row[0]
-    status, body = http_json("GET", f"{NETWORK_URL}/internal/v1/reconciliation/runs/{first_run_id}")
+    status, body = http_json("GET", f"{NETWORK_URL}/internal/v1/reconciliation/runs/{first_run_id}", token=OPERATOR_TOKEN)
     assert status == 200, (status, body)
     differences = body.get("Differences", body.get("differences", [])) or []
     assert body.get("RunID", body.get("run_id")) == str(first_run_id)
