@@ -75,6 +75,7 @@ class PublicTransferIntegrationTest {
     @Test
     void customerCanReserveOwnFundsIdempotentlyWithoutDebitingOrPublishing() throws Exception {
         JsonNode alice = onboard("qr-reserve-" + UUID.randomUUID());
+        JsonNode bob = onboard("qr-reserve-other-" + UUID.randomUUID());
         String token = alice.path("access_token").asText();
         UUID source = account(alice), transferId = UUID.randomUUID();
         seed(source, 500);
@@ -98,6 +99,10 @@ class PublicTransferIntegrationTest {
         mvc.perform(get("/v1/qr/reservations/" + transferId).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.transfer_id").value(transferId.toString()))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("ACTIVE"));
+        mvc.perform(get("/v1/qr/reservations/" + transferId)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/v1/qr/reservations/" + transferId)
+                        .header("Authorization", "Bearer " + bob.path("access_token").asText()))
+                .andExpect(status().isNotFound());
 
         assertEquals(500, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, source));
         assertEquals(375, balance(source));
