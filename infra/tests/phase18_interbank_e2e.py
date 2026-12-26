@@ -18,8 +18,6 @@ DB_USER = os.environ["POSTGRES_USER"]
 DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
 
 COSTA = uuid.UUID("00000000-0000-4000-8000-000000000101")
-QR_PARTICIPANT_TOKENS = json.loads(os.environ["QR_INSTRUCTION_PARTICIPANT_TOKENS"])
-COSTA_SETTLEMENT_TOKEN = QR_PARTICIPANT_TOKENS[str(COSTA)]
 TARGETS = (
     {
         "name": "sierra",
@@ -121,6 +119,20 @@ def wait_for_completion(transfer_id):
     raise AssertionError(f"la transferencia {transfer_id} no llegó a COMPLETED: instruction={transfer_state}, delivery={delivery_state}")
 
 
+def source_participant_token(participant_id):
+    raw = os.environ.get("QR_INSTRUCTION_PARTICIPANT_TOKENS", "")
+    try:
+        tokens = json.loads(raw)
+    except json.JSONDecodeError:
+        raise SystemExit("QR_INSTRUCTION_PARTICIPANT_TOKENS debe ser un objeto JSON para la aceptación P18") from None
+    if not isinstance(tokens, dict):
+        raise SystemExit("QR_INSTRUCTION_PARTICIPANT_TOKENS debe ser un objeto JSON para la aceptación P18")
+    token = tokens.get(str(participant_id))
+    if not isinstance(token, str) or len(token) < 16:
+        raise SystemExit("QR_INSTRUCTION_PARTICIPANT_TOKENS debe incluir un bearer válido para Costa en P18")
+    return token
+
+
 def settle_target(target):
     transfer_id = uuid.uuid4()
     correlation_id = uuid.uuid4()
@@ -158,7 +170,7 @@ def settle_target(target):
             "idempotency_key": f"{idempotency_key}-settlement",
             "correlation_id": str(correlation_id),
         },
-        headers={"Authorization": f"Bearer {COSTA_SETTLEMENT_TOKEN}"},
+        headers={"Authorization": f"Bearer {source_participant_token(COSTA)}"},
     )
     assert status == 201 and body.get("state") == "SETTLED", (target["name"], "settle", status, body)
     wait_for_completion(transfer_id)

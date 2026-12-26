@@ -4,9 +4,10 @@ set -eu
 
 COMPOSE_ENV_FILE="${COMPOSE_ENV_FILE:-infra/config.env.template}"
 COMPOSE_FILE="${COMPOSE_FILE:-infra/compose.yaml}"
-compose() { docker compose --env-file "$COMPOSE_ENV_FILE" -f "$COMPOSE_FILE" --profile phase20 "$@"; }
+COMPOSE_TEST_NETWORK_FILE="${COMPOSE_TEST_NETWORK_FILE:-infra/compose.p22-test-network.yaml}"
+compose() { docker compose --env-file "$COMPOSE_ENV_FILE" -f "$COMPOSE_FILE" -f "$COMPOSE_TEST_NETWORK_FILE" --profile phase20 "$@"; }
 
-# prepare usa las dependencias Compose y deja una transferencia READY_FOR_SETTLEMENT.
+# prepare deja FUNDS_RESERVED; settle marca READY con Sierra caída y espera al auto-settler.
 compose run --rm -e PHASE20_MODE=prepare phase20-e2e
 trap 'compose start bank-core-sierra >/dev/null' EXIT
 

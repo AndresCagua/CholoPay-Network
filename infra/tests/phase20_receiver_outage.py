@@ -19,8 +19,6 @@ OPERATOR_TOKEN = os.environ["OPERATOR_CONSOLE_TOKEN"]
 DB_USER = os.environ["POSTGRES_USER"]
 DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
 COSTA = uuid.UUID("00000000-0000-4000-8000-000000000101")
-QR_PARTICIPANT_TOKENS = json.loads(os.environ["QR_INSTRUCTION_PARTICIPANT_TOKENS"])
-COSTA_SETTLEMENT_TOKEN = QR_PARTICIPANT_TOKENS[str(COSTA)]
 SIERRA = uuid.UUID("00000000-0000-4000-8000-000000000102")
 DESTINATION = uuid.UUID("00000000-0000-4000-8000-000000000013")
 CLEARING = uuid.UUID("00000000-0000-4000-8000-000000000012")
@@ -124,22 +122,11 @@ def reverse_transfers():
     assert len(rows) == 2, rows
     # The second prepared transfer is settled first, making arrival order explicit and reverse
     # relative to preparation. The transfers are independent; no event ordering is asserted.
-    for transfer_id, key, amount in reversed(rows):
-        correlation_id = db_query(
-            "network-db", "cholopay_network",
-            "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
-        )[0][0]
+    for transfer_id, _, _ in reversed(rows):
         mark_ready_for_settlement(transfer_id)
-        status, body = http_json(
-            "POST", f"{NETWORK_URL}/internal/v1/settlements",
-            {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
-             "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
-             "clearing_account_id": str(CLEARING), "amount_minor": amount,
-             "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
-            token=COSTA_SETTLEMENT_TOKEN,
-        )
-        assert status == 201 and body.get("state") == "SETTLED", (status, body)
-    print(f"PHASE20 REVERSE SETTLE PASS: transfers={[str(row[0]) for row in rows]}")
+        state, journal_id = wait_for_settlement(transfer_id)
+        assert journal_id is not None, (transfer_id, state, journal_id)
+    print(f"PHASE20 REVERSE AUTO-SETTLE PASS: transfers={[str(row[0]) for row in rows]}")
 
 
 def mark_ready_for_settlement(transfer_id):
@@ -148,6 +135,25 @@ def mark_ready_for_settlement(transfer_id):
         {"state": "READY_FOR_SETTLEMENT", "causation_id": str(uuid.uuid4())},
     )
     assert status == 204, ("READY_FOR_SETTLEMENT", status)
+
+
+def wait_for_settlement(transfer_id):
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        rows = db_query(
+            "network-db", "cholopay_network",
+            "SELECT instruction.state, journal.journal_id FROM transfer_instruction instruction "
+            "LEFT JOIN settlement_journal journal ON journal.transfer_id=instruction.transfer_id "
+            "WHERE instruction.transfer_id=%s",
+            (transfer_id,),
+        )
+        if rows and rows[0][1] is not None:
+            state, journal_id = rows[0]
+            if state not in ("SETTLED", "CREDIT_PENDING", "COMPLETED"):
+                raise AssertionError(f"Journal durable con estado inesperado para {transfer_id}: {rows[0]}")
+            return state, journal_id
+        time.sleep(0.1)
+    raise AssertionError(f"El auto-settler no creó journal para {transfer_id}: {rows}")
 
 
 def prepare_reverse():
@@ -201,22 +207,11 @@ def complete_reverse():
 
 
 def settle():
-    transfer_id, key = transfer()
-    correlation_id = db_query(
-        "network-db", "cholopay_network",
-        "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
-    )[0][0]
+    transfer_id, _ = transfer()
     mark_ready_for_settlement(transfer_id)
-    status, body = http_json(
-        "POST", f"{NETWORK_URL}/internal/v1/settlements",
-        {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
-         "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
-         "clearing_account_id": str(CLEARING), "amount_minor": 125,
-         "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
-        token=COSTA_SETTLEMENT_TOKEN,
-    )
-    assert status == 201 and body.get("state") == "SETTLED", (status, body)
-    print(f"PHASE20 SETTLE PASS: transfer_id={transfer_id} receptor no disponible esperado")
+    state, journal_id = wait_for_settlement(transfer_id)
+    assert journal_id is not None, (transfer_id, state, journal_id)
+    print(f"PHASE20 AUTO-SETTLE PASS: transfer_id={transfer_id} state={state} journal_id={journal_id} receptor no disponible esperado")
 
 
 def observe():

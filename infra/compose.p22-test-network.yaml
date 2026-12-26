@@ -1,0 +1,11 @@
+# Test-only overlay for phase20_receiver_outage.sh. Subnets were checked against
+# the current host's Docker IPAM and specific host routes; override on other hosts.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${P22_TEST_DEFAULT_SUBNET:-10.254.0.0/24}
+  internal_services:
+    ipam:
+      config:
+        - subnet: ${P22_TEST_INTERNAL_SUBNET:-10.254.1.0/24}
