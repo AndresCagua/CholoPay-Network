@@ -81,16 +81,19 @@ class JdbcQrReservationServiceIntegrationTest {
     @Test
     void rejectsUnownedAccountAndInsufficientFundsWithoutCreatingAnyOperation() {
         UUID transferId = UUID.randomUUID();
+        UUID insufficientTransferId = UUID.randomUUID();
         assertThrows(JdbcPublicAccountService.AccountNotAccessibleException.class,
                 () -> reservations.reserve(PARTICIPANT, SOURCE_PARTICIPANT, UUID.randomUUID().toString(),
                         transferId, sourceAccountId, 100, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
                         "b".repeat(64), "qr-service-owner"));
         assertThrows(JdbcQrReservationService.InsufficientFundsException.class,
-                () -> reserve(UUID.randomUUID(), 501, "c".repeat(64), "qr-service-funds"));
+                () -> reserve(insufficientTransferId, 501, "c".repeat(64), "qr-service-funds"));
         assertEquals(500, postedBalance());
         assertEquals(500, availableBalance());
         assertEquals(0, reservationCount(transferId));
         assertEquals(0, operationCount(transferId));
+        assertEquals(0, reservationCount(insufficientTransferId));
+        assertEquals(0, operationCount(insufficientTransferId));
     }
 
     @Test

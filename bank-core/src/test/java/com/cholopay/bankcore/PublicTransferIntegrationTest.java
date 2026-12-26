@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Tag("integration")
 @SpringBootTest
 @AutoConfigureMockMvc
-@TestPropertySource(properties = {"BANK_API_TOKEN=test-token", "cholopay.participant-id=BANCO_COSTA"})
+@TestPropertySource(properties = {"BANK_API_TOKEN=test-token", "cholopay.participant-id=BANCO_COSTA", "PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101", "cholopay.qr-reservations-enabled=true"})
 class PublicTransferIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
@@ -39,6 +40,7 @@ class PublicTransferIntegrationTest {
         String customerPlaceholders = String.join(",", java.util.Collections.nCopies(createdCustomers.size(), "?"));
         List<UUID> journalIds = jdbc.query("SELECT DISTINCT journal_id FROM journal_entry WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IN (" + customerPlaceholders + "))", (rs, row) -> rs.getObject(1, UUID.class), createdCustomers.toArray());
         jdbc.update("DELETE FROM journal_entry WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IN (" + customerPlaceholders + "))", createdCustomers.toArray());
+        jdbc.update("DELETE FROM qr_reservation_operation WHERE customer_id IN (" + customerPlaceholders + ")", createdCustomers.toArray());
         jdbc.update("DELETE FROM balance_reservation WHERE account_id IN (SELECT id FROM ledger_account WHERE customer_id IN (" + customerPlaceholders + "))", createdCustomers.toArray());
         if (!journalIds.isEmpty()) {
             String journalPlaceholders = String.join(",", java.util.Collections.nCopies(journalIds.size(), "?"));
@@ -68,6 +70,110 @@ class PublicTransferIntegrationTest {
         assertEquals(375, balance(source));
         assertEquals(125, balance(ownDestination));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key LIKE '%:public-success'", Integer.class));
+    }
+
+    @Test
+    void customerCanReserveOwnFundsIdempotentlyWithoutDebitingOrPublishing() throws Exception {
+        JsonNode alice = onboard("qr-reserve-" + UUID.randomUUID());
+        String token = alice.path("access_token").asText();
+        UUID source = account(alice), transferId = UUID.randomUUID();
+        seed(source, 500);
+        String body = qrReservationJson(transferId, source, 125, "a".repeat(64));
+
+        JsonNode first = mapper.readTree(mvc.perform(post("/v1/qr/reservations")
+                        .header("Authorization", "Bearer " + token).header("Idempotency-Key", "qr-reserve-success")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        assertEquals(transferId.toString(), first.path("transfer_id").asText());
+        assertEquals("ACTIVE", first.path("status").asText());
+        assertTrue(!first.path("replayed").asBoolean());
+        String reservationId = first.path("reservation_id").asText();
+
+        JsonNode replay = mapper.readTree(mvc.perform(post("/v1/qr/reservations")
+                        .header("Authorization", "Bearer " + token).header("Idempotency-Key", "qr-reserve-success")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+        assertEquals(reservationId, replay.path("reservation_id").asText());
+        assertTrue(replay.path("replayed").asBoolean());
+        mvc.perform(get("/v1/qr/reservations/" + transferId).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.transfer_id").value(transferId.toString()))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("ACTIVE"));
+
+        assertEquals(500, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, source));
+        assertEquals(375, balance(source));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id=? AND status='ACTIVE'", Integer.class, transferId));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE'", Integer.class, transferId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, transferId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE aggregate_id=?", Integer.class, transferId));
+    }
+
+    @Test
+    void rejectsQrReservationWithoutCustomerAuthorizationOrForAnotherCustomersAccount() throws Exception {
+        JsonNode alice = onboard("qr-auth-alice-" + UUID.randomUUID());
+        JsonNode bob = onboard("qr-auth-bob-" + UUID.randomUUID());
+        UUID source = account(alice), transferId = UUID.randomUUID();
+        String body = qrReservationJson(transferId, source, 125, "b".repeat(64));
+        int reservationsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation", Integer.class);
+        long availableBefore = balance(source);
+        for (String authorization : new String[]{null, "Basic invalid", "Bearer test-token"}) {
+            var request = post("/v1/qr/reservations").header("Idempotency-Key", "qr-reserve-auth")
+                    .contentType("application/json").content(body);
+            if (authorization != null) request.header("Authorization", authorization);
+            mvc.perform(request).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(post("/v1/qr/reservations").header("Authorization", "Bearer " + bob.path("access_token").asText())
+                        .header("Idempotency-Key", "qr-reserve-auth").contentType("application/json").content(body))
+                .andExpect(status().isNotFound());
+        assertEquals(reservationsBefore, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation", Integer.class));
+        assertEquals(availableBefore, balance(source));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=?", Integer.class, transferId));
+    }
+
+    @Test
+    void rejectsInvalidAndInsufficientQrReservationsWithoutMutation() throws Exception {
+        JsonNode alice = onboard("qr-reserve-invalid-" + UUID.randomUUID());
+        String token = alice.path("access_token").asText();
+        UUID source = account(alice), invalidTransferId = UUID.randomUUID(), insufficientTransferId = UUID.randomUUID();
+        seed(source, 500);
+        int journalsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM journal", Integer.class);
+        int outboxBefore = jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox", Integer.class);
+        String invalidBody = qrReservationJson(invalidTransferId, source, 0, "d".repeat(64));
+        String insufficientBody = qrReservationJson(insufficientTransferId, source, 501, "e".repeat(64));
+
+        mvc.perform(post("/v1/qr/reservations").header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content(qrReservationJson(UUID.randomUUID(), source, 1, "f".repeat(64))))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("missing_idempotency_key"));
+        mvc.perform(post("/v1/qr/reservations").header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", "qr-reserve-invalid-amount").contentType("application/json").content(invalidBody))
+                .andExpect(status().isBadRequest()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("invalid_reservation"));
+        mvc.perform(post("/v1/qr/reservations").header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", "qr-reserve-insufficient").contentType("application/json").content(insufficientBody))
+                .andExpect(status().isUnprocessableEntity()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("insufficient_funds"));
+
+        assertEquals(500, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, source));
+        assertEquals(500, balance(source));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id IN (?, ?)", Integer.class, invalidTransferId, insufficientTransferId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id IN (?, ?)", Integer.class, invalidTransferId, insufficientTransferId));
+        assertEquals(journalsBefore, jdbc.queryForObject("SELECT COUNT(*) FROM journal", Integer.class));
+        assertEquals(outboxBefore, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox", Integer.class));
+    }
+
+    @Test
+    void conflictingQrReservationReplayDoesNotChangeReservationOrBalances() throws Exception {
+        JsonNode alice = onboard("qr-reserve-conflict-" + UUID.randomUUID());
+        String token = alice.path("access_token").asText();
+        UUID source = account(alice), transferId = UUID.randomUUID();
+        seed(source, 500);
+        var base = post("/v1/qr/reservations").header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", "qr-reserve-conflict").contentType("application/json");
+        mvc.perform(base.content(qrReservationJson(transferId, source, 125, "c".repeat(64))))
+                .andExpect(status().isAccepted());
+        mvc.perform(base.content(qrReservationJson(transferId, source, 126, "c".repeat(64))))
+                .andExpect(status().isConflict());
+        assertEquals(500, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, source));
+        assertEquals(375, balance(source));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id=? AND amount_minor=125 AND status='ACTIVE'", Integer.class, transferId));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=?", Integer.class, transferId));
     }
 
     @Test
@@ -185,6 +291,11 @@ class PublicTransferIntegrationTest {
         String body = mvc.perform(post("/v1/accounts").header("Authorization", "Bearer " + token))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         return UUID.fromString(mapper.readTree(body).path("account_id").asText());
+    }
+    private String qrReservationJson(UUID transferId, UUID sourceAccountId, long amount, String fingerprint) throws Exception {
+        return mapper.writeValueAsString(Map.of("protocol_version", "p22-qr-v1", "transfer_id", transferId,
+                "source_account_id", sourceAccountId, "amount_minor", amount, "currency", "USD",
+                "payment_fingerprint", fingerprint));
     }
     private void seed(UUID account, long amount) { jdbc.update("UPDATE ledger_account SET posted_balance_minor = ? WHERE id = ?", amount, account); }
     private long balance(UUID account) { return jdbc.queryForObject("SELECT posted_balance_minor - reserved_balance_minor FROM ledger_account WHERE id = ?", Long.class, account); }

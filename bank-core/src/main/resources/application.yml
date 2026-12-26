@@ -13,6 +13,7 @@ server:
   port: ${SERVER_PORT:8081}
 cholopay:
   participant-id: ${PARTICIPANT_ID:COSTA}
+  qr-reservations-enabled: ${QR_PROTOCOL_RESERVATIONS_ENABLED:false}
   outbox:
     event-name: TRANSFER_REQUESTED
     schema-version: 1.0
