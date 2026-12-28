@@ -22,8 +22,14 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -112,62 +118,202 @@ class CholoKeyPaymentIntegrationTest {
     }
 
     @Test
-    void customerCanPayVerifiedDynamicQrThroughTheInterNetworkTransferPath() throws Exception {
-        JsonNode payer = onboard("qr-payer-" + UUID.randomUUID());
+    void remoteOwnerQrIsRejectedBeforeConsumptionOrLedgerEffects() throws Exception {
+        JsonNode payer = onboard("qr-remote-payer-" + UUID.randomUUID());
         String customerToken = payer.path("access_token").asText();
         UUID sourceAccount = account(payer);
         seed(sourceAccount, 1000);
         UUID destinationAccount = UUID.randomUUID();
-        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-destination', 'USD', 0, 0, 'BANCO_SIERRA')", destinationAccount);
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-remote-destination', 'USD', 0, 0, 'BANCO_SIERRA')", destinationAccount);
         createdAccounts.add(destinationAccount);
 
         UUID keyId = UUID.randomUUID();
         UUID payloadId = UUID.randomUUID();
-        String reference = "qr-payment-" + UUID.randomUUID();
+        String reference = "qr-remote-" + UUID.randomUUID();
         Instant expiresAt = Instant.now().plusSeconds(300);
         String payload = dynamicPayload(payloadId, keyId, 250, reference, expiresAt);
-        String payloadHash = sha256(payload);
         qrPayloads.add(payloadId);
-        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id, key_id, payload_hash, amount_minor, reference, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-                payloadId, keyId, payloadHash, 250, reference, java.sql.Timestamp.from(expiresAt));
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",
+                payloadId, keyId, sha256(payload), 250, reference, java.sql.Timestamp.from(expiresAt));
         when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
                 keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
                 destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
 
-        mvc.perform(post("/v1/qr/verify").contentType("application/json")
-                        .content(mapper.writeValueAsString(Map.of("payload", payload))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(true));
-        String idempotencyKey = "wallet-qr-" + UUID.randomUUID();
+        String idempotencyKey = "wallet-qr-remote-" + UUID.randomUUID();
+        String internalKey = "public-qr:" + sha256("BANCO_COSTA:" +
+                com.cholopay.bankcore.service.JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
+        int outboxBefore = jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE idempotency_key = ?", Integer.class, internalKey);
+        pay(customerToken, idempotencyKey, sourceAccount, payload)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("interbank_qr_unavailable"));
+
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payloadId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(outboxBefore, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(0L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id = ?", Long.class, destinationAccount));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(1000));
+    }
+
+    @Test
+    void localQrRejectsDirectoryOwnerWhoseLedgerAccountBelongsToAnotherParticipant() throws Exception {
+        JsonNode payer = onboard("qr-local-owner-mismatch-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = account(payer);
+        seed(sourceAccount, 1000);
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-owner-mismatch', 'USD', 0, 0, 'BANCO_SIERRA')", destinationAccount);
+        createdAccounts.add(destinationAccount);
+
+        UUID keyId = UUID.randomUUID();
+        UUID payloadId = UUID.randomUUID();
+        String reference = "owner-mismatch-" + UUID.randomUUID();
+        Instant expiresAt = Instant.now().plusSeconds(300);
+        String payload = dynamicPayload(payloadId, keyId, 250, reference, expiresAt);
+        qrPayloads.add(payloadId);
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",
+                payloadId, keyId, sha256(payload), 250, reference, java.sql.Timestamp.from(expiresAt));
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000021"),
+                UUID.fromString("00000000-0000-4000-8000-000000000011"), "email", "receiver@example.test",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        String idempotencyKey = "wallet-qr-owner-mismatch-" + UUID.randomUUID();
+        String internalKey = "public-qr:" + sha256("BANCO_COSTA:" +
+                com.cholopay.bankcore.service.JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
+        pay(customerToken, idempotencyKey, sourceAccount, payload)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("qr_unavailable"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payloadId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key=?", Integer.class, internalKey));
+        assertEquals(0L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, destinationAccount));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(1000));
+    }
+
+    @Test
+    void sameBankOwnerQrCompletesOneLocalJournalAndReplays() throws Exception {
+        JsonNode payer = onboard("qr-local-payer-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = account(payer);
+        seed(sourceAccount, 1000);
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-local-destination', 'USD', 0, 0, 'BANCO_COSTA')", destinationAccount);
+        createdAccounts.add(destinationAccount);
+
+        UUID keyId = UUID.randomUUID();
+        UUID payloadId = UUID.randomUUID();
+        String reference = "qr-local-" + UUID.randomUUID();
+        Instant expiresAt = Instant.now().plusSeconds(300);
+        String payload = dynamicPayload(payloadId, keyId, 250, reference, expiresAt);
+        qrPayloads.add(payloadId);
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",
+                payloadId, keyId, sha256(payload), 250, reference, java.sql.Timestamp.from(expiresAt));
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000021"),
+                UUID.fromString("00000000-0000-4000-8000-000000000011"), "email", "receiver@example.test",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        String idempotencyKey = "wallet-qr-local-" + UUID.randomUUID();
+        String internalKey = "public-qr:" + sha256("BANCO_COSTA:" +
+                com.cholopay.bankcore.service.JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
         JsonNode first = mapper.readTree(pay(customerToken, idempotencyKey, sourceAccount, payload)
-                .andExpect(status().isAccepted())
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transfer_id").isNotEmpty())
-                .andExpect(jsonPath("$.event_id").isNotEmpty())
-                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andExpect(jsonPath("$.journal_id").isNotEmpty())
+                .andExpect(jsonPath("$.event_id").doesNotExist())
+                .andExpect(jsonPath("$.state").value("COMPLETED"))
                 .andExpect(jsonPath("$.amount_minor").value(250))
                 .andExpect(jsonPath("$.currency").value("USD"))
                 .andExpect(jsonPath("$.reference").value(reference))
                 .andReturn().getResponse().getContentAsString());
-        UUID transferId = UUID.fromString(first.path("transfer_id").asText());
-        jdbc.update("UPDATE inter_network_outbox SET payload = ?::jsonb WHERE aggregate_id = ?",
-                mapper.writeValueAsString(Map.of(
-                        "source_participant_id", "00000000-0000-4000-8000-000000000011",
-                        "destination_participant_id", DESTINATION_PARTICIPANT.toString(),
-                        "amount_minor", 250,
-                        "currency", "USD",
-                        "route_kind", "INTER_NETWORK",
-                        "source_network_id", "00000000-0000-4000-8000-000000000021",
-                        "destination_network_id", DESTINATION_NETWORK.toString())), transferId);
         JsonNode replay = mapper.readTree(pay(customerToken, idempotencyKey, sourceAccount, payload)
-                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertEquals(first.path("transfer_id").asText(), replay.path("transfer_id").asText());
-        assertEquals(first.path("event_id").asText(), replay.path("event_id").asText());
-        pay(customerToken, "wallet-qr-different-" + UUID.randomUUID(), sourceAccount, payload)
-                .andExpect(status().isConflict());
+        assertEquals(first.path("journal_id").asText(), replay.path("journal_id").asText());
 
-        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance")
-                        .header("Authorization", "Bearer " + customerToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.available_balance_minor").value(750));
+        UUID differentPayloadId = UUID.randomUUID();
+        String differentReference = "different-amount-" + UUID.randomUUID();
+        Instant differentExpiry = Instant.now().plusSeconds(300);
+        String differentPayload = dynamicPayload(differentPayloadId, keyId, 300, differentReference, differentExpiry);
+        qrPayloads.add(differentPayloadId);
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",
+                differentPayloadId, keyId, sha256(differentPayload), 300, differentReference, java.sql.Timestamp.from(differentExpiry));
+        pay(customerToken, idempotencyKey, sourceAccount, differentPayload)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("idempotency_conflict"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, differentPayloadId));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(250L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id = ?", Long.class, destinationAccount));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(750));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_by_idempotency_key=?", Integer.class, payloadId, internalKey));
+        assertEquals(250L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id = ?", Long.class, destinationAccount));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(750));
+    }
+
+    @Test
+    void concurrentStaticQrRequestsWithSameIdempotencyKeyCreateOneJournal() throws Exception {
+        JsonNode payer = onboard("qr-concurrent-payer-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = account(payer);
+        seed(sourceAccount, 1000);
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-concurrent-destination', 'USD', 0, 0, 'BANCO_COSTA')", destinationAccount);
+        createdAccounts.add(destinationAccount);
+
+        UUID keyId = UUID.randomUUID();
+        String payload = staticPayload(keyId);
+        String payloadHash = sha256(payload);
+        staticPayloadHashes.add(payloadHash);
+        jdbc.update("INSERT INTO public_cholokey_qr_static(payload_hash, key_id) VALUES (?, ?)", payloadHash, keyId);
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000021"),
+                UUID.fromString("00000000-0000-4000-8000-000000000011"), "email", "receiver@example.test",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        String idempotencyKey = "wallet-qr-concurrent-" + UUID.randomUUID();
+        String internalKey = "public-qr:" + sha256("BANCO_COSTA:" +
+                com.cholopay.bankcore.service.JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> first = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("concurrency gate timed out");
+                var response = payStatic(customerToken, idempotencyKey, sourceAccount, payload, 250).andReturn().getResponse();
+                return response.getStatus() + ":" + response.getContentAsString();
+            });
+            Future<String> second = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("concurrency gate timed out");
+                var response = payStatic(customerToken, idempotencyKey, sourceAccount, payload, 250).andReturn().getResponse();
+                return response.getStatus() + ":" + response.getContentAsString();
+            });
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            String[] firstResponse = first.get(10, TimeUnit.SECONDS).split(":", 2);
+            String[] secondResponse = second.get(10, TimeUnit.SECONDS).split(":", 2);
+            assertEquals("200", firstResponse[0], firstResponse.length > 1 ? firstResponse[1] : "missing response body");
+            assertEquals("200", secondResponse[0], secondResponse.length > 1 ? secondResponse[1] : "missing response body");
+            JsonNode firstResult = mapper.readTree(firstResponse[1]);
+            JsonNode secondResult = mapper.readTree(secondResponse[1]);
+            assertEquals(firstResult.path("transfer_id").asText(), secondResult.path("transfer_id").asText());
+            assertEquals(firstResult.path("journal_id").asText(), secondResult.path("journal_id").asText());
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM inter_network_outbox WHERE idempotency_key = ?", Integer.class, internalKey));
+        assertEquals(250L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id = ?", Long.class, destinationAccount));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(750));
     }
 
     @Test
@@ -176,7 +322,7 @@ class CholoKeyPaymentIntegrationTest {
         String customerToken = payer.path("access_token").asText();
         UUID sourceAccount = account(payer);
         UUID destinationAccount = UUID.randomUUID();
-        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-rollback-destination', 'USD', 0, 0, 'BANCO_SIERRA')", destinationAccount);
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-rollback-destination', 'USD', 0, 0, 'BANCO_COSTA')", destinationAccount);
         createdAccounts.add(destinationAccount);
 
         UUID keyId = UUID.randomUUID();
@@ -188,7 +334,7 @@ class CholoKeyPaymentIntegrationTest {
         jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id, key_id, payload_hash, amount_minor, reference, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
                 payloadId, keyId, sha256(payload), 250, reference, java.sql.Timestamp.from(expiresAt));
         when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
-                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000021"), UUID.fromString("00000000-0000-4000-8000-000000000011"), "email", "receiver@example.test",
                 destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
 
         String idempotencyKey = "wallet-qr-rollback-" + UUID.randomUUID();
@@ -200,8 +346,9 @@ class CholoKeyPaymentIntegrationTest {
 
         seed(sourceAccount, 1000);
         pay(customerToken, idempotencyKey, sourceAccount, payload)
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.state").value("PENDING"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("COMPLETED"))
+                .andExpect(jsonPath("$.journal_id").isNotEmpty());
         mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isOk())
@@ -215,7 +362,7 @@ class CholoKeyPaymentIntegrationTest {
         UUID sourceAccount = account(payer);
         seed(sourceAccount, 1000);
         UUID destinationAccount = UUID.randomUUID();
-        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-static-destination', 'USD', 0, 0, 'BANCO_SIERRA')", destinationAccount);
+        jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor, reserved_balance_minor, participant_id) VALUES (?, 'qr-static-destination', 'USD', 0, 0, 'BANCO_COSTA')", destinationAccount);
         createdAccounts.add(destinationAccount);
 
         UUID keyId = UUID.randomUUID();
@@ -224,7 +371,7 @@ class CholoKeyPaymentIntegrationTest {
         staticPayloadHashes.add(payloadHash);
         jdbc.update("INSERT INTO public_cholokey_qr_static(payload_hash, key_id) VALUES (?, ?)", payloadHash, keyId);
         when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
-                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000021"), UUID.fromString("00000000-0000-4000-8000-000000000011"), "email", "receiver@example.test",
                 destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
 
         pay(customerToken, "wallet-static-missing-amount", sourceAccount, payload).andExpect(status().isBadRequest());
@@ -236,8 +383,9 @@ class CholoKeyPaymentIntegrationTest {
                         .contentType("application/json")
                         .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
                                 "payload", payload, "amount_minor", 300))))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.journal_id").isNotEmpty())
+                .andExpect(jsonPath("$.state").value("COMPLETED"))
                 .andExpect(jsonPath("$.amount_minor").value(300));
         mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(700));
@@ -273,6 +421,16 @@ class CholoKeyPaymentIntegrationTest {
                 .header("Idempotency-Key", key)
                 .contentType("application/json")
                 .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount, "payload", payload))));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions payStatic(String token, String key, UUID sourceAccount,
+                                                                          String payload, long amountMinor) throws Exception {
+        return mvc.perform(post("/v1/qr/payments")
+                .header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", key)
+                .contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
+                        "payload", payload, "amount_minor", amountMinor))));
     }
 
     private JsonNode onboard(String reference) throws Exception {

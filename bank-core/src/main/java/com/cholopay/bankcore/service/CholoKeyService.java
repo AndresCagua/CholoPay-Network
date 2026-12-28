@@ -14,7 +14,7 @@ public interface CholoKeyService {
                         UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey);
     record Key(UUID keyId, String keyType, String keyValue, UUID accountId, String accountKind, String status, long version) {}
     record Verification(boolean accepted, String reason, UUID keyId, long amountMinor, String reference, Instant expiresAt) {}
-    record PaymentResult(UUID transferId, UUID eventId, String state, long amountMinor, String currency, String reference) {}
+    record PaymentResult(UUID transferId, UUID journalId, UUID eventId, String state, long amountMinor, String currency, String reference) {}
     final class PaymentException extends RuntimeException {
         private final int status;
         private final String code;

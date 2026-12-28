@@ -47,6 +47,81 @@ public class JdbcInternalTransferService {
                 "public:" + participantId + ":" + customerId);
     }
 
+    /** Executes an owner-bound same-bank QR payment without an inter-network outbox event. */
+    @Transactional
+    public Journal transferQrLocal(String participantId, String customerToken, UUID sourceId, UUID destinationId,
+                                   long amountMinor, String currency, String idempotencyKey,
+                                   UUID correlationId, String paymentFingerprint) {
+        if (participantId == null || participantId.isBlank() || customerToken == null || customerToken.isBlank())
+            throw new SecurityException("la autorización del cliente no es válida");
+        if (sourceId == null || destinationId == null) throw new IllegalArgumentException("las cuentas son obligatorias");
+        if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
+        if (amountMinor <= 0) throw new IllegalArgumentException("amount_minor debe ser positivo");
+        if (!"USD".equals(currency)) throw new IllegalArgumentException("la moneda debe ser USD");
+        if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("se requiere la clave de idempotencia");
+        if (paymentFingerprint == null || !paymentFingerprint.matches("[0-9a-f]{64}"))
+            throw new IllegalArgumentException("la huella de pago QR no es válida");
+
+        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id = ? AND api_token_hash = ?",
+                (rs, row) -> rs.getObject("id", UUID.class), participantId,
+                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElse(null);
+        if (customerId == null) throw new SecurityException("la autorización del cliente no es válida");
+
+        String requestHash = hash("qr-local-v1:" + participantId + ":" + sourceId + ":" + destinationId
+                + ":" + amountMinor + ":" + currency + ":" + paymentFingerprint);
+        // Serialize the same idempotency key even when concurrent requests name different accounts.
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> { rs.next(); return null; }, idempotencyKey);
+        ExistingJournal existing = jdbc.query("SELECT transaction_id, request_hash FROM journal WHERE idempotency_key = ? FOR UPDATE",
+                (rs, row) -> new ExistingJournal(rs.getObject("transaction_id", UUID.class), rs.getString("request_hash")), idempotencyKey)
+                .stream().findFirst().orElse(null);
+        if (existing != null) {
+            if (!requestHash.equals(existing.requestHash())) throw new InternalTransferService.IdempotencyConflictException();
+            return readJournal(existing.transactionId());
+        }
+
+        List<UUID> ordered = List.of(sourceId, destinationId).stream().sorted().toList();
+        List<QrAccount> accounts = jdbc.query(
+                "SELECT id, participant_id, customer_id, currency FROM ledger_account WHERE id IN (?, ?) ORDER BY id FOR UPDATE",
+                (rs, row) -> new QrAccount(rs.getObject("id", UUID.class), rs.getString("participant_id"),
+                        rs.getObject("customer_id", UUID.class), rs.getString("currency")), ordered.get(0), ordered.get(1));
+        if (accounts.size() != 2) throw new QrDestinationUnavailableException();
+        QrAccount sourceAccount = accounts.stream().filter(account -> account.id().equals(sourceId)).findFirst().orElse(null);
+        QrAccount destinationAccount = accounts.stream().filter(account -> account.id().equals(destinationId)).findFirst().orElse(null);
+        if (sourceAccount == null || !participantId.equals(sourceAccount.participantId())
+                || !customerId.equals(sourceAccount.customerId()))
+            throw new SecurityException("la autorización del cliente no es válida");
+        if (destinationAccount == null || !participantId.equals(destinationAccount.participantId())
+                || !"USD".equals(destinationAccount.currency()) || !"USD".equals(sourceAccount.currency()))
+            throw new QrDestinationUnavailableException();
+
+        Balance source = balance(sourceId);
+        Balance destination = balance(destinationId);
+        if (source == null || destination == null) throw new QrDestinationUnavailableException();
+        if (source.postedMinor() - source.reservedMinor() < amountMinor)
+            throw new IllegalStateException("fondos disponibles insuficientes");
+
+        UUID transactionId = UUID.randomUUID();
+        UUID journalId = UUID.randomUUID();
+        int debited = jdbc.update("UPDATE ledger_account SET posted_balance_minor = posted_balance_minor - ? WHERE id = ? AND posted_balance_minor - reserved_balance_minor >= ?",
+                amountMinor, sourceId, amountMinor);
+        if (debited != 1) throw new IllegalStateException("fondos disponibles insuficientes");
+        jdbc.update("UPDATE ledger_account SET posted_balance_minor = posted_balance_minor + ? WHERE id = ?", amountMinor, destinationId);
+        jdbc.update("INSERT INTO balance_reservation(id, account_id, transfer_id, amount_minor, status, request_hash, currency) VALUES (?, ?, ?, ?, 'CAPTURED', ?, ?)",
+                UUID.randomUUID(), sourceId, transactionId, amountMinor, requestHash, currency);
+        jdbc.update("INSERT INTO journal(id, transaction_id, idempotency_key, correlation_id, request_hash) VALUES (?, ?, ?, ?, ?)",
+                journalId, transactionId, idempotencyKey, correlationId, requestHash);
+        jdbc.update("INSERT INTO journal_entry(id, journal_id, account_id, amount_minor, direction, currency) VALUES (?, ?, ?, ?, 'DEBIT', ?), (?, ?, ?, ?, 'CREDIT', ?)",
+                UUID.randomUUID(), journalId, sourceId, amountMinor, currency,
+                UUID.randomUUID(), journalId, destinationId, amountMinor, currency);
+        return new Journal(journalId, transactionId, idempotencyKey, correlationId,
+                List.of(new LedgerEntry(sourceId, amountMinor, LedgerEntry.Direction.DEBIT, currency),
+                        new LedgerEntry(destinationId, amountMinor, LedgerEntry.Direction.CREDIT, currency)), Instant.now());
+    }
+
+    public static final class QrDestinationUnavailableException extends RuntimeException {
+        public QrDestinationUnavailableException() { super("la cuenta receptora no está disponible"); }
+    }
+
     @Transactional
     public Journal transfer(UUID sourceId, UUID destinationId, long amountMinor, String idempotencyKey, UUID correlationId) {
         return transfer(sourceId, destinationId, amountMinor, idempotencyKey, correlationId, null);
@@ -188,6 +263,7 @@ public class JdbcInternalTransferService {
     }
 
     private record ExistingJournal(UUID transactionId, String requestHash) {}
+    private record QrAccount(UUID id, String participantId, UUID customerId, String currency) {}
     private record ExistingReservation(UUID id, UUID accountId, long amountMinor, String requestHash) {}
     private record JournalHeader(UUID id, String idempotencyKey, UUID correlationId) {}
     private record Balance(long postedMinor, long reservedMinor) {}

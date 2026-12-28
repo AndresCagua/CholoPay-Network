@@ -2,6 +2,7 @@ package com.cholopay.bankcore.api;
 
 import com.cholopay.bankcore.service.CholoKeyService;
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -37,7 +38,9 @@ public class CholoKeyController {
             return problem(400,"invalid_request","el importe debe ser positivo");
         try {
             var result=service.payQr(participant,participantUuid,network,customerToken,request.sourceAccountId(),request.payload(),request.amountMinor(),idempotencyKey);
-            return ResponseEntity.accepted().body(new QrPaymentResponse(result.transferId(),result.eventId(),result.state(),result.amountMinor(),result.currency(),result.reference()));
+            QrPaymentResponse response = new QrPaymentResponse(result.transferId(), result.journalId(), result.eventId(),
+                    result.state(), result.amountMinor(), result.currency(), result.reference());
+            return "COMPLETED".equals(result.state()) ? ResponseEntity.ok(response) : ResponseEntity.accepted().body(response);
         } catch (SecurityException unauthorized) { return problem(401,"unauthorized","la autorización del cliente no es válida"); }
           catch (CholoKeyService.PaymentException rejected) { return problem(rejected.status(),rejected.code(),rejected.getMessage()); }
           catch (com.cholopay.bankcore.service.CholoKeyDirectoryClient.DirectoryException unavailable) {
@@ -55,7 +58,9 @@ public class CholoKeyController {
     public record PaymentRequest(@JsonProperty("source_account_id") @JsonAlias("sourceAccountId") UUID sourceAccountId,
                                  String payload,
                                  @JsonProperty("amount_minor") @JsonAlias("amountMinor") Long amountMinor) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QrPaymentResponse(@JsonProperty("transfer_id") UUID transferId,
+                                    @JsonProperty("journal_id") UUID journalId,
                                     @JsonProperty("event_id") UUID eventId,
                                     String state,
                                     @JsonProperty("amount_minor") long amountMinor,

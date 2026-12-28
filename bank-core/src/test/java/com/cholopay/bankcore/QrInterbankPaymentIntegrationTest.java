@@ -1,0 +1,180 @@
+package com.cholopay.bankcore;
+
+import com.cholopay.bankcore.service.CholoKeyDirectoryClient;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@Tag("integration")
+@SpringBootTest
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {
+        "BANK_API_TOKEN=test-token",
+        "cholopay.participant-id=BANCO_COSTA",
+        "PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101",
+        "NETWORK_ID=00000000-0000-4000-8000-000000000201",
+        "cholopay.qr-reservations-enabled=true",
+        "cholopay.qr-reservations.interbank-clearing-account-id=00000000-0000-4000-8000-000000000004",
+        "cholopay.qr-recovery.poll-delay-ms=3600000",
+        "cholopay.qr-network.base-url=http://127.0.0.1:1",
+        "cholopay.qr-network.hmac-secret=test-hmac",
+        "cholopay.qr-network.participant-token=test-qr-participant"
+})
+class QrInterbankPaymentIntegrationTest {
+    private static final UUID DESTINATION_PARTICIPANT = UUID.fromString("00000000-0000-4000-8000-000000000102");
+    private static final UUID DESTINATION_NETWORK = UUID.fromString("00000000-0000-4000-8000-000000000202");
+    private static final UUID PAYER_CLEARING_ACCOUNT = UUID.fromString("00000000-0000-4000-8000-000000000004");
+
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper mapper;
+    @MockBean CholoKeyDirectoryClient directory;
+
+    private final List<UUID> customers = new ArrayList<>();
+    private final List<UUID> accounts = new ArrayList<>();
+    private final List<UUID> qrPayloads = new ArrayList<>();
+    private final List<String> idempotencyKeys = new ArrayList<>();
+
+    @AfterEach
+    void cleanup() {
+        if (!accounts.isEmpty()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(accounts.size(), "?"));
+            Boolean workTableExists = jdbc.queryForObject("SELECT to_regclass('qr_interbank_work') IS NOT NULL", Boolean.class);
+            if (Boolean.TRUE.equals(workTableExists)) {
+                jdbc.update("DELETE FROM qr_interbank_work WHERE source_account_id IN (" + placeholders + ")", accounts.toArray());
+            }
+            List<UUID> transferIds = jdbc.query("SELECT DISTINCT transfer_id FROM balance_reservation WHERE account_id IN (" + placeholders + ")",
+                    (rs, row) -> rs.getObject(1, UUID.class), accounts.toArray());
+            if (!transferIds.isEmpty()) {
+                String transferPlaceholders = String.join(",", java.util.Collections.nCopies(transferIds.size(), "?"));
+                jdbc.update("DELETE FROM qr_reservation_operation WHERE transfer_id IN (" + transferPlaceholders + ")", transferIds.toArray());
+                jdbc.update("DELETE FROM balance_reservation WHERE transfer_id IN (" + transferPlaceholders + ")", transferIds.toArray());
+            }
+            jdbc.update("DELETE FROM ledger_account WHERE id IN (" + placeholders + ")", accounts.toArray());
+        }
+        if (!qrPayloads.isEmpty()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(qrPayloads.size(), "?"));
+            jdbc.update("DELETE FROM public_cholokey_qr_dynamic WHERE payload_id IN (" + placeholders + ")", qrPayloads.toArray());
+        }
+        if (!customers.isEmpty()) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(customers.size(), "?"));
+            jdbc.update("DELETE FROM public_customer WHERE id IN (" + placeholders + ")", customers.toArray());
+        }
+    }
+
+    @Test
+    void remoteQrPaymentPersistsOnePendingReservationAndReplaysItsIdentity() throws Exception {
+        JsonNode payer = onboard("qr-interbank-payer-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        jdbc.update("UPDATE ledger_account SET posted_balance_minor=1000 WHERE id=?", sourceAccount);
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?, 'USD',0,0,'BANCO_COSTA') ON CONFLICT (id) DO NOTHING",
+                PAYER_CLEARING_ACCOUNT, "synthetic-qr-interbank-clearing-costa");
+
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?,'USD',0,0,'BANCO_SIERRA')",
+                destinationAccount, "qr-interbank-destination-" + destinationAccount);
+        accounts.add(destinationAccount);
+        UUID keyId = UUID.randomUUID();
+        UUID payloadId = UUID.randomUUID();
+        Instant expiresAt = Instant.now().plusSeconds(300);
+        String reference = "qr-interbank-" + UUID.randomUUID();
+        String payload = dynamicPayload(payloadId, keyId, 250, reference, expiresAt);
+        qrPayloads.add(payloadId);
+        jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",
+                payloadId, keyId, sha256(payload), 250, reference, java.sql.Timestamp.from(expiresAt));
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "email", "receiver@example.test",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        String idempotencyKey = "wallet-qr-interbank-" + UUID.randomUUID();
+        idempotencyKeys.add(idempotencyKey);
+        String internalKey = internalKey(customerToken, idempotencyKey);
+        var firstResponse = pay(customerToken, idempotencyKey, sourceAccount, payload)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andExpect(jsonPath("$.journal_id").doesNotExist())
+                .andReturn();
+        JsonNode first = mapper.readTree(firstResponse.getResponse().getContentAsString());
+        var replayResponse = pay(customerToken, idempotencyKey, sourceAccount, payload)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andReturn();
+        JsonNode replay = mapper.readTree(replayResponse.getResponse().getContentAsString());
+
+        UUID transferId = UUID.fromString(first.path("transfer_id").asText());
+        assertNotNull(first.path("event_id").asText(null));
+        assertEquals(transferId, UUID.fromString(replay.path("transfer_id").asText()));
+        assertEquals(first.path("event_id").asText(), replay.path("event_id").asText());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id=? AND status='ACTIVE' AND payment_fingerprint IS NOT NULL", Integer.class, transferId));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE' AND idempotency_key=?", Integer.class, transferId, internalKey));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE transfer_id=? AND idempotency_key=? AND status='PENDING'", Integer.class, transferId, internalKey));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, transferId));
+        assertEquals(1000L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+        assertEquals(250L, jdbc.queryForObject("SELECT reserved_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payloadId));
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(750));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions pay(String token, String key, UUID sourceAccount, String payload) throws Exception {
+        return mvc.perform(post("/v1/qr/payments").header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", key).contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount, "payload", payload))));
+    }
+
+    private JsonNode onboard(String reference) throws Exception {
+        JsonNode customer = mapper.readTree(mvc.perform(post("/v1/customers").header("Authorization", "Bearer test-token")
+                        .contentType("application/json").content("{\"synthetic_reference\":\"" + reference + "\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        UUID customerId = UUID.fromString(customer.path("customer_id").asText());
+        customers.add(customerId);
+        UUID sourceAccount = UUID.fromString(customer.path("accounts").get(0).path("account_id").asText());
+        accounts.add(sourceAccount);
+        return customer;
+    }
+
+    private String dynamicPayload(UUID payloadId, UUID keyId, long amount, String reference, Instant expiresAt) throws Exception {
+        Map<String, Object> value = Map.of("version", "1", "kind", "DYNAMIC", "synthetic", true,
+                "payload_id", payloadId, "key_id", keyId, "amount_minor", amount,
+                "reference", reference, "expires_at", expiresAt.toString());
+        return "cholokey.qr.v1." + Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(value));
+    }
+
+    private String internalKey(String customerToken, String key) {
+        return "public-qr:" + sha256("BANCO_COSTA:" + com.cholopay.bankcore.service.JdbcPublicAccountService.hashToken(customerToken) + ":" + key);
+    }
+
+    private String sha256(String value) {
+        try { return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+}

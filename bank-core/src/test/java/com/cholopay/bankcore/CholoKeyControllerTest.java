@@ -83,7 +83,7 @@ class CholoKeyControllerTest {
         public Verification verifyQr(String payload) { return new Verification(false, "payload_no_reconocido", null, 0, null, null); }
         public PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
                                    UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey) {
-            return new PaymentResult(UUID.randomUUID(), UUID.randomUUID(), "PENDING", amountMinor == null ? 100 : amountMinor, "USD", null);
+            return new PaymentResult(UUID.randomUUID(), null, UUID.randomUUID(), "PENDING", amountMinor == null ? 100 : amountMinor, "USD", null);
         }
     }
 }
