@@ -95,6 +95,85 @@ var (
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
+type qrCaptureEvidenceRequest struct {
+	TransferID               uuid.UUID `json:"transfer_id"`
+	ProtocolVersion          string    `json:"protocol_version"`
+	SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+	SourceAccountID          uuid.UUID `json:"source_account_id"`
+	DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+	DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+	ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+	AmountMinor              int64     `json:"amount_minor"`
+	Currency                 string    `json:"currency"`
+	PaymentFingerprint       string    `json:"payment_fingerprint"`
+	ClaimDigest              string    `json:"claim_digest"`
+	InstructionRequestHash   string    `json:"instruction_request_hash"`
+	CorrelationID            uuid.UUID `json:"correlation_id"`
+	ReservationID            uuid.UUID `json:"reservation_id"`
+	PayerBankJournalID       uuid.UUID `json:"payer_bank_journal_id"`
+	CaptureID                uuid.UUID `json:"capture_id"`
+}
+
+type qrCaptureEvidence struct {
+	qrCaptureEvidenceRequest
+	State     string    `json:"state"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+var ErrQRCaptureConflict = errors.New("la evidencia de captura QR entra en conflicto")
+var ErrQRCaptureNotEligible = errors.New("la captura QR requiere un journal central SETTLED exacto")
+
+func (s *Store) RecordQRCapture(ctx context.Context, request qrCaptureEvidenceRequest) (qrCaptureEvidence, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-capture:"+request.TransferID.String()); err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	var existing qrCaptureEvidence
+	err = tx.QueryRowContext(ctx, `SELECT transfer_id,protocol_version,source_participant_id,source_account_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,payment_fingerprint,claim_digest,instruction_request_hash,correlation_id,reservation_id,payer_bank_journal_id,capture_id,state,created_at FROM qr_capture_evidence WHERE transfer_id=$1 FOR UPDATE`, request.TransferID).Scan(
+		&existing.TransferID, &existing.ProtocolVersion, &existing.SourceParticipantID, &existing.SourceAccountID, &existing.DestinationParticipantID, &existing.DestinationAccountID, &existing.ClearingAccountID, &existing.AmountMinor, &existing.Currency, &existing.PaymentFingerprint, &existing.ClaimDigest, &existing.InstructionRequestHash, &existing.CorrelationID, &existing.ReservationID, &existing.PayerBankJournalID, &existing.CaptureID, &existing.State, &existing.CreatedAt)
+	if err == nil {
+		if existing.qrCaptureEvidenceRequest != request {
+			return qrCaptureEvidence{}, false, ErrQRCaptureConflict
+		}
+		if err = tx.Commit(); err != nil {
+			return qrCaptureEvidence{}, false, err
+		}
+		return existing, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return qrCaptureEvidence{}, false, err
+	}
+	var stored qrCaptureEvidence
+	err = tx.QueryRowContext(ctx, `SELECT j.transfer_id,j.source_participant_id,j.qr_source_account_id,j.destination_participant_id,j.destination_account_id,j.clearing_account_id,j.amount_minor,j.currency,j.qr_payment_fingerprint,j.correlation_id,l.protocol_version,l.claim_digest,i.request_hash FROM settlement_journal j JOIN qr_instruction_link l ON l.transfer_id=j.transfer_id JOIN transfer_instruction i ON i.transfer_id=j.transfer_id WHERE j.transfer_id=$1 AND i.state='SETTLED' AND j.source_participant_id=l.source_participant_id AND j.qr_source_account_id=l.source_account_id AND j.qr_payment_fingerprint=l.payment_fingerprint AND j.destination_participant_id=i.destination_participant_id AND j.destination_account_id=i.destination_account_id AND j.clearing_account_id=i.clearing_account_id AND j.amount_minor=i.amount_minor AND j.currency=i.currency AND j.correlation_id=i.correlation_id`, request.TransferID).Scan(&stored.TransferID, &stored.SourceParticipantID, &stored.SourceAccountID, &stored.DestinationParticipantID, &stored.DestinationAccountID, &stored.ClearingAccountID, &stored.AmountMinor, &stored.Currency, &stored.PaymentFingerprint, &stored.CorrelationID, &stored.ProtocolVersion, &stored.ClaimDigest, &stored.InstructionRequestHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return qrCaptureEvidence{}, false, ErrQRCaptureNotEligible
+	}
+	if err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	stored.ReservationID = request.ReservationID
+	stored.PayerBankJournalID = request.PayerBankJournalID
+	stored.CaptureID = request.CaptureID
+	stored.State = "CAPTURE_COMMITTED"
+	if request.ProtocolVersion != stored.ProtocolVersion || request.TransferID != stored.TransferID || request.SourceParticipantID != stored.SourceParticipantID || request.SourceAccountID != stored.SourceAccountID || request.DestinationParticipantID != stored.DestinationParticipantID || request.DestinationAccountID != stored.DestinationAccountID || request.ClearingAccountID != stored.ClearingAccountID || request.AmountMinor != stored.AmountMinor || request.Currency != stored.Currency || request.PaymentFingerprint != stored.PaymentFingerprint || request.ClaimDigest != stored.ClaimDigest || request.InstructionRequestHash != stored.InstructionRequestHash || request.CorrelationID != stored.CorrelationID || request.ReservationID == uuid.Nil || request.PayerBankJournalID == uuid.Nil || request.CaptureID == uuid.Nil {
+		return qrCaptureEvidence{}, false, ErrQRCaptureConflict
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO qr_capture_evidence (transfer_id,protocol_version,source_participant_id,source_account_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,payment_fingerprint,claim_digest,instruction_request_hash,correlation_id,reservation_id,payer_bank_journal_id,capture_id,state) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, request.TransferID, request.ProtocolVersion, request.SourceParticipantID, request.SourceAccountID, request.DestinationParticipantID, request.DestinationAccountID, request.ClearingAccountID, request.AmountMinor, request.Currency, request.PaymentFingerprint, request.ClaimDigest, request.InstructionRequestHash, request.CorrelationID, request.ReservationID, request.PayerBankJournalID, request.CaptureID, "CAPTURE_COMMITTED"); err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT created_at FROM qr_capture_evidence WHERE transfer_id=$1`, request.TransferID).Scan(&stored.CreatedAt); err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return qrCaptureEvidence{}, false, err
+	}
+	return stored, false, nil
+}
+
 func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participantID uuid.UUID) (qrSettlementEvidence, error) {
 	var owner uuid.UUID
 	if err := s.db.QueryRowContext(ctx, `SELECT source_participant_id FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&owner); err != nil {
@@ -104,11 +183,11 @@ func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participan
 		return qrSettlementEvidence{}, sql.ErrNoRows
 	}
 	var evidence qrSettlementEvidence
-	err := s.db.QueryRowContext(ctx, `SELECT j.transfer_id::text, j.source_participant_id::text, j.qr_source_account_id::text,
+	err := s.db.QueryRowContext(ctx, `SELECT l.protocol_version, j.transfer_id::text, j.source_participant_id::text, j.qr_source_account_id::text,
 		j.destination_participant_id::text, j.destination_account_id::text, j.clearing_account_id::text,
 		j.amount_minor, j.currency, j.qr_payment_fingerprint, j.journal_id::text,
-		j.request_hash, j.created_at
-		FROM settlement_journal j JOIN qr_source_binding b ON b.transfer_id=j.transfer_id
+		l.claim_digest, i.request_hash, j.correlation_id::text, j.request_hash, j.created_at
+		FROM settlement_journal j JOIN qr_source_binding b ON b.transfer_id=j.transfer_id JOIN qr_instruction_link l ON l.transfer_id=j.transfer_id JOIN transfer_instruction i ON i.transfer_id=j.transfer_id
 		WHERE j.transfer_id=$1 AND b.source_participant_id=$2
 		AND j.source_participant_id=b.source_participant_id
 		AND j.qr_source_account_id=b.source_account_id
@@ -119,16 +198,59 @@ func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participan
 		AND j.amount_minor=(b.request_payload->>'amount_minor')::bigint
 		AND j.currency=b.request_payload->>'currency'
 		AND j.correlation_id=(b.request_payload->>'correlation_id')::uuid`, transferID, participantID).Scan(
-		&evidence.TransferID, &evidence.SourceParticipantID, &evidence.SourceAccountID,
+		&evidence.ProtocolVersion, &evidence.TransferID, &evidence.SourceParticipantID, &evidence.SourceAccountID,
 		&evidence.DestinationParticipantID, &evidence.DestinationAccountID, &evidence.ClearingAccountID,
 		&evidence.AmountMinor, &evidence.Currency, &evidence.PaymentFingerprint, &evidence.JournalID,
-		&evidence.RequestHash, &evidence.JournalCreatedAt)
+		&evidence.ClaimDigest, &evidence.InstructionRequestHash, &evidence.CorrelationID, &evidence.RequestHash, &evidence.JournalCreatedAt)
 	if err != nil {
-		return qrSettlementEvidence{}, err
+		if !errors.Is(err, sql.ErrNoRows) {
+			return qrSettlementEvidence{}, err
+		}
+		var created time.Time
+		terminalErr := s.db.QueryRowContext(ctx, `SELECT t.protocol_version,t.transfer_id::text,t.source_participant_id::text,t.source_account_id::text,i.destination_participant_id::text,i.destination_account_id::text,i.clearing_account_id::text,i.amount_minor,i.currency,t.payment_fingerprint,t.claim_digest,t.instruction_request_hash,i.correlation_id::text,t.decision_id::text,t.decision_source,t.authorization_reference,t.created_at FROM qr_terminal_evidence t JOIN qr_instruction_link l ON l.transfer_id=t.transfer_id JOIN transfer_instruction i ON i.transfer_id=t.transfer_id WHERE t.transfer_id=$1 AND t.source_participant_id=$2 AND i.state='REJECTED' AND t.protocol_version=l.protocol_version AND t.source_account_id=l.source_account_id AND t.payment_fingerprint=l.payment_fingerprint AND t.claim_digest=l.claim_digest`, transferID, participantID).Scan(&evidence.ProtocolVersion, &evidence.TransferID, &evidence.SourceParticipantID, &evidence.SourceAccountID, &evidence.DestinationParticipantID, &evidence.DestinationAccountID, &evidence.ClearingAccountID, &evidence.AmountMinor, &evidence.Currency, &evidence.PaymentFingerprint, &evidence.ClaimDigest, &evidence.InstructionRequestHash, &evidence.CorrelationID, &evidence.DecisionID, &evidence.DecisionSource, &evidence.AuthorizationReference, &created)
+		if terminalErr != nil {
+			return qrSettlementEvidence{}, terminalErr
+		}
+		evidence.State = "REJECTED_TERMINAL_EVIDENCE"
+		evidence.PayerCapture = "NOT_PROVEN"
+		evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
+		return evidence, nil
 	}
 	evidence.State = "SETTLED_JOURNAL_COMMITTED"
 	evidence.PayerCapture = "NOT_PROVEN"
+	evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
 	return evidence, nil
+}
+
+func qrSettlementEvidenceHash(e qrSettlementEvidence) string {
+	canonical, _ := json.Marshal(struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               string    `json:"transfer_id"`
+		State                    string    `json:"state"`
+		SourceParticipantID      string    `json:"source_participant_id"`
+		SourceAccountID          string    `json:"source_account_id"`
+		DestinationParticipantID string    `json:"destination_participant_id"`
+		DestinationAccountID     string    `json:"destination_account_id"`
+		ClearingAccountID        string    `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		ClaimDigest              string    `json:"claim_digest"`
+		InstructionRequestHash   string    `json:"instruction_request_hash"`
+		CorrelationID            string    `json:"correlation_id"`
+		RequestHash              string    `json:"request_hash,omitempty"`
+		JournalID                string    `json:"journal_id,omitempty"`
+		DecisionID               string    `json:"decision_id,omitempty"`
+		DecisionSource           string    `json:"decision_source,omitempty"`
+		AuthorizationReference   string    `json:"authorization_reference,omitempty"`
+		JournalCreatedAt         time.Time `json:"journal_created_at,omitempty"`
+		PayerCapture             string    `json:"payer_capture"`
+	}{e.ProtocolVersion, e.TransferID, e.State, e.SourceParticipantID, e.SourceAccountID, e.DestinationParticipantID,
+		e.DestinationAccountID, e.ClearingAccountID, e.AmountMinor, e.Currency, e.PaymentFingerprint, e.ClaimDigest,
+		e.InstructionRequestHash, e.CorrelationID, e.RequestHash, e.JournalID, e.DecisionID, e.DecisionSource,
+		e.AuthorizationReference, e.JournalCreatedAt, e.PayerCapture})
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *Store) SettlementAccount(ctx context.Context, participantID uuid.UUID) (SettlementAccountView, error) {
@@ -369,6 +491,13 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	if err = tx.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1 FOR UPDATE`, transferID).Scan(&instructionState); err != nil {
 		return Journal{}, err
 	}
+	var terminal bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM qr_terminal_evidence WHERE transfer_id=$1)`, transferID).Scan(&terminal); err != nil {
+		return Journal{}, err
+	}
+	if terminal {
+		return Journal{}, ErrQRInstructionTerminal
+	}
 	if instructionState != "READY_FOR_SETTLEMENT" {
 		return Journal{}, errors.New("la transferencia no está lista para liquidación")
 	}
@@ -497,3 +626,4 @@ func sameJournalRequest(j Journal, sourceID, destinationID, destinationAccountID
 
 var ErrIdempotencyConflict = fmt.Errorf("la clave de idempotencia de liquidación ya se usó con una solicitud diferente")
 var ErrQRClaimNotMaterialized = errors.New("el vínculo QR debe materializarse antes de liquidar")
+var ErrQRInstructionTerminal = errors.New("la instrucción QR tiene una decisión terminal")

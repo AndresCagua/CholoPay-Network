@@ -130,6 +130,9 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	if replayed.JournalID != journal.JournalID {
 		t.Fatalf("QR retry returned journal %s, want %s", replayed.JournalID, journal.JournalID)
 	}
+	if _, err := store.EnqueueDelivery(context.Background(), transferID, destination, destinationAccount, clearingAccount); err != ErrDeliveryCaptureNotProven {
+		t.Fatalf("QR delivery without payer capture should be blocked, got %v", err)
+	}
 	mux := http.NewServeMux()
 	NewHandler(store).Register(mux)
 	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token","`+destination.String()+`":"synthetic-destination-token"}`)
@@ -164,6 +167,43 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	}
 	if evidence.JournalID == "" || evidence.State != "SETTLED_JOURNAL_COMMITTED" || evidence.SourceAccountID != sourceAccount.String() || evidence.PaymentFingerprint != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || evidence.PayerCapture != "NOT_PROVEN" {
 		t.Fatalf("unexpected evidence: %+v", evidence)
+	}
+	if len(evidence.EvidenceHash) != 64 {
+		t.Fatalf("central evidence must include a 64-character evidence hash, got %q", evidence.EvidenceHash)
+	}
+	capture := qrCaptureEvidenceRequest{TransferID: transferID, ProtocolVersion: "p22-qr-v1", SourceParticipantID: source,
+		SourceAccountID: sourceAccount, DestinationParticipantID: destination, DestinationAccountID: destinationAccount,
+		ClearingAccountID: clearingAccount, AmountMinor: 200, Currency: "USD",
+		PaymentFingerprint: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ClaimDigest:        evidence.ClaimDigest, InstructionRequestHash: evidence.InstructionRequestHash,
+		CorrelationID: correlationID, ReservationID: uuid.New(), PayerBankJournalID: uuid.New(), CaptureID: uuid.New()}
+	captureBody, err := json.Marshal(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureRequest := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements/"+transferID.String()+"/capture-evidence", bytes.NewReader(captureBody))
+	captureRequest.Header.Set("Authorization", "Bearer synthetic-source-token")
+	captureResponse := httptest.NewRecorder()
+	mux.ServeHTTP(captureResponse, captureRequest)
+	if captureResponse.Code != http.StatusCreated {
+		t.Fatalf("first durable capture report: expected 201, got %d: %s", captureResponse.Code, captureResponse.Body.String())
+	}
+	captureReplay := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements/"+transferID.String()+"/capture-evidence", bytes.NewReader(captureBody))
+	captureReplay.Header.Set("Authorization", "Bearer synthetic-source-token")
+	captureReplayResponse := httptest.NewRecorder()
+	mux.ServeHTTP(captureReplayResponse, captureReplay)
+	if captureReplayResponse.Code != http.StatusOK {
+		t.Fatalf("exact capture replay: expected 200, got %d", captureReplayResponse.Code)
+	}
+	if err := store.EnqueueEligibleDeliveries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var deliveryCount int
+	if err := db.QueryRow(`SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveryCount); err != nil {
+		t.Fatal(err)
+	}
+	if deliveryCount != 1 {
+		t.Fatalf("durable matching capture should enable one delivery, got %d", deliveryCount)
 	}
 }
 

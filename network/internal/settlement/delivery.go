@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/google/uuid"
+	"strings"
 	"time"
 )
 
@@ -52,15 +53,28 @@ var ErrDeliveryCaptureNotProven = errors.New("la entrega QR requiere evidencia d
 
 // EnqueueEligibleDeliveries is the explicit post-settlement trigger owned by the worker.
 func (s *Store) EnqueueEligibleDeliveries(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.transfer_id,j.destination_participant_id,j.destination_account_id,j.clearing_account_id FROM settlement_journal j JOIN transfer_instruction i ON i.transfer_id=j.transfer_id LEFT JOIN settlement_delivery d ON d.transfer_id=j.transfer_id LEFT JOIN qr_instruction_link q ON q.transfer_id=j.transfer_id LEFT JOIN qr_source_binding b ON b.transfer_id=j.transfer_id WHERE i.state='SETTLED' AND d.delivery_id IS NULL AND q.transfer_id IS NULL AND b.transfer_id IS NULL`)
+	rows, err := s.db.QueryContext(ctx, `SELECT j.transfer_id,j.destination_participant_id,j.destination_account_id,j.clearing_account_id,(q.transfer_id IS NOT NULL OR b.transfer_id IS NOT NULL) FROM settlement_journal j JOIN transfer_instruction i ON i.transfer_id=j.transfer_id LEFT JOIN settlement_delivery d ON d.transfer_id=j.transfer_id LEFT JOIN qr_instruction_link q ON q.transfer_id=j.transfer_id LEFT JOIN qr_source_binding b ON b.transfer_id=j.transfer_id WHERE i.state='SETTLED' AND d.delivery_id IS NULL`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var transferID, receiverID, destinationAccountID, clearingAccountID uuid.UUID
-		if err := rows.Scan(&transferID, &receiverID, &destinationAccountID, &clearingAccountID); err != nil {
+		var qrArtifact bool
+		if err := rows.Scan(&transferID, &receiverID, &destinationAccountID, &clearingAccountID, &qrArtifact); err != nil {
 			return err
+		}
+		if qrArtifact {
+			var captured bool
+			if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM qr_capture_evidence c JOIN qr_instruction_link q ON q.transfer_id=c.transfer_id JOIN transfer_instruction i ON i.transfer_id=c.transfer_id JOIN settlement_journal j ON j.transfer_id=c.transfer_id WHERE c.transfer_id=$1 AND c.state='CAPTURE_COMMITTED' AND c.protocol_version=q.protocol_version AND c.source_participant_id=q.source_participant_id AND c.source_account_id=q.source_account_id AND c.payment_fingerprint=q.payment_fingerprint AND c.claim_digest=q.claim_digest AND c.destination_participant_id=i.destination_participant_id AND c.destination_account_id=i.destination_account_id AND c.clearing_account_id=i.clearing_account_id AND c.amount_minor=i.amount_minor AND c.currency=i.currency AND c.instruction_request_hash=i.request_hash AND c.correlation_id=i.correlation_id)`, transferID).Scan(&captured); err != nil {
+				if strings.Contains(err.Error(), "qr_capture_evidence") {
+					continue
+				}
+				return err
+			}
+			if !captured {
+				continue
+			}
 		}
 		if _, err := s.EnqueueDelivery(ctx, transferID, receiverID, destinationAccountID, clearingAccountID); err != nil {
 			return err
@@ -85,17 +99,25 @@ func (s *Store) EnqueueDelivery(ctx context.Context, transferID, receiverID uuid
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+transferID.String()); err != nil {
 		return Delivery{}, err
 	}
-	var qrLink uuid.UUID
-	if err := tx.QueryRowContext(ctx, `SELECT transfer_id FROM qr_instruction_link WHERE transfer_id=$1`, transferID).Scan(&qrLink); err == nil {
-		return Delivery{}, ErrDeliveryCaptureNotProven
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	var qrArtifacts bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM qr_instruction_link WHERE transfer_id=$1) OR EXISTS (SELECT 1 FROM qr_source_binding WHERE transfer_id=$1)`, transferID).Scan(&qrArtifacts); err != nil {
 		return Delivery{}, err
 	}
-	var qrClaim uuid.UUID
-	if err := tx.QueryRowContext(ctx, `SELECT transfer_id FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&qrClaim); err == nil {
-		return Delivery{}, ErrDeliveryCaptureNotProven
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return Delivery{}, err
+	if qrArtifacts {
+		var captureTable sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass('qr_capture_evidence')`).Scan(&captureTable); err != nil {
+			return Delivery{}, err
+		}
+		if !captureTable.Valid {
+			return Delivery{}, ErrDeliveryCaptureNotProven
+		}
+		var captured bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM qr_capture_evidence c JOIN qr_instruction_link q ON q.transfer_id=c.transfer_id JOIN transfer_instruction i ON i.transfer_id=c.transfer_id JOIN settlement_journal j ON j.transfer_id=c.transfer_id WHERE c.transfer_id=$1 AND c.state='CAPTURE_COMMITTED' AND c.protocol_version=q.protocol_version AND c.source_participant_id=q.source_participant_id AND c.source_account_id=q.source_account_id AND c.payment_fingerprint=q.payment_fingerprint AND c.claim_digest=q.claim_digest AND c.destination_participant_id=i.destination_participant_id AND c.destination_account_id=i.destination_account_id AND c.clearing_account_id=i.clearing_account_id AND c.amount_minor=i.amount_minor AND c.currency=i.currency AND c.instruction_request_hash=i.request_hash AND c.correlation_id=i.correlation_id AND j.source_participant_id=c.source_participant_id AND j.qr_source_account_id=c.source_account_id AND j.qr_payment_fingerprint=c.payment_fingerprint)`, transferID).Scan(&captured); err != nil {
+			return Delivery{}, err
+		}
+		if !captured {
+			return Delivery{}, ErrDeliveryCaptureNotProven
+		}
 	}
 	var d Delivery
 	q := `INSERT INTO settlement_delivery(delivery_id,transfer_id,receiver_participant_id,destination_account_id,clearing_account_id,amount_minor,event_id,state) SELECT $1,j.transfer_id,$2,j.destination_account_id,j.clearing_account_id,j.amount_minor,$3,'PENDING' FROM settlement_journal j WHERE j.transfer_id=$4 ON CONFLICT (transfer_id) DO UPDATE SET updated_at=CURRENT_TIMESTAMP RETURNING delivery_id,transfer_id,receiver_participant_id,destination_account_id,clearing_account_id,amount_minor,event_id,state,attempt_count,last_event_id,lease_owner`
