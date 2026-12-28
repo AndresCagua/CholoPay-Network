@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"github.com/google/uuid"
 	"net/http"
 	"os"
@@ -95,7 +96,7 @@ func (h *Handler) getQRSettlementEvidence(w http.ResponseWriter, r *http.Request
 		return
 	}
 	evidence, err := h.store.QRSettlementEvidence(r.Context(), transferID, participantID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "evidencia no encontrada", http.StatusNotFound)
 		return
 	}

@@ -3,13 +3,19 @@ package settlement
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"github.com/cholopay/network/internal/instruction"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestReplayHTTPRequiresOperatorBearer(t *testing.T) {
@@ -55,7 +61,25 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 	}
 	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
 	payload, _ := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-evidence-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID})
-	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", string(payload)); err != nil {
+	canonical, _ := json.Marshal(struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID `json:"correlation_id"`
+	}{"p22-qr-v1", transferID, "qr-evidence-key", source, destination, sourceAccount, destinationAccount, clearingAccount, 200, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID})
+	canonicalDigest := sha256.Sum256(canonical)
+	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, hex.EncodeToString(canonicalDigest[:]), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO qr_instruction_link (transfer_id,protocol_version,source_participant_id,source_account_id,payment_fingerprint,claim_digest) VALUES ($1,'p22-qr-v1',$2,$3,$4,$5)`, transferID, source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", hex.EncodeToString(canonicalDigest[:])); err != nil {
 		t.Fatal(err)
 	}
 	journal, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount)
@@ -174,6 +198,598 @@ func TestSettlementRejectsQRClaimEconomicMismatchWithoutJournal(t *testing.T) {
 	}
 	if account.BalanceMinor != 500 {
 		t.Fatalf("mismatched claim changed settlement balance to %d", account.BalanceMinor)
+	}
+}
+
+func TestQRClaimSameIdempotencyKeyCannotReplayAnotherTransfer(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, destination := uuid.New(), uuid.New()
+	firstTransfer, secondTransfer := uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, firstCorrelation, secondCorrelation, sourceAccount := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, firstTransfer, source, destination, 100, firstCorrelation, destinationAccount, clearingAccount)
+	readyInstruction(t, db, secondTransfer, source, destination, 100, secondCorrelation, destinationAccount, clearingAccount)
+	if _, err := store.Settle(ctx, firstTransfer, source, destination, 100, "shared-cross-transfer-key", firstCorrelation, destinationAccount, clearingAccount); err != nil {
+		t.Fatal(err)
+	}
+	claim := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": secondTransfer, "idempotency_key": "claim-shared-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 100, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": secondCorrelation}
+	payload, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID `json:"correlation_id"`
+	}{"p22-qr-v1", secondTransfer, "claim-shared-key", source, destination, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", secondCorrelation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(canonical)
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding(transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, secondTransfer, claim["idempotency_key"], source, sourceAccount, hex.EncodeToString(digest[:]), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+	body := []byte(`{"transfer_id":"` + secondTransfer.String() + `","source_participant_id":"` + source.String() + `","destination_participant_id":"` + destination.String() + `","amount_minor":100,"idempotency_key":"shared-cross-transfer-key","correlation_id":"` + secondCorrelation.String() + `","destination_account_id":"` + destinationAccount.String() + `","clearing_account_id":"` + clearingAccount.String() + `"}`)
+	request := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response := httptest.NewRecorder()
+	mux := http.NewServeMux()
+	NewHandler(store).Register(mux)
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("cross-transfer same key: expected 409, got %d: %s", response.Code, response.Body.String())
+	}
+	var journals int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_journal`).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	var sourceBalance, destinationBalance int64
+	if err := db.QueryRowContext(ctx, `SELECT balance_minor FROM settlement_account WHERE participant_id=$1`, source).Scan(&sourceBalance); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT balance_minor FROM settlement_account WHERE participant_id=$1`, destination).Scan(&destinationBalance); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, secondTransfer).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if journals != 1 || sourceBalance != 400 || destinationBalance != 100 || state != "READY_FOR_SETTLEMENT" {
+		t.Fatalf("cross-transfer replay mutated state: journals=%d source=%d destination=%d state=%s", journals, sourceBalance, destinationBalance, state)
+	}
+}
+
+func TestPublicMaterializationRejectsExistingDelivery(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, destination, transferID := uuid.New(), uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 100, correlationID, destinationAccount, clearingAccount)
+	if _, err := store.Settle(ctx, transferID, source, destination, 100, "materialization-existing-delivery", correlationID, destinationAccount, clearingAccount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueDelivery(ctx, transferID, destination, destinationAccount, clearingAccount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM transfer_instruction WHERE transfer_id=$1`, transferID); err != nil {
+		t.Fatal(err)
+	}
+	claim := struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID `json:"correlation_id"`
+	}{"p22-qr-v1", transferID, "materialize-existing-delivery-claim", source, destination, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+	payload, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(payload)
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding(transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, claim.IdempotencyKey, source, sourceAccount, hex.EncodeToString(digest[:]), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+	mux := http.NewServeMux()
+	instruction.NewHandler(instruction.NewStore(db)).Register(mux)
+	linkBody := []byte(`{"transfer_id":"` + transferID.String() + `","source_participant_id":"` + source.String() + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/qr-instruction-links", bytes.NewReader(linkBody))
+	req.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("materialization with existing delivery: expected 409, got %d: %s", response.Code, response.Body.String())
+	}
+	var links, deliveries, instructions, journals int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM qr_instruction_link WHERE transfer_id=$1`, transferID).Scan(&links); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&instructions); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	if links != 0 || deliveries != 1 || instructions != 0 || journals != 1 {
+		t.Fatalf("materialization mutated existing delivery state: links=%d deliveries=%d instructions=%d journals=%d", links, deliveries, instructions, journals)
+	}
+}
+
+func TestQRClaimAndDeliveryCommitOrderingsAreSerialized(t *testing.T) {
+	cases := []struct {
+		name       string
+		claimFirst bool
+		automatic  bool
+	}{
+		{name: "claim-first-direct", claimFirst: true},
+		{name: "delivery-first-direct", claimFirst: false},
+		{name: "claim-first-automatic", claimFirst: true, automatic: true},
+		{name: "delivery-first-automatic", claimFirst: false, automatic: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, store := testStore(t)
+			defer db.Close()
+			ctx := context.Background()
+			source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+			destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			if err := store.CreateAccount(ctx, source, 500); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+				t.Fatal(err)
+			}
+			readyInstruction(t, db, transferID, source, receiver, 100, correlationID, destinationAccount, clearingAccount)
+			if _, err := store.Settle(ctx, transferID, source, receiver, 100, "ordering-"+tc.name, correlationID, destinationAccount, clearingAccount); err != nil {
+				t.Fatal(err)
+			}
+			claim := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "ordering-claim-" + tc.name, "source_participant_id": source, "destination_participant_id": receiver, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 100, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID}
+			claimBody, err := json.Marshal(claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+			mux := http.NewServeMux()
+			instruction.NewHandler(instruction.NewStore(db)).Register(mux)
+			createClaim := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/internal/v1/qr-instructions", bytes.NewReader(claimBody))
+				req.Header.Set("Authorization", "Bearer synthetic-source-token")
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, req)
+				return response
+			}
+			if tc.claimFirst {
+				response := createClaim()
+				if response.Code != http.StatusAccepted {
+					t.Fatalf("claim-first: expected 202, got %d: %s", response.Code, response.Body.String())
+				}
+			} else if tc.automatic {
+				if err := store.EnqueueEligibleDeliveries(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := store.EnqueueDelivery(ctx, transferID, receiver, destinationAccount, clearingAccount); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.claimFirst {
+				var err error
+				if tc.automatic {
+					err = store.EnqueueEligibleDeliveries(ctx)
+				} else {
+					_, err = store.EnqueueDelivery(ctx, transferID, receiver, destinationAccount, clearingAccount)
+					if err != ErrDeliveryCaptureNotProven {
+						t.Fatalf("claim-first direct guard: got %v", err)
+					}
+					err = nil
+				}
+				if err != nil {
+					t.Fatalf("claim-first delivery path: %v", err)
+				}
+			} else {
+				response := createClaim()
+				if response.Code != http.StatusConflict {
+					t.Fatalf("delivery-first claim: expected 409, got %d: %s", response.Code, response.Body.String())
+				}
+			}
+			var bindings, deliveries int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&bindings); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			if tc.claimFirst {
+				if bindings != 1 || deliveries != 0 || state != "SETTLED" {
+					t.Fatalf("claim-first invariant failed: bindings=%d deliveries=%d state=%s", bindings, deliveries, state)
+				}
+			} else if bindings != 0 || deliveries != 1 || state != "CREDIT_PENDING" {
+				t.Fatalf("delivery-first invariant failed: bindings=%d deliveries=%d state=%s", bindings, deliveries, state)
+			}
+		})
+	}
+}
+
+func TestOverlappingClaimAndDeliveryHaveOneSerializedWinner(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "automatic"}[automatic], func(t *testing.T) {
+			db, store := testStore(t)
+			defer db.Close()
+			ctx := context.Background()
+			source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+			destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			if err := store.CreateAccount(ctx, source, 500); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+				t.Fatal(err)
+			}
+			readyInstruction(t, db, transferID, source, receiver, 100, correlationID, destinationAccount, clearingAccount)
+			if _, err := store.Settle(ctx, transferID, source, receiver, 100, "overlap-"+transferID.String(), correlationID, destinationAccount, clearingAccount); err != nil {
+				t.Fatal(err)
+			}
+			claim := struct {
+				ProtocolVersion          string    `json:"protocol_version"`
+				TransferID               uuid.UUID `json:"transfer_id"`
+				IdempotencyKey           string    `json:"idempotency_key"`
+				SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+				DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+				SourceAccountID          uuid.UUID `json:"source_account_id"`
+				DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+				ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+				AmountMinor              int64     `json:"amount_minor"`
+				Currency                 string    `json:"currency"`
+				PaymentFingerprint       string    `json:"payment_fingerprint"`
+				CorrelationID            uuid.UUID `json:"correlation_id"`
+			}{"p22-qr-v1", transferID, "overlap-claim-" + transferID.String(), source, receiver, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+			claimBody, err := json.Marshal(claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+			mux := http.NewServeMux()
+			instruction.NewHandler(instruction.NewStore(db)).Register(mux)
+			start := make(chan struct{})
+			claimResult := make(chan int, 1)
+			deliveryResult := make(chan error, 1)
+			go func() {
+				<-start
+				req := httptest.NewRequest(http.MethodPost, "/internal/v1/qr-instructions", bytes.NewReader(claimBody))
+				req.Header.Set("Authorization", "Bearer synthetic-source-token")
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, req)
+				claimResult <- response.Code
+			}()
+			go func() {
+				<-start
+				if automatic {
+					deliveryResult <- store.EnqueueEligibleDeliveries(ctx)
+				} else {
+					_, err := store.EnqueueDelivery(ctx, transferID, receiver, destinationAccount, clearingAccount)
+					deliveryResult <- err
+				}
+			}()
+			close(start)
+			claimCode, deliveryErr := <-claimResult, <-deliveryResult
+			if claimCode == http.StatusAccepted {
+				if deliveryErr != nil && deliveryErr != ErrDeliveryCaptureNotProven {
+					t.Fatalf("claim winner delivery error: %v", deliveryErr)
+				}
+			} else if claimCode == http.StatusConflict {
+				if deliveryErr != nil {
+					t.Fatalf("delivery winner error: %v", deliveryErr)
+				}
+			} else {
+				t.Fatalf("unexpected claim status: %d", claimCode)
+			}
+			var bindings, deliveries int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&bindings); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			if claimCode == http.StatusAccepted && (bindings != 1 || deliveries != 0 || state != "SETTLED") {
+				t.Fatalf("claim winner invariant: bindings=%d deliveries=%d state=%s", bindings, deliveries, state)
+			}
+			if claimCode == http.StatusConflict && (bindings != 0 || deliveries != 1 || state != "CREDIT_PENDING") {
+				t.Fatalf("delivery winner invariant: bindings=%d deliveries=%d state=%s", bindings, deliveries, state)
+			}
+		})
+	}
+}
+
+func waitForQRAdvisoryWaiter(ctx context.Context, db *sql.DB, holderPID, database, classID, objectID, objectSubID int64) error {
+	for {
+		var waiting int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND database=$1 AND classid=$2 AND objid=$3 AND objsubid=$4 AND pid<>$5 AND granted=false`, database, classID, objectID, objectSubID, holderPID).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting > 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timed out waiting for a PostgreSQL advisory-lock waiter for holder pid %d lock (%d,%d,%d,%d): %w", holderPID, database, classID, objectID, objectSubID, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func runUnderHeldQRAdvisoryLock(t *testing.T, db *sql.DB, transferID uuid.UUID, operation func() error) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+transferID.String()); err != nil {
+		t.Fatal(err)
+	}
+	var holderPID, database, classID, objectID, objectSubID int64
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT database,classid,objid,objsubid FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted=true LIMIT 1`, holderPID).Scan(&database, &classID, &objectID, &objectSubID); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- operation() }()
+	if err := waitForQRAdvisoryWaiter(ctx, db, holderPID, database, classID, objectID, objectSubID); err != nil {
+		_ = tx.Rollback()
+		select {
+		case <-result:
+		case <-time.After(time.Second):
+		}
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case resultErr := <-result:
+		return resultErr
+	case <-ctx.Done():
+		t.Fatal(fmt.Errorf("operation did not finish after advisory lock release: %w", ctx.Err()))
+		return ctx.Err()
+	}
+}
+
+func TestQRAdvisoryLockContentionIsObservedForClaimDeliveryAndMaterialization(t *testing.T) {
+	// Automatic enqueue intentionally filters QR bindings before calling EnqueueDelivery;
+	// its filtering and final recheck are covered by the public ordering tests below.
+	for _, automatic := range []bool{false} {
+		t.Run(map[bool]string{false: "direct"}[automatic], func(t *testing.T) {
+			db, store := testStore(t)
+			defer db.Close()
+			ctx := context.Background()
+			source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+			destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			if err := store.CreateAccount(ctx, source, 500); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+				t.Fatal(err)
+			}
+			readyInstruction(t, db, transferID, source, receiver, 100, correlationID, destinationAccount, clearingAccount)
+			if _, err := store.Settle(ctx, transferID, source, receiver, 100, "lock-claim-"+transferID.String(), correlationID, destinationAccount, clearingAccount); err != nil {
+				t.Fatal(err)
+			}
+			claim := struct {
+				ProtocolVersion          string    `json:"protocol_version"`
+				TransferID               uuid.UUID `json:"transfer_id"`
+				IdempotencyKey           string    `json:"idempotency_key"`
+				SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+				DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+				SourceAccountID          uuid.UUID `json:"source_account_id"`
+				DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+				ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+				AmountMinor              int64     `json:"amount_minor"`
+				Currency                 string    `json:"currency"`
+				PaymentFingerprint       string    `json:"payment_fingerprint"`
+				CorrelationID            uuid.UUID `json:"correlation_id"`
+			}{"p22-qr-v1", transferID, "lock-claim-" + transferID.String(), source, receiver, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+			claimBody, err := json.Marshal(claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+			mux := http.NewServeMux()
+			instruction.NewHandler(instruction.NewStore(db)).Register(mux)
+			claimErr := runUnderHeldQRAdvisoryLock(t, db, transferID, func() error {
+				req := httptest.NewRequest(http.MethodPost, "/internal/v1/qr-instructions", bytes.NewReader(claimBody))
+				req.Header.Set("Authorization", "Bearer synthetic-source-token")
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, req)
+				if response.Code != http.StatusAccepted {
+					return fmt.Errorf("claim status %d: %s", response.Code, response.Body.String())
+				}
+				return nil
+			})
+			if claimErr != nil {
+				t.Fatal(claimErr)
+			}
+			deliveryErr := runUnderHeldQRAdvisoryLock(t, db, transferID, func() error {
+				if automatic {
+					return store.EnqueueEligibleDeliveries(ctx)
+				}
+				_, err := store.EnqueueDelivery(ctx, transferID, receiver, destinationAccount, clearingAccount)
+				return err
+			})
+			if deliveryErr != ErrDeliveryCaptureNotProven {
+				t.Fatalf("delivery after lock-verified claim: %v", deliveryErr)
+			}
+		})
+	}
+	{
+		db, store := testStore(t)
+		defer db.Close()
+		ctx := context.Background()
+		source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+		destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		if err := store.CreateAccount(ctx, source, 500); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+			t.Fatal(err)
+		}
+		readyInstruction(t, db, transferID, source, receiver, 100, correlationID, destinationAccount, clearingAccount)
+		if _, err := store.Settle(ctx, transferID, source, receiver, 100, "lock-materialize-"+transferID.String(), correlationID, destinationAccount, clearingAccount); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueDelivery(ctx, transferID, receiver, destinationAccount, clearingAccount); err != nil {
+			t.Fatal(err)
+		}
+		claim := struct {
+			ProtocolVersion          string    `json:"protocol_version"`
+			TransferID               uuid.UUID `json:"transfer_id"`
+			IdempotencyKey           string    `json:"idempotency_key"`
+			SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+			DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+			SourceAccountID          uuid.UUID `json:"source_account_id"`
+			DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+			ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+			AmountMinor              int64     `json:"amount_minor"`
+			Currency                 string    `json:"currency"`
+			PaymentFingerprint       string    `json:"payment_fingerprint"`
+			CorrelationID            uuid.UUID `json:"correlation_id"`
+		}{"p22-qr-v1", transferID, "lock-materialize-claim", source, receiver, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+		payload, err := json.Marshal(claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(payload)
+		if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding(transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, claim.IdempotencyKey, source, sourceAccount, hex.EncodeToString(digest[:]), string(payload)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+		mux := http.NewServeMux()
+		instruction.NewHandler(instruction.NewStore(db)).Register(mux)
+		linkBody := []byte(`{"transfer_id":"` + transferID.String() + `","source_participant_id":"` + source.String() + `"}`)
+		materializeErr := runUnderHeldQRAdvisoryLock(t, db, transferID, func() error {
+			req := httptest.NewRequest(http.MethodPost, "/internal/v1/qr-instruction-links", bytes.NewReader(linkBody))
+			req.Header.Set("Authorization", "Bearer synthetic-source-token")
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, req)
+			if response.Code != http.StatusConflict {
+				return fmt.Errorf("materialization status %d: %s", response.Code, response.Body.String())
+			}
+			return nil
+		})
+		if materializeErr != nil {
+			t.Fatal(materializeErr)
+		}
+		var links, deliveries int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM qr_instruction_link WHERE transfer_id=$1`, transferID).Scan(&links); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+			t.Fatal(err)
+		}
+		if links != 0 || deliveries != 1 {
+			t.Fatalf("materialization contention mutated state: links=%d deliveries=%d", links, deliveries)
+		}
+	}
+}
+
+func TestQRClaimOnlySettlementIsRejectedWithoutMutation(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, destination, transferID := uuid.New(), uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, sourceAccount, correlationID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
+	claim := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "claim-only-" + uuid.NewString(), "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID}
+	payload, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(payload)
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding(transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, claim["idempotency_key"], source, sourceAccount, hex.EncodeToString(digest[:]), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", `{"`+source.String()+`":"synthetic-source-token"}`)
+	mux := http.NewServeMux()
+	NewHandler(store).Register(mux)
+	request := httptest.NewRequest(http.MethodPost, "/internal/v1/settlements", bytes.NewReader([]byte(`{"transfer_id":"`+transferID.String()+`","source_participant_id":"`+source.String()+`","destination_participant_id":"`+destination.String()+`","amount_minor":200,"idempotency_key":"claim-only-settlement","correlation_id":"`+correlationID.String()+`","destination_account_id":"`+destinationAccount.String()+`","clearing_account_id":"`+clearingAccount.String()+`"}`)))
+	request.Header.Set("Authorization", "Bearer synthetic-source-token")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("claim-only settlement: expected 422, got %d: %s", response.Code, response.Body.String())
+	}
+	var journals int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	var sourceBalance, destinationBalance int64
+	if err := db.QueryRowContext(ctx, `SELECT balance_minor FROM settlement_account WHERE participant_id=$1`, source).Scan(&sourceBalance); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT balance_minor FROM settlement_account WHERE participant_id=$1`, destination).Scan(&destinationBalance); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if journals != 0 || sourceBalance != 500 || destinationBalance != 0 || state != "READY_FOR_SETTLEMENT" {
+		t.Fatalf("claim-only settlement mutated state: journals=%d source=%d destination=%d state=%s", journals, sourceBalance, destinationBalance, state)
 	}
 }
 

@@ -48,6 +48,7 @@ type transitionRequest struct {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/transfers", h.create)
 	mux.HandleFunc("POST /internal/v1/qr-instructions", h.createQRBinding)
+	mux.HandleFunc("POST /internal/v1/qr-instruction-links", h.materializeQRInstructionLink)
 	mux.HandleFunc("GET /internal/v1/transfers/{id}", h.get)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/transitions", h.transition)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/funds-reserved", h.fundsReserved)

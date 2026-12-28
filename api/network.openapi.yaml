@@ -35,6 +35,29 @@ paths:
         '401': {description: Token ausente, inválido o de otro participante}
         '409': {description: Conflicto de identidad o contenido para la misma clave/transferencia}
         '503': {description: Persistencia no disponible}
+  /internal/v1/qr-instruction-links:
+    post:
+      summary: Materializar atómicamente un claim QR en una instrucción versionada
+      description: Requiere el bearer del participante origen. Valida el claim persistido y crea una instrucción y un vínculo QR inmutable en la misma transacción. Un replay idéntico devuelve el resultado original; no reserva, captura, liquida ni entrega fondos.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transfer_id, source_participant_id]
+              additionalProperties: false
+              properties:
+                transfer_id: {type: string, format: uuid}
+                source_participant_id: {type: string, format: uuid}
+      responses:
+        '202': {description: Instrucción y vínculo materializados o replay idéntico}
+        '400': {description: Solicitud inválida}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
+        '404': {description: Claim QR no encontrado}
+        '409': {description: Conflicto de identidad, vínculo o instrucción existente}
+        '500': {description: No se pudo materializar la instrucción}
   /internal/v1/settlements:
     post:
       summary: Crear journal de liquidación para la instrucción lista
@@ -69,7 +92,7 @@ paths:
       security: [{qrParticipantBearer: []}]
       parameters: [{name: transfer_id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses:
-        '200': {description: Journal central confirmado y enlazado al claim QR; no prueba captura del pagador, content: {application/json: {schema: {$ref: '#/components/schemas/QrSettlementEvidence'}}}}
+        '200': {description: Journal central confirmado y enlazado al claim QR; no prueba captura del pagador. La liquidación puede preceder a captura, pero un QR materializado no habilita delivery sin evidencia durable de captura, content: {application/json: {schema: {$ref: '#/components/schemas/QrSettlementEvidence'}}}}
         '400': {description: transfer_id inválido}
         '401': {description: Token ausente, inválido o correspondiente a otro participante}
         '404': {description: No existe journal que coincida con el vínculo autenticado}

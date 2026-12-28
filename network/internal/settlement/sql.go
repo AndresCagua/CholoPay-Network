@@ -33,6 +33,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	// Keep upgrades from the preceding delivery slice non-destructive.
 	for _, q := range []string{
 		`ALTER TABLE settlement_account ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+		`ALTER TABLE settlement_journal ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`,
 		`ALTER TABLE settlement_account ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`,
 		`ALTER TABLE settlement_journal ADD COLUMN IF NOT EXISTS destination_account_id UUID`,
 		`ALTER TABLE settlement_journal ADD COLUMN IF NOT EXISTS clearing_account_id UUID`,

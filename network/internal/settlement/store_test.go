@@ -2,7 +2,11 @@ package settlement
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"github.com/cholopay/network/internal/instruction"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -31,7 +35,7 @@ func testStore(t *testing.T) (*sql.DB, *Store) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "TRUNCATE reconciliation_difference, reconciliation_run, settlement_delivery, settlement_entry, settlement_journal, settlement_account, transfer_instruction CASCADE"); err != nil {
+	if _, err := db.ExecContext(ctx, "TRUNCATE reconciliation_difference, reconciliation_run, settlement_delivery, settlement_entry, settlement_journal, settlement_account, qr_instruction_link, qr_source_binding, transfer_instruction CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	return db, NewStore(db)
@@ -55,6 +59,60 @@ func deliveryUUID(values []uuid.UUID, index int) *uuid.UUID {
 	}
 	value := values[index]
 	return &value
+}
+
+func TestMaterializedQRLinkIsVerifiedAndCopiedToJournal(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, destination := uuid.New(), uuid.New()
+	destinationAccount, clearingAccount, transferID, correlationID, sourceAccount := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, destination, 125, correlationID, destinationAccount, clearingAccount)
+	claim := struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID `json:"correlation_id"`
+	}{"p22-qr-v1", transferID, "materialized-" + uuid.NewString(), source, destination, sourceAccount, destinationAccount, clearingAccount, 125, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+	payload, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(payload)
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, claim.IdempotencyKey, source, sourceAccount, hex.EncodeToString(digest[:]), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_instruction_link (transfer_id,protocol_version,source_participant_id,source_account_id,payment_fingerprint,claim_digest) VALUES ($1,$2,$3,$4,$5,$6)`, transferID, claim.ProtocolVersion, source, sourceAccount, claim.PaymentFingerprint, hex.EncodeToString(digest[:])); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := store.Settle(ctx, transferID, source, destination, 125, "settlement-"+uuid.NewString(), correlationID, destinationAccount, clearingAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var linkedAccount, linkedFingerprint string
+	if err := db.QueryRowContext(ctx, `SELECT qr_source_account_id::text,qr_payment_fingerprint FROM settlement_journal WHERE journal_id=$1`, journal.JournalID).Scan(&linkedAccount, &linkedFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if linkedAccount != sourceAccount.String() || linkedFingerprint != claim.PaymentFingerprint {
+		t.Fatalf("journal lost QR identity: account=%s fingerprint=%s", linkedAccount, linkedFingerprint)
+	}
+	if _, err := store.Settle(ctx, transferID, source, destination, 125, journal.IdempotencyKey, uuid.New(), destinationAccount, clearingAccount); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("materialized QR correlation conflict: got %v", err)
+	}
 }
 
 func TestSettlementIsBalancedAndIdempotent(t *testing.T) {

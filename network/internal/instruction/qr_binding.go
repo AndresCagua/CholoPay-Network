@@ -90,20 +90,49 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	digest := sha256.Sum256(payload)
 	hash := hex.EncodeToString(digest[:])
-	_, err = h.store.db.ExecContext(r.Context(), `INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, request.TransferID, request.IdempotencyKey, request.SourceParticipantID, request.SourceAccountID, hash, string(payload))
+	tx, err := h.store.db.BeginTx(r.Context(), nil)
 	if err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+request.TransferID.String()); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	var deliveryTable sql.NullString
+	if err := tx.QueryRowContext(r.Context(), `SELECT to_regclass('settlement_delivery')`).Scan(&deliveryTable); err != nil {
+		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	if deliveryTable.Valid {
+		var deliveries int
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, request.TransferID).Scan(&deliveries); err != nil {
+			http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+			return
+		}
+		if deliveries > 0 {
+			http.Error(w, "conflicto de vínculo", http.StatusConflict)
+			return
+		}
+	}
+	if _, err = tx.ExecContext(r.Context(), `INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, request.TransferID, request.IdempotencyKey, request.SourceParticipantID, request.SourceAccountID, hash, string(payload)); err != nil {
 		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
 		return
 	}
 	var storedID uuid.UUID
 	var storedHash string
-	err = h.store.db.QueryRowContext(r.Context(), `SELECT transfer_id,request_digest FROM qr_source_binding WHERE idempotency_key=$1`, request.IdempotencyKey).Scan(&storedID, &storedHash)
+	err = tx.QueryRowContext(r.Context(), `SELECT transfer_id,request_digest FROM qr_source_binding WHERE idempotency_key=$1`, request.IdempotencyKey).Scan(&storedID, &storedHash)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (storedID != request.TransferID || storedHash != hash)) {
 		http.Error(w, "conflicto de vínculo", http.StatusConflict)
 		return
 	}
 	if err != nil {
 		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"transfer_id": request.TransferID, "state": "BINDING_RECORDED"})
