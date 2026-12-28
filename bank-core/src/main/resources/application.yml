@@ -14,6 +14,14 @@ server:
 cholopay:
   participant-id: ${PARTICIPANT_ID:COSTA}
   qr-reservations-enabled: ${QR_PROTOCOL_RESERVATIONS_ENABLED:false}
+  qr-reservations:
+    interbank-clearing-account-id: ${BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID:}
+  qr-network:
+    base-url: ${QR_NETWORK_BASE_URL:}
+    participant-token: ${QR_NETWORK_PARTICIPANT_TOKEN:}
+    http-timeout: ${QR_NETWORK_HTTP_TIMEOUT:2s}
+  qr-recovery:
+    poll-delay-ms: ${QR_RECOVERY_POLL_DELAY_MS:1000}
   outbox:
     event-name: TRANSFER_REQUESTED
     schema-version: 1.0

@@ -1,6 +1,7 @@
 package com.cholopay.bankcore.service;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ConnectionCallback;
@@ -20,10 +21,155 @@ public class JdbcQrReservationService {
     public static final String PROTOCOL_VERSION = "p22-qr-v1";
 
     private final JdbcTemplate jdbc;
+    private final String interbankClearingAccount;
 
-    public JdbcQrReservationService(JdbcTemplate jdbc) {
+    public JdbcQrReservationService(JdbcTemplate jdbc,
+                                    @Value("${cholopay.qr-reservations.interbank-clearing-account-id:}") String interbankClearingAccount) {
         this.jdbc = jdbc;
+        this.interbankClearingAccount = interbankClearingAccount;
     }
+
+    /** Fails closed unless the configured payer clearing account is a bank-owned USD ledger account. */
+    public UUID requireInterbankClearingAccount(String participantId, UUID sourceAccountId) {
+        if (interbankClearingAccount == null || interbankClearingAccount.isBlank())
+            throw new IllegalStateException("payer-bank interbank clearing account is not configured");
+        final UUID clearingId;
+        try { clearingId = UUID.fromString(interbankClearingAccount); }
+        catch (IllegalArgumentException invalid) { throw new IllegalStateException("payer-bank interbank clearing account is invalid"); }
+        if (clearingId.equals(sourceAccountId))
+            throw new IllegalStateException("source and interbank clearing accounts must differ");
+        Integer valid = jdbc.queryForObject("SELECT COUNT(*) FROM ledger_account WHERE id=? AND participant_id=? AND currency='USD' AND customer_id IS NULL",
+                Integer.class, clearingId, participantId);
+        if (valid == null || valid != 1)
+            throw new IllegalStateException("configured payer-bank clearing account is unavailable");
+        return clearingId;
+    }
+
+    /** Applies a bank-owned capture only when the central network has durably authenticated SETTLED evidence. */
+    @Transactional
+    public LifecycleResult capture(String participantId, UUID sourceParticipantId, UUID transferId,
+                                   UUID sourceAccountId, long amountMinor, String currency,
+                                   String protocolVersion, String paymentFingerprint, String idempotencyKey,
+                                   String centralStatus, UUID evidenceReference, UUID centralJournalId,
+                                   String evidenceHash) {
+        return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
+                protocolVersion, paymentFingerprint, idempotencyKey, "CAPTURE", centralStatus,
+                evidenceReference, centralJournalId, evidenceHash);
+    }
+
+    /** Releases only an active reservation on authenticated terminal rejection evidence. */
+    @Transactional
+    public LifecycleResult release(String participantId, UUID sourceParticipantId, UUID transferId,
+                                   UUID sourceAccountId, long amountMinor, String currency,
+                                   String protocolVersion, String paymentFingerprint, String idempotencyKey,
+                                   String centralStatus, UUID evidenceReference, UUID centralJournalId,
+                                   String evidenceHash) {
+        return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
+                protocolVersion, paymentFingerprint, idempotencyKey, "RELEASE", centralStatus,
+                evidenceReference, centralJournalId, evidenceHash);
+    }
+
+    private LifecycleResult finish(String participantId, UUID sourceParticipantId, UUID transferId,
+                                   UUID sourceAccountId, long amountMinor, String currency,
+                                   String protocolVersion, String paymentFingerprint, String idempotencyKey,
+                                   String operation, String centralStatus, UUID evidenceReference,
+                                   UUID centralJournalId, String evidenceHash) {
+        validateRequest(participantId, sourceParticipantId, "authenticated-adapter", transferId, sourceAccountId, amountMinor,
+                currency, protocolVersion, paymentFingerprint, idempotencyKey);
+        if (evidenceReference == null || evidenceHash == null || !evidenceHash.matches("[0-9a-f]{64}"))
+            throw new IllegalArgumentException("durable central evidence is required");
+        if ("CAPTURE".equals(operation) && (!"SETTLED_JOURNAL_COMMITTED".equals(centralStatus)
+                || centralJournalId == null || !evidenceReference.equals(centralJournalId)))
+            throw new IllegalArgumentException("capture requires exact central SETTLED journal evidence");
+        if ("RELEASE".equals(operation) && (!"REJECTED_TERMINAL_EVIDENCE".equals(centralStatus)
+                || centralJournalId != null))
+            throw new IllegalArgumentException("release requires exact central terminal rejection evidence");
+        UUID clearingId = null;
+        if ("CAPTURE".equals(operation)) {
+            clearingId = requireInterbankClearingAccount(participantId, sourceAccountId);
+        }
+        lockTransfer(transferId);
+        StoredLifecycle existing = lifecycle(transferId, operation);
+        String requestHash = lifecycleHash(sourceParticipantId, transferId, sourceAccountId, amountMinor,
+                currency.toUpperCase(Locale.ROOT), protocolVersion, paymentFingerprint, operation,
+                centralStatus, evidenceReference, centralJournalId, evidenceHash, clearingId);
+        if (existing != null) {
+            if (!existing.requestHash().equals(requestHash) || !existing.idempotencyKey().equals(idempotencyKey))
+                throw new IdempotencyConflictException();
+            return new LifecycleResult(transferId, existing.reservationId(), operation, existing.operationId(), existing.journalId(), true);
+        }
+        StoredReservation reservation = storedReservation(transferId);
+        if (reservation == null || !reservation.sourceAccountId().equals(sourceAccountId)
+                || !reservation.sourceParticipantId().equals(sourceParticipantId)
+                || reservation.amountMinor() != amountMinor || !reservation.currency().equalsIgnoreCase(currency)
+                || !protocolVersion.equals(reservation.protocolVersion())
+                || !paymentFingerprint.equals(reservation.paymentFingerprint())
+                || !reservation.status().equals("ACTIVE")) throw new LifecycleConflictException();
+        if (clearingId != null && clearingId.equals(sourceAccountId))
+            throw new IllegalStateException("source and interbank clearing accounts must differ");
+        List<UUID> accounts = clearingId == null ? List.of(sourceAccountId)
+                : List.of(sourceAccountId, clearingId).stream().sorted().toList();
+        List<UUID> lockedAccounts = jdbc.query("SELECT id FROM ledger_account WHERE id IN (" + "?,".repeat(accounts.size()).replaceAll(",$", "") + ") ORDER BY id FOR UPDATE",
+                (rs, row) -> rs.getObject(1, UUID.class), accounts.toArray());
+        if (lockedAccounts.size() != accounts.size())
+            throw new IllegalStateException("configured interbank clearing account is unavailable");
+        if (clearingId != null) {
+            Integer validClearing = jdbc.queryForObject("SELECT COUNT(*) FROM ledger_account WHERE id=? AND participant_id=? AND currency='USD' AND customer_id IS NULL",
+                    Integer.class, clearingId, participantId);
+            if (validClearing == null || validClearing != 1)
+                throw new IllegalStateException("configured payer-bank clearing account is unavailable");
+        }
+        UUID journalId = null;
+        if ("CAPTURE".equals(operation)) {
+            journalId = UUID.randomUUID();
+            int debited = jdbc.update("UPDATE ledger_account SET posted_balance_minor = posted_balance_minor - ?, reserved_balance_minor = reserved_balance_minor - ? WHERE id = ? AND posted_balance_minor >= ? AND reserved_balance_minor >= ?",
+                    amountMinor, amountMinor, sourceAccountId, amountMinor, amountMinor);
+            if (debited != 1) throw new InsufficientFundsException();
+            jdbc.update("UPDATE ledger_account SET posted_balance_minor = posted_balance_minor + ? WHERE id = ?", amountMinor, clearingId);
+            jdbc.update("INSERT INTO journal(id,transaction_id,idempotency_key,correlation_id,request_hash) VALUES (?, ?, ?, ?, ?)",
+                    journalId, transferId, "qr-capture:" + idempotencyKey, UUID.randomUUID(), requestHash);
+            jdbc.update("INSERT INTO journal_entry(id,journal_id,account_id,amount_minor,direction,currency) VALUES (?, ?, ?, ?, 'DEBIT','USD'), (?, ?, ?, ?, 'CREDIT','USD')",
+                    UUID.randomUUID(), journalId, sourceAccountId, amountMinor, UUID.randomUUID(), journalId, clearingId, amountMinor);
+        } else {
+            int released = jdbc.update("UPDATE ledger_account SET reserved_balance_minor = reserved_balance_minor - ? WHERE id = ? AND reserved_balance_minor >= ?",
+                    amountMinor, sourceAccountId, amountMinor);
+            if (released != 1) throw new LifecycleConflictException();
+        }
+        jdbc.update("UPDATE balance_reservation SET status = ? WHERE transfer_id = ? AND status = 'ACTIVE'",
+                "CAPTURE".equals(operation) ? "CAPTURED" : "RELEASED", transferId);
+        UUID operationId = UUID.randomUUID();
+        String evidenceKind = "CAPTURE".equals(operation) ? "CENTRAL_SETTLEMENT" : "CENTRAL_TERMINAL";
+        jdbc.update("INSERT INTO qr_reservation_operation(id,transfer_id,reservation_id,customer_id,source_participant_id,operation_type,idempotency_key,request_hash,result_status,evidence_kind,evidence_reference,evidence_hash,central_status,central_journal_id,bank_journal_id,clearing_account_id) "
+                        + "SELECT ?, ?, ?, customer_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM qr_reservation_operation WHERE transfer_id = ? AND operation_type = 'RESERVE'",
+                operationId, transferId, reservation.reservationId(), sourceParticipantId, operation, idempotencyKey,
+                requestHash, "CAPTURE".equals(operation) ? "CAPTURED" : "RELEASED", evidenceKind, evidenceReference, evidenceHash,
+                centralStatus, centralJournalId, journalId, clearingId, transferId);
+        return new LifecycleResult(transferId, reservation.reservationId(), operation, operationId, journalId, false);
+    }
+
+    private StoredLifecycle lifecycle(UUID transferId, String operation) {
+        List<StoredLifecycle> rows = jdbc.query("SELECT id, reservation_id, idempotency_key, request_hash, bank_journal_id FROM qr_reservation_operation WHERE transfer_id = ? AND operation_type = ?",
+                (rs, row) -> new StoredLifecycle(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class)), transferId, operation);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private String lifecycleHash(UUID participant, UUID transfer, UUID account, long amount, String currency,
+                                 String protocol, String fingerprint, String operation, String status,
+                                 UUID evidence, UUID journal, String evidenceHash, UUID clearing) {
+        return sha256(String.join("\n", participant.toString(), transfer.toString(), account.toString(), Long.toString(amount),
+                currency, protocol, fingerprint, operation, status, evidence.toString(), journal == null ? "" : journal.toString(), evidenceHash,
+                clearing == null ? "" : clearing.toString()));
+    }
+
+    private static String sha256(String value) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (Exception e) { throw new IllegalStateException("could not hash QR lifecycle identity", e); }
+    }
+
+    private record StoredLifecycle(UUID operationId, UUID reservationId, String idempotencyKey, String requestHash, UUID journalId) { }
+    public record LifecycleResult(UUID transferId, UUID reservationId, String operation, UUID operationId, UUID journalId, boolean replayed) { }
+    public static final class LifecycleConflictException extends RuntimeException { }
+
 
     @Transactional
     public ReservationResult reserve(String participantId, UUID sourceParticipantId, String customerToken,
@@ -128,12 +274,13 @@ public class JdbcQrReservationService {
     private StoredReservation storedReservation(UUID transferId) {
         List<StoredReservation> rows = jdbc.query(
                 "SELECT r.id, r.account_id, r.transfer_id, r.amount_minor, r.currency, r.status, "
-                        + "o.customer_id, o.source_participant_id, o.idempotency_key, o.request_hash "
+                        + "o.customer_id, o.source_participant_id, o.idempotency_key, o.request_hash, r.protocol_version, r.payment_fingerprint "
                         + "FROM balance_reservation r JOIN qr_reservation_operation o ON o.reservation_id = r.id "
                         + "WHERE r.transfer_id = ? AND o.operation_type = 'RESERVE'",
                 (rs, row) -> new StoredReservation(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
                         rs.getObject(3, UUID.class), rs.getLong(4), rs.getString(5), rs.getString(6),
-                        rs.getObject(7, UUID.class), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10)),
+                        rs.getObject(7, UUID.class), rs.getObject(8, UUID.class), rs.getString(9), rs.getString(10),
+                        rs.getString(11), rs.getString(12)),
                 transferId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -185,7 +332,8 @@ public class JdbcQrReservationService {
     private record CustomerAccount(UUID customerId, String currency, long postedBalanceMinor, long reservedBalanceMinor) { }
     private record StoredReservation(UUID reservationId, UUID sourceAccountId, UUID transferId, long amountMinor,
                                      String currency, String status, UUID customerId, UUID sourceParticipantId,
-                                     String idempotencyKey, String requestHash) {
+                                     String idempotencyKey, String requestHash, String protocolVersion,
+                                     String paymentFingerprint) {
         ReservationResult result(boolean replayed) {
             return new ReservationResult(transferId, reservationId, sourceAccountId, amountMinor, currency, status, replayed);
         }

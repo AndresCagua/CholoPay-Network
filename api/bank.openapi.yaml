@@ -279,6 +279,30 @@ paths:
         '409': {description: Conflicto con una reserva o replay existente, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '422': {description: Fondos disponibles insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '503': {description: Recurso deshabilitado por seguridad, configuración o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/qr/reservations/{transfer_id}/capture:
+    post:
+      summary: Capturar una reserva con evidencia central SETTLED
+      description: Requiere autenticación AdapterRequestAuthenticator ligada al Idempotency-Key y al UUID de participante bancario configurado; exige evidencia central durable exacta SETTLED_JOURNAL_COMMITTED y su journal_id. No infiere liquidación por timeout o ausencia.
+      parameters:
+        - {in: path, name: transfer_id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Adapter-Timestamp, required: true, schema: {type: string}}
+        - {in: header, name: X-Adapter-Request-Id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Adapter-Signature, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 160}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationLifecycleInput'}}}}
+      responses: {'200': {description: Captura durable e idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationLifecycleResult'}}}}, '401': {description: Autenticación de adaptador inválida}, '409': {description: Conflicto de idempotencia o estado terminal}, '503': {description: Falta la cuenta de compensación configurada}}
+  /v1/qr/reservations/{transfer_id}/release:
+    post:
+      summary: Liberar una reserva con rechazo terminal central
+      description: Solo acepta evidencia central autenticada REJECTED_TERMINAL_EVIDENCE con decision_id; central_journal_id debe ser null. Nunca usa timeout o ausencia como rechazo.
+      parameters:
+        - {in: path, name: transfer_id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Adapter-Timestamp, required: true, schema: {type: string}}
+        - {in: header, name: X-Adapter-Request-Id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Adapter-Signature, required: true, schema: {type: string}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 160}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationLifecycleInput'}}}}
+      responses: {'200': {description: Liberación durable e idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationLifecycleResult'}}}}, '401': {description: Autenticación de adaptador inválida}, '409': {description: Conflicto de idempotencia o estado terminal}}
   /v1/qr/reservations/{transfer_id}:
     get:
       summary: Consultar una reserva local propia
@@ -346,6 +370,24 @@ components:
         amount_minor: {type: integer, format: int64, minimum: 1}
         currency: {type: string, const: USD}
         payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: Opaque SHA-256 claim persisted for later protocol validation; it does not prove QR validity.}
+    QrReservationLifecycleInput:
+      type: object
+      required: [source_participant_id, source_account_id, amount_minor, currency, protocol_version, payment_fingerprint, central_status, evidence_reference, evidence_hash]
+      properties:
+        source_participant_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, format: int64, minimum: 1}
+        currency: {type: string, const: USD}
+        protocol_version: {type: string, const: p22-qr-v1}
+        payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        central_status: {type: string, enum: [SETTLED_JOURNAL_COMMITTED, REJECTED_TERMINAL_EVIDENCE]}
+        evidence_reference: {type: string, format: uuid, description: journal_id on capture; decision_id on release}
+        central_journal_id: {type: string, format: uuid, nullable: true, description: Required for capture and null for release}
+        evidence_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the exact network evidence fields bound by the adapter signature}
+    QrReservationLifecycleResult:
+      type: object
+      required: [transferId, reservationId, operation, operationId, replayed]
+      properties: {transferId: {type: string, format: uuid}, reservationId: {type: string, format: uuid}, operation: {type: string, enum: [CAPTURE, RELEASE]}, operationId: {type: string, format: uuid}, journalId: {type: string, format: uuid, nullable: true, description: Bank journal ID for capture, null for release}, replayed: {type: boolean}}
     QrReservationResult:
       type: object
       required: [transfer_id, reservation_id, source_account_id, amount_minor, currency, status, replayed]
