@@ -99,15 +99,52 @@ func (s *Store) MarkReadyForSettlement(ctx context.Context, id, causation uuid.U
 	return s.Advance(ctx, id, transfer.ReadyForSettlement, causation)
 }
 
+func (s *Store) AdvanceQR(ctx context.Context, id, source uuid.UUID, next transfer.State, causation uuid.UUID) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var storedSource uuid.UUID
+	var linked bool
+	if err = tx.QueryRowContext(ctx, `SELECT source_participant_id FROM transfer_instruction WHERE transfer_id=$1 AND (EXISTS (SELECT 1 FROM qr_source_binding WHERE transfer_id=$1) OR EXISTS (SELECT 1 FROM qr_instruction_link WHERE transfer_id=$1)) FOR UPDATE`, id).Scan(&storedSource); err != nil {
+		return err
+	}
+	linked = storedSource != uuid.Nil
+	if !linked || storedSource != source {
+		return errors.New("participante QR no autorizado")
+	}
+	return s.advanceTx(ctx, tx, id, next, causation)
+}
+
 func (s *Store) Advance(ctx context.Context, id uuid.UUID, next transfer.State, causation uuid.UUID) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	return s.advanceTx(ctx, tx, id, next, causation)
+}
+
+func (s *Store) advanceTx(ctx context.Context, tx *sql.Tx, id uuid.UUID, next transfer.State, causation uuid.UUID) error {
+	var err error
 	var current transfer.State
-	if err = tx.QueryRowContext(ctx, "SELECT state FROM transfer_instruction WHERE transfer_id=$1 FOR UPDATE", id).Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM transfer_instruction WHERE transfer_id=$1 FOR UPDATE", id).Scan(&current); err != nil {
 		return err
+	}
+	var terminal bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM qr_terminal_evidence WHERE transfer_id=$1)", id).Scan(&terminal); err != nil {
+		return err
+	}
+	var qrLinked bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM qr_source_binding WHERE transfer_id=$1) OR EXISTS (SELECT 1 FROM qr_instruction_link WHERE transfer_id=$1)", id).Scan(&qrLinked); err != nil {
+		return err
+	}
+	if qrLinked && (next == transfer.Rejected || next == transfer.Expired) {
+		return ErrQRTerminalEvidenceRequired
+	}
+	if terminal {
+		return ErrQRTerminalTooLate
 	}
 	if current == next {
 		var previous uuid.UUID
@@ -147,5 +184,7 @@ func equalUUID(left, right *uuid.UUID) bool {
 	}
 	return *left == *right
 }
+
+var ErrQRTerminalEvidenceRequired = errors.New("la instrucción QR requiere evidencia terminal autenticada")
 
 var ErrIdempotencyConflict = errors.New("la clave de idempotencia ya se usó con una solicitud diferente")

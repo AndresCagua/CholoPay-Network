@@ -20,7 +20,7 @@ const (
 )
 
 var transitions = map[State]map[State]bool{
-	Created:                      {Validating: true},
+	Created:                      {Validating: true, Rejected: true, Expired: true},
 	Validating:                   {FundsReserved: true, Rejected: true, Expired: true},
 	FundsReserved:                {ReadyForSettlement: true, Rejected: true, Expired: true},
 	ReadyForSettlement:           {Settled: true, UnknownPendingReconciliation: true},

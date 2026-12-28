@@ -36,6 +36,29 @@ type qrBindingRequest struct {
 
 var fingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+var errQRReceiverClearingConfig = errors.New("configuración de clearing QR ausente o inválida")
+
+// resolveQRReceiverClearingAccount is deliberately operator-configured. The
+// payer must never be allowed to choose the receiver's local clearing account.
+func resolveQRReceiverClearingAccount(destination, caller uuid.UUID) (uuid.UUID, error) {
+	var configured map[string]string
+	if os.Getenv("QR_RECEIVER_CLEARING_ACCOUNT_IDS") == "" || json.Unmarshal([]byte(os.Getenv("QR_RECEIVER_CLEARING_ACCOUNT_IDS")), &configured) != nil || len(configured) == 0 {
+		return uuid.Nil, errQRReceiverClearingConfig
+	}
+	value, ok := configured[destination.String()]
+	if !ok {
+		return uuid.Nil, errQRReceiverClearingConfig
+	}
+	resolved, err := uuid.Parse(value)
+	if err != nil || resolved == uuid.Nil || resolved.String() != value {
+		return uuid.Nil, errQRReceiverClearingConfig
+	}
+	if caller != uuid.Nil && caller != resolved {
+		return uuid.Nil, errQRReceiverClearingConfig
+	}
+	return resolved, nil
+}
+
 func qrParticipantAuthorized(r *http.Request, participant uuid.UUID) bool {
 	var tokens map[string]string
 	if json.Unmarshal([]byte(os.Getenv("QR_INSTRUCTION_PARTICIPANT_TOKENS")), &tokens) != nil || len(tokens) == 0 {
@@ -75,7 +98,7 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
 		return
 	}
-	if request.ProtocolVersion != "p22-qr-v1" || request.TransferID == uuid.Nil || request.SourceParticipantID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.SourceParticipantID == request.DestinationParticipantID || request.SourceAccountID == uuid.Nil || request.DestinationAccountID == uuid.Nil || request.ClearingAccountID == uuid.Nil || request.DestinationAccountID == request.ClearingAccountID || request.CorrelationID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || len(request.IdempotencyKey) == 0 || len(request.IdempotencyKey) > 160 || strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || !fingerprintPattern.MatchString(request.PaymentFingerprint) {
+	if request.ProtocolVersion != "p22-qr-v1" || request.TransferID == uuid.Nil || request.SourceParticipantID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.SourceParticipantID == request.DestinationParticipantID || request.SourceAccountID == uuid.Nil || request.DestinationAccountID == uuid.Nil || (request.ClearingAccountID != uuid.Nil && request.DestinationAccountID == request.ClearingAccountID) || request.CorrelationID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || len(request.IdempotencyKey) == 0 || len(request.IdempotencyKey) > 160 || strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || !fingerprintPattern.MatchString(request.PaymentFingerprint) {
 		http.Error(w, "vínculo QR inválido", http.StatusBadRequest)
 		return
 	}
@@ -83,6 +106,14 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "almacenamiento no disponible", http.StatusServiceUnavailable)
 		return
 	}
+	resolvedClearing, resolveErr := resolveQRReceiverClearingAccount(request.DestinationParticipantID, request.ClearingAccountID)
+	if resolveErr != nil || resolvedClearing == request.SourceAccountID || resolvedClearing == request.DestinationAccountID {
+		http.Error(w, "configuración de clearing QR no disponible o no coincide", http.StatusServiceUnavailable)
+		return
+	}
+	// Normalize the operator-owned receiver clearing identity before it becomes
+	// part of the durable claim, digest, or replay identity.
+	request.ClearingAccountID = resolvedClearing
 	payload, err := json.Marshal(request)
 	if err != nil {
 		http.Error(w, "solicitud inválida", http.StatusBadRequest)
