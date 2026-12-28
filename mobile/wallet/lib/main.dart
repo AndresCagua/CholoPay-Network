@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
+import 'cholokey_payment_client.dart';
 import 'obligations_client.dart';
 
 void main() {
-  runApp(const CholoPayWalletApp());
+  const apiBaseUrl = String.fromEnvironment('CHOLONET_WALLET_API_BASE_URL');
+  final CholoKeyPaymentsClient? paymentsClient = apiBaseUrl.isEmpty
+      ? null
+      : HttpCholoKeyPaymentsClient(baseUri: Uri.parse(apiBaseUrl));
+  runApp(CholoPayWalletApp(choloKeyPaymentsClient: paymentsClient));
 }
 
 class CholoPayWalletApp extends StatelessWidget {
   const CholoPayWalletApp({
     super.key,
     this.obligationsClient = const SyntheticObligationsClient(),
+    this.choloKeyPaymentsClient,
   });
 
   final ObligationsClient obligationsClient;
+  final CholoKeyPaymentsClient? choloKeyPaymentsClient;
 
   @override
   Widget build(BuildContext context) {
@@ -21,7 +28,10 @@ class CholoPayWalletApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff185c50)),
         useMaterial3: true,
       ),
-      home: WalletShell(obligationsClient: obligationsClient),
+      home: WalletShell(
+        obligationsClient: obligationsClient,
+        choloKeyPaymentsClient: choloKeyPaymentsClient,
+      ),
     );
   }
 }
@@ -40,173 +50,44 @@ class WalletSession {
   final List<String> scopes;
 }
 
-class WalletAccount {
-  const WalletAccount({
-    required this.id,
-    required this.label,
-    required this.currency,
-    required this.balanceMinor,
-  });
-
-  final String id;
-  final String label;
-  final String currency;
-  final int balanceMinor;
-}
-
-class CholoKey {
-  const CholoKey({
-    required this.key,
-    required this.participantId,
-    required this.displayName,
-  });
-
-  final String key;
-  final String participantId;
-  final String displayName;
-}
-
-class CholoQrPayload {
-  const CholoQrPayload({
-    required this.payloadId,
-    required this.mode,
-    required this.destinationKey,
-    required this.amountMinor,
-    required this.currency,
-  });
-
-  final String payloadId;
-  final String mode;
-  final String destinationKey;
-  final int? amountMinor;
-  final String currency;
-}
-
-class TransferFixture {
-  const TransferFixture({
-    required this.transferId,
-    required this.idempotencyKey,
-    required this.state,
-    required this.amountMinor,
-    required this.currency,
-  });
-
-  final String transferId;
-  final String idempotencyKey;
-  final String state;
-  final int amountMinor;
-  final String currency;
-}
-
-class MovementFixture {
-  const MovementFixture({
-    required this.transactionId,
-    required this.direction,
-    required this.state,
-    required this.amountMinor,
-  });
-
-  final String transactionId;
-  final String direction;
-  final String state;
-  final int amountMinor;
-}
-
-class SyntheticConfirmationResult {
-  const SyntheticConfirmationResult({required this.wasCreated});
-
-  final bool wasCreated;
-}
-
-class SyntheticConfirmationStore {
-  TransferFixture? _confirmedTransfer;
-
-  SyntheticConfirmationResult confirm(TransferFixture transfer) {
-    if (_confirmedTransfer != null &&
-        _confirmedTransfer!.idempotencyKey == transfer.idempotencyKey) {
-      return const SyntheticConfirmationResult(wasCreated: false);
-    }
-
-    _confirmedTransfer = transfer;
-    return const SyntheticConfirmationResult(wasCreated: true);
-  }
-}
-
 const sessionFixture = WalletSession(
   sessionId: 'sess-0001',
   participantId: 'COSTA',
-  accountIds: ['account-costa-001', 'account-costa-002'],
-  scopes: ['accounts:read', 'transfers:read', 'keys:read', 'qr:read'],
+  accountIds: [],
+  scopes: ['obligations:demo'],
 );
-
-const accountFixtures = [
-  WalletAccount(
-    id: 'account-costa-001',
-    label: 'Banco Costa · cuenta USD',
-    currency: 'USD',
-    balanceMinor: 125000,
-  ),
-  WalletAccount(
-    id: 'account-costa-002',
-    label: 'Ahorros Costa · cuenta USD',
-    currency: 'USD',
-    balanceMinor: 450000,
-  ),
-];
-
-const receiverKeyFixture = CholoKey(
-  key: 'ck_demo_receiver_001',
-  participantId: 'SIERRA',
-  displayName: 'Receptor sintético',
-);
-
-const qrFixture = CholoQrPayload(
-  payloadId: 'qr-payload-001',
-  mode: 'static',
-  destinationKey: 'ck_demo_receiver_001',
-  amountMinor: null,
-  currency: 'USD',
-);
-
-const transferFixture = TransferFixture(
-  transferId: '00000000-0000-0000-0000-000000000010',
-  idempotencyKey: 'wallet-confirm-000000000000001',
-  state: 'READY_FOR_SETTLEMENT',
-  amountMinor: 2500,
-  currency: 'USD',
-);
-
-const movementFixtures = [
-  MovementFixture(
-    transactionId: 'txn-demo-001',
-    direction: 'IN',
-    state: 'COMPLETED',
-    amountMinor: 10000,
-  ),
-  MovementFixture(
-    transactionId: 'txn-demo-002',
-    direction: 'OUT',
-    state: 'SETTLED',
-    amountMinor: 2500,
-  ),
-];
 
 class WalletShell extends StatefulWidget {
-  const WalletShell({super.key, required this.obligationsClient});
+  const WalletShell({
+    super.key,
+    required this.obligationsClient,
+    this.choloKeyPaymentsClient,
+  });
 
   final ObligationsClient obligationsClient;
+  final CholoKeyPaymentsClient? choloKeyPaymentsClient;
 
   @override
   State<WalletShell> createState() => _WalletShellState();
 }
 
 class _WalletShellState extends State<WalletShell> {
-  WalletAccount selectedAccount = accountFixtures.first;
-  final SyntheticConfirmationStore _confirmationStore =
-      SyntheticConfirmationStore();
-  String confirmationState = 'NOT CONFIRMED';
-  bool wasDuplicateReplay = false;
-  int transfersCreated = 0;
+  final TextEditingController _customerTokenController = TextEditingController();
+  final TextEditingController _qrPayloadController = TextEditingController();
+  final TextEditingController _amountController = TextEditingController();
+  List<WalletPaymentAccount> sourceAccounts = const [];
+  WalletPaymentAccount? selectedAccount;
+  bool accountsLoading = false;
+  bool accountsLoaded = false;
+  Object? accountsError;
+  bool paymentLoading = false;
+  Object? paymentError;
+  QrPaymentResult? paymentResult;
+  String? pendingIdempotencyKey;
+  String? _retryToken;
+  String? _retryAccountId;
+  String? _retryPayload;
+  int? _retryAmountMinor;
   bool obligationsLoading = true;
   Object? obligationsError;
   List<Obligation> obligations = const [];
@@ -216,6 +97,14 @@ class _WalletShellState extends State<WalletShell> {
   void initState() {
     super.initState();
     _loadObligations();
+  }
+
+  @override
+  void dispose() {
+    _customerTokenController.dispose();
+    _qrPayloadController.dispose();
+    _amountController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadObligations() async {
@@ -237,7 +126,158 @@ class _WalletShellState extends State<WalletShell> {
     }
   }
 
-  Future<void> _startPayment(Obligation obligation) async {
+  Future<void> _loadAccounts() async {
+    final client = widget.choloKeyPaymentsClient;
+    final token = _customerTokenController.text.trim();
+    if (client == null) {
+      setState(() => accountsError = 'Configura CHOLONET_WALLET_API_BASE_URL para usar el pago QR.');
+      return;
+    }
+    if (token.isEmpty) {
+      setState(() => accountsError = 'Ingresá el token de cliente para cargar tus cuentas.');
+      return;
+    }
+    setState(() {
+      accountsLoading = true;
+      accountsLoaded = false;
+      accountsError = null;
+      paymentResult = null;
+      paymentError = null;
+      sourceAccounts = const [];
+      selectedAccount = null;
+    });
+    try {
+      final result = await client.fetchAccounts(customerToken: token);
+      if (!mounted) return;
+      setState(() {
+        sourceAccounts = result;
+        selectedAccount = result.isEmpty ? null : result.first;
+        accountsLoading = false;
+        accountsLoaded = true;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        accountsError = error;
+        accountsLoading = false;
+        accountsLoaded = false;
+      });
+    }
+  }
+
+  void _customerTokenChanged(String _) {
+    if (pendingIdempotencyKey != null || paymentResult != null) return;
+    setState(() {
+      sourceAccounts = const [];
+      selectedAccount = null;
+      accountsLoaded = false;
+      accountsError = null;
+      paymentError = null;
+    });
+  }
+
+  Future<void> _payQr() async {
+    final client = widget.choloKeyPaymentsClient;
+    if (client == null || paymentLoading || paymentResult != null) return;
+
+    late final String token;
+    late final String accountId;
+    late final String payload;
+    late final int? amountMinor;
+    if (pendingIdempotencyKey != null) {
+      token = _retryToken!;
+      accountId = _retryAccountId!;
+      payload = _retryPayload!;
+      amountMinor = _retryAmountMinor;
+    } else {
+      token = _customerTokenController.text.trim();
+      accountId = selectedAccount?.id ?? '';
+      payload = _qrPayloadController.text.trim();
+      try {
+        amountMinor = _parseAmountMinor(_amountController.text);
+      } on FormatException catch (error) {
+        setState(() => paymentError = error);
+        return;
+      }
+      if (token.isEmpty || accountId.isEmpty || payload.isEmpty) {
+        setState(() => paymentError = 'Cargá el token, una cuenta propia y el payload del QR.');
+        return;
+      }
+      _retryToken = token;
+      _retryAccountId = accountId;
+      _retryPayload = payload;
+      _retryAmountMinor = amountMinor;
+      pendingIdempotencyKey = 'wallet-qr-${DateTime.now().toUtc().microsecondsSinceEpoch}';
+    }
+
+    final idempotencyKey = pendingIdempotencyKey!;
+    setState(() {
+      paymentLoading = true;
+      paymentError = null;
+    });
+    try {
+      final result = await client.payQr(
+        customerToken: token,
+        sourceAccountId: accountId,
+        payload: payload,
+        amountMinor: amountMinor,
+        idempotencyKey: idempotencyKey,
+      );
+      if (!mounted) return;
+      setState(() {
+        paymentResult = result;
+        paymentLoading = false;
+        pendingIdempotencyKey = null;
+        _clearRetryDraft();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      final definitiveRejection = error is WalletHttpException &&
+          error.statusCode >= 400 && error.statusCode < 500;
+      setState(() {
+        paymentError = error;
+        paymentLoading = false;
+        if (definitiveRejection) {
+          pendingIdempotencyKey = null;
+          _clearRetryDraft();
+        }
+      });
+    }
+  }
+
+  int? _parseAmountMinor(String input) {
+    final value = input.trim();
+    if (value.isEmpty) return null;
+    if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) {
+      throw const FormatException('Usá un importe en USD con hasta dos decimales.');
+    }
+    final parts = value.split('.');
+    final whole = int.parse(parts.first);
+    final cents = parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0'));
+    final amount = whole * 100 + cents;
+    if (amount <= 0) throw const FormatException('El importe debe ser mayor a cero.');
+    return amount;
+  }
+
+  void _clearRetryDraft() {
+    _retryToken = null;
+    _retryAccountId = null;
+    _retryPayload = null;
+    _retryAmountMinor = null;
+  }
+
+  void _startNewPayment() {
+    setState(() {
+      paymentResult = null;
+      paymentError = null;
+      pendingIdempotencyKey = null;
+      _clearRetryDraft();
+      _qrPayloadController.clear();
+      _amountController.clear();
+    });
+  }
+
+  Future<void> _startObligationPayment(Obligation obligation) async {
     try {
       final intent = await widget.obligationsClient.startPayment(
         participantId: sessionFixture.participantId,
@@ -256,17 +296,9 @@ class _WalletShellState extends State<WalletShell> {
     }
   }
 
-  void _confirmTransfer() {
-    final result = _confirmationStore.confirm(transferFixture);
-    setState(() {
-      confirmationState = 'CONFIRMED';
-      wasDuplicateReplay = !result.wasCreated;
-      if (result.wasCreated) transfersCreated += 1;
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
+    final paymentLocked = paymentLoading || pendingIdempotencyKey != null || paymentResult != null;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Billetera CholoPay'),
@@ -275,36 +307,28 @@ class _WalletShellState extends State<WalletShell> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          const _ReadOnlyBanner(),
+          _PaymentBanner(configured: widget.choloKeyPaymentsClient != null),
           const SizedBox(height: 16),
-          DropdownButtonFormField<WalletAccount>(
-            key: const Key('account-selector'),
-            value: selectedAccount,
-            decoration: const InputDecoration(
-              labelText: 'Cuenta seleccionada',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (final account in accountFixtures)
-                DropdownMenuItem(value: account, child: Text(account.label)),
-            ],
-            onChanged: (account) {
-              if (account != null) setState(() => selectedAccount = account);
-            },
-          ),
-          const SizedBox(height: 16),
-          _BalanceCard(account: selectedAccount),
-          const SizedBox(height: 16),
-          const _QrCard(payload: qrFixture, receiver: receiverKeyFixture),
-          const SizedBox(height: 16),
-          _TransferCard(
-            transfer: transferFixture,
-            payer: selectedAccount,
-            payee: receiverKeyFixture,
-            confirmationState: confirmationState,
-            wasDuplicateReplay: wasDuplicateReplay,
-            transfersCreated: transfersCreated,
-            onConfirm: _confirmTransfer,
+          _QrPaymentCard(
+            customerTokenController: _customerTokenController,
+            qrPayloadController: _qrPayloadController,
+            amountController: _amountController,
+            accounts: sourceAccounts,
+            selectedAccount: selectedAccount,
+            accountsLoading: accountsLoading,
+            accountsLoaded: accountsLoaded,
+            accountsError: accountsError,
+            paymentLoading: paymentLoading,
+            paymentLocked: paymentLocked,
+            paymentError: paymentError,
+            paymentResult: paymentResult,
+            hasClient: widget.choloKeyPaymentsClient != null,
+            retrying: pendingIdempotencyKey != null,
+            onTokenChanged: _customerTokenChanged,
+            onLoadAccounts: _loadAccounts,
+            onAccountChanged: (account) => setState(() => selectedAccount = account),
+            onPay: _payQr,
+            onNewPayment: _startNewPayment,
           ),
           const SizedBox(height: 16),
           _ObligationsCard(
@@ -312,10 +336,8 @@ class _WalletShellState extends State<WalletShell> {
             error: obligationsError,
             obligations: obligations,
             paymentIntents: paymentIntents,
-            onStartPayment: _startPayment,
+            onStartPayment: _startObligationPayment,
           ),
-          const SizedBox(height: 16),
-          const _MovementsCard(movements: movementFixtures),
         ],
       ),
     );
@@ -397,76 +419,66 @@ class _ObligationsCard extends StatelessWidget {
   }
 }
 
-class _ReadOnlyBanner extends StatelessWidget {
-  const _ReadOnlyBanner();
+class _PaymentBanner extends StatelessWidget {
+  const _PaymentBanner({required this.configured});
+
+  final bool configured;
 
   @override
   Widget build(BuildContext context) => Card(
         color: Theme.of(context).colorScheme.secondaryContainer,
-        child: const ListTile(
-          leading: Icon(Icons.visibility_outlined),
-          title: Text('Demostración de solo lectura'),
-          subtitle: Text('Datos sintéticos locales · sin acceso al backend ni a la base de datos'),
-        ),
-      );
-}
-
-class _BalanceCard extends StatelessWidget {
-  const _BalanceCard({required this.account});
-  final WalletAccount account;
-
-  @override
-  Widget build(BuildContext context) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Saldo disponible'),
-            const SizedBox(height: 6),
-            Text(
-              '\$${(account.balanceMinor / 100).toStringAsFixed(2)} ${account.currency}',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-            const SizedBox(height: 8),
-            Text('Sesión ${sessionFixture.sessionId} · ${sessionFixture.participantId}'),
-          ]),
-        ),
-      );
-}
-
-class _QrCard extends StatelessWidget {
-  const _QrCard({required this.payload, required this.receiver});
-  final CholoQrPayload payload;
-  final CholoKey receiver;
-
-  @override
-  Widget build(BuildContext context) => Card(
         child: ListTile(
-          leading: const Icon(Icons.qr_code_2, size: 36),
-          title: const Text('CholoPay QR'),
-          subtitle: Text('${payload.mode.toUpperCase()} · ${receiver.displayName} · ${receiver.key}'),
-          trailing: const Text('Synthetic'),
+          leading: const Icon(Icons.qr_code_2),
+          title: const Text('Pago CholoKey/QR'),
+          subtitle: Text(configured
+              ? 'Usa un token de cliente y una cuenta propia. El estado PENDING no implica liquidación.'
+              : 'API sin configurar: definí CHOLONET_WALLET_API_BASE_URL para habilitar el pago.'),
         ),
       );
 }
 
-class _TransferCard extends StatelessWidget {
-  const _TransferCard({
-    required this.transfer,
-    required this.payer,
-    required this.payee,
-    required this.confirmationState,
-    required this.wasDuplicateReplay,
-    required this.transfersCreated,
-    required this.onConfirm,
+class _QrPaymentCard extends StatelessWidget {
+  const _QrPaymentCard({
+    required this.customerTokenController,
+    required this.qrPayloadController,
+    required this.amountController,
+    required this.accounts,
+    required this.selectedAccount,
+    required this.accountsLoading,
+    required this.accountsLoaded,
+    required this.accountsError,
+    required this.paymentLoading,
+    required this.paymentLocked,
+    required this.paymentError,
+    required this.paymentResult,
+    required this.hasClient,
+    required this.retrying,
+    required this.onTokenChanged,
+    required this.onLoadAccounts,
+    required this.onAccountChanged,
+    required this.onPay,
+    required this.onNewPayment,
   });
 
-  final TransferFixture transfer;
-  final WalletAccount payer;
-  final CholoKey payee;
-  final String confirmationState;
-  final bool wasDuplicateReplay;
-  final int transfersCreated;
-  final VoidCallback onConfirm;
+  final TextEditingController customerTokenController;
+  final TextEditingController qrPayloadController;
+  final TextEditingController amountController;
+  final List<WalletPaymentAccount> accounts;
+  final WalletPaymentAccount? selectedAccount;
+  final bool accountsLoading;
+  final bool accountsLoaded;
+  final Object? accountsError;
+  final bool paymentLoading;
+  final bool paymentLocked;
+  final Object? paymentError;
+  final QrPaymentResult? paymentResult;
+  final bool hasClient;
+  final bool retrying;
+  final ValueChanged<String> onTokenChanged;
+  final VoidCallback onLoadAccounts;
+  final ValueChanged<WalletPaymentAccount?> onAccountChanged;
+  final Future<void> Function() onPay;
+  final VoidCallback onNewPayment;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -475,55 +487,154 @@ class _TransferCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Confirmación sintética',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+              Text('Enviar pago con QR', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 8),
-              Text('Pagador: ${payer.label}'),
-              Text('Beneficiario: ${payee.displayName}'),
-              Text('Importe: \$${(transfer.amountMinor / 100).toStringAsFixed(2)} ${transfer.currency}'),
-              const SizedBox(height: 8),
-              Text('Confirmación: $confirmationState'),
-              if (wasDuplicateReplay)
-                const Text('Repetición duplicada: REUSED_EXISTING_TRANSFER'),
-              Text('ID de transferencia: ${transfer.transferId}'),
-              Text('Idempotencia: ${transfer.idempotencyKey}'),
-              Text('Transferencias creadas: $transfersCreated'),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  key: const Key('confirm-transfer'),
-                  onPressed: onConfirm,
-                  child: const Text('Confirmar transferencia sintética'),
+              TextField(
+                key: const Key('customer-token'),
+                controller: customerTokenController,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                readOnly: paymentLocked,
+                onChanged: onTokenChanged,
+                decoration: const InputDecoration(
+                  labelText: 'Token de cliente',
+                  helperText: 'Se mantiene en memoria durante esta sesión.',
+                  border: OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(height: 4),
-              const Text('Resultado local de solo lectura; sin acceso al libro mayor ni al backend.'),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: const Key('load-customer-accounts'),
+                onPressed: !hasClient || accountsLoading || paymentLocked ? null : onLoadAccounts,
+                icon: accountsLoading
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.account_balance_wallet_outlined),
+                label: const Text('Cargar mis cuentas'),
+              ),
+              if (accountsError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    accountsError.toString().replaceFirst('Exception: ', ''),
+                    key: const Key('accounts-error'),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              if (accounts.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<WalletPaymentAccount>(
+                  key: const Key('account-selector'),
+                  value: selectedAccount,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Cuenta de origen',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final account in accounts)
+                      DropdownMenuItem(
+                        value: account,
+                        child: Text('${account.id} · ${account.currency}', overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: paymentLocked ? null : onAccountChanged,
+                ),
+                if (selectedAccount != null) ...[
+                  const SizedBox(height: 4),
+                  Text('Disponible: \$${(selectedAccount!.availableBalanceMinor / 100).toStringAsFixed(2)} ${selectedAccount!.currency}'),
+                ],
+              ] else if (accountsLoaded && accounts.isEmpty && accountsError == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('No hay cuentas disponibles para este token de cliente.'),
+                ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('qr-payload'),
+                controller: qrPayloadController,
+                readOnly: paymentLocked,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Payload del QR CholoKey',
+                  helperText: 'Pegá el payload del QR. Este prototipo no abre la cámara.',
+                  border: OutlineInputBorder(),
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('qr-amount'),
+                controller: amountController,
+                readOnly: paymentLocked,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Importe en USD (solo QR estático)',
+                  helperText: 'Dejalo vacío si el QR dinámico ya incluye el importe.',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (paymentError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  retrying
+                      ? 'No se confirmó el resultado. Reintentá con la misma clave de idempotencia.'
+                      : paymentError.toString().replaceFirst('Exception: ', ''),
+                  key: const Key('payment-error'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (paymentResult != null)
+                _QrPaymentResultCard(result: paymentResult!, onNewPayment: onNewPayment)
+              else
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('submit-qr-payment'),
+                    onPressed: !hasClient || accounts.isEmpty || paymentLoading ? null : () => onPay(),
+                    icon: paymentLoading
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.send),
+                    label: Text(retrying ? 'Reintentar con la misma clave' : 'Pagar QR'),
+                  ),
+                ),
             ],
           ),
         ),
       );
 }
 
-class _MovementsCard extends StatelessWidget {
-  const _MovementsCard({required this.movements});
-  final List<MovementFixture> movements;
+class _QrPaymentResultCard extends StatelessWidget {
+  const _QrPaymentResultCard({required this.result, required this.onNewPayment});
+
+  final QrPaymentResult result;
+  final VoidCallback onNewPayment;
 
   @override
   Widget build(BuildContext context) => Card(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Text('Movimientos recientes', style: TextStyle(fontWeight: FontWeight.bold))
+        key: const Key('qr-payment-result'),
+        color: Theme.of(context).colorScheme.primaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Orden de pago aceptada', style: TextStyle(fontWeight: FontWeight.bold)),
+              Text('Estado: ${result.state}'),
+              Text('Importe: \$${(result.amountMinor / 100).toStringAsFixed(2)} ${result.currency}'),
+              Text('Transferencia: ${result.transferId}'),
+              if (result.reference != null) Text('Referencia: ${result.reference}'),
+              const Text('PENDING no confirma liquidación.'),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                key: const Key('new-qr-payment'),
+                onPressed: onNewPayment,
+                child: const Text('Nuevo pago'),
+              ),
+            ],
           ),
-          for (final movement in movements)
-            ListTile(
-              key: ValueKey(movement.transactionId),
-              leading: Icon(movement.direction == 'IN' ? Icons.south_west : Icons.north_east),
-              title: Text(movement.transactionId),
-              subtitle: Text('${movement.direction} · ${movement.state}'),
-              trailing: Text('\$${(movement.amountMinor / 100).toStringAsFixed(2)}'),
-            ),
-        ]),
+        ),
       );
 }

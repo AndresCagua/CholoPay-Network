@@ -50,6 +50,23 @@ public class PublicAccountController {
         return ledgerRead(accountId, limit, cursor, authorization, false);
     }
 
+    @GetMapping("/accounts/{accountId}/transfers")
+    public ResponseEntity<?> transfers(@PathVariable UUID accountId, @RequestParam(defaultValue = "25") int limit,
+                                       @RequestParam(required = false) String cursor,
+                                       @RequestHeader(value = "Authorization", required = false) String authorization) {
+        if (!configured()) return problem(503, "configuration_missing", "la configuración bancaria no está disponible");
+        if (ledger == null) return problem(503, "configuration_missing", "la consulta de transferencias no está disponible");
+        if (limit < 1 || limit > 100) return problem(400, "invalid_limit", "el límite debe estar entre 1 y 100");
+        try {
+            String token = customerToken(authorization);
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                    .body(ledger.transfers(participantId, token, accountId, limit, cursor));
+        } catch (SecurityException e) { return problem(401, "unauthorized", "la autorización del cliente no es válida"); }
+          catch (JdbcPublicLedgerService.AccountNotAccessibleException e) { return problem(404, "account_not_found", "la cuenta no está disponible"); }
+          catch (JdbcPublicLedgerService.InvalidCursorException e) { return problem(400, "invalid_cursor", "el cursor no es válido o no corresponde a esta cuenta y recurso"); }
+          catch (org.springframework.dao.DataAccessException e) { return problem(503, "storage_unavailable", "la consulta de transferencias no está disponible"); }
+    }
+
     /** Exporta únicamente la página solicitada; no es una exportación completa del ledger. */
     @GetMapping(value = "/accounts/{accountId}/journals/export", produces = "text/csv")
     public ResponseEntity<?> exportJournals(@PathVariable UUID accountId, @RequestParam(defaultValue = "25") int limit,

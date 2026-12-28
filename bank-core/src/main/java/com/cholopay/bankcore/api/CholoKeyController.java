@@ -1,6 +1,8 @@
 package com.cholopay.bankcore.api;
 
 import com.cholopay.bankcore.service.CholoKeyService;
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -20,9 +22,43 @@ public class CholoKeyController {
     @GetMapping("/keys/{keyId}/qr") public ResponseEntity<?> staticQr(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable UUID keyId){try{return ResponseEntity.ok(new QrResponse(service.staticQr(participant,participantUuid,customerToken(auth),keyId),"synthetic"));}catch(SecurityException e){return problem(404,"key_not_found","la clave no está disponible");}catch(Exception e){return problem(409,"qr_unavailable","el QR no está disponible");}}
     @PostMapping("/keys/{keyId}/qr/dynamic") public ResponseEntity<?> dynamicQr(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable UUID keyId,@RequestBody DynamicRequest r){try{return ResponseEntity.status(201).body(new QrResponse(service.dynamicQr(participant,participantUuid,customerToken(auth),keyId,r.amountMinor(),r.reference(),r.expiresAt()),"synthetic"));}catch(SecurityException e){return problem(404,"key_not_found","la clave no está disponible");}catch(Exception e){return problem(400,"invalid_qr","el QR dinámico no es válido");}}
     @PostMapping("/qr/verify") public ResponseEntity<?> verify(@RequestBody VerifyRequest r){var result=service.verifyQr(r==null?null:r.payload());return result.accepted()?ResponseEntity.ok(result):problem(409,result.reason(),result.reason().equals("payload_expirado")?"el QR dinámico expiró":"el QR dinámico ya fue utilizado");}
+    @PostMapping("/qr/payments")
+    public ResponseEntity<?> payQr(@RequestHeader(value="Authorization",required=false) String auth,
+                                   @RequestHeader(value="Idempotency-Key",required=false) String idempotencyKey,
+                                   @RequestBody(required=false) PaymentRequest request) {
+        if (!configured()) return problem(503,"configuration_missing","la configuración bancaria no está disponible");
+        String customerToken;
+        try { customerToken=customerToken(auth); }
+        catch (SecurityException unauthorized) { return problem(401,"unauthorized","la autorización del cliente no es válida"); }
+        if (idempotencyKey==null || idempotencyKey.isBlank()) return problem(400,"missing_idempotency_key","se requiere la clave de idempotencia");
+        if (request==null || request.sourceAccountId()==null || request.payload()==null || request.payload().isBlank())
+            return problem(400,"invalid_request","la cuenta de origen y el QR son obligatorios");
+        if (request.amountMinor()!=null && request.amountMinor()<=0)
+            return problem(400,"invalid_request","el importe debe ser positivo");
+        try {
+            var result=service.payQr(participant,participantUuid,network,customerToken,request.sourceAccountId(),request.payload(),request.amountMinor(),idempotencyKey);
+            return ResponseEntity.accepted().body(new QrPaymentResponse(result.transferId(),result.eventId(),result.state(),result.amountMinor(),result.currency(),result.reference()));
+        } catch (SecurityException unauthorized) { return problem(401,"unauthorized","la autorización del cliente no es válida"); }
+          catch (CholoKeyService.PaymentException rejected) { return problem(rejected.status(),rejected.code(),rejected.getMessage()); }
+          catch (com.cholopay.bankcore.service.CholoKeyDirectoryClient.DirectoryException unavailable) {
+              return unavailable.status==404 ? problem(409,"qr_unavailable","la clave receptora no está disponible")
+                      : problem(503,"directory_unavailable","el directorio CholoKey no está disponible");
+          } catch (org.springframework.dao.DataAccessException unavailable) { return problem(503,"storage_unavailable","el pago QR no está disponible"); }
+            catch (IllegalArgumentException invalid) { return problem(400,"invalid_request",invalid.getMessage()); }
+            catch (IllegalStateException unavailable) { return problem(503,"payment_unavailable","el pago QR no está disponible"); }
+    }
     private boolean configured(){return participant!=null&&!participant.isBlank()&&participantUuid!=null&&network!=null&&bankToken!=null&&!bankToken.isBlank();}
     private String token(String auth){if(auth==null||!auth.startsWith("Bearer ")||auth.length()<8)throw new SecurityException();return auth.substring(7);}
     private String customerToken(String auth){String token=token(auth);if(token.equals(bankToken))throw new SecurityException();return token;}
     private ResponseEntity<Problem> problem(int status,String code,String detail){return ResponseEntity.status(status).contentType(MediaType.valueOf("application/problem+json")).body(new Problem("https://api.cholopay.dev/problems/"+code,"Solicitud no válida",status,detail,code));}
-    public record CreateRequest(UUID accountId,String keyType,String keyValue,String accountKind){} public record DynamicRequest(long amountMinor,String reference,Instant expiresAt){} public record VerifyRequest(String payload){} public record QrResponse(String payload,String environment){} public record Problem(String type,String title,int status,String detail,String code){}
+    public record CreateRequest(UUID accountId,String keyType,String keyValue,String accountKind){} public record DynamicRequest(long amountMinor,String reference,Instant expiresAt){} public record VerifyRequest(String payload){} public record QrResponse(String payload,String environment){}
+    public record PaymentRequest(@JsonProperty("source_account_id") @JsonAlias("sourceAccountId") UUID sourceAccountId,
+                                 String payload,
+                                 @JsonProperty("amount_minor") @JsonAlias("amountMinor") Long amountMinor) {}
+    public record QrPaymentResponse(@JsonProperty("transfer_id") UUID transferId,
+                                    @JsonProperty("event_id") UUID eventId,
+                                    String state,
+                                    @JsonProperty("amount_minor") long amountMinor,
+                                    String currency, String reference) {}
+    public record Problem(String type,String title,int status,String detail,String code){}
 }

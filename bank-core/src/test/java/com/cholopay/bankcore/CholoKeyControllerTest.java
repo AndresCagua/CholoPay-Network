@@ -41,6 +41,9 @@ class CholoKeyControllerTest {
         mvc.perform(post("/v1/keys/" + keyId + "/qr/dynamic").header("Authorization", auth)
                         .contentType("application/json").content(dynamicBody("order-1")))
                 .andExpect(status().isNotFound());
+        mvc.perform(post("/v1/qr/payments").header("Authorization", auth).header("Idempotency-Key", "payment-1")
+                        .contentType("application/json").content("{\"source_account_id\":\"" + account + "\",\"payload\":\"not-a-qr\"}"))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -78,5 +81,9 @@ class CholoKeyControllerTest {
         public String staticQr(String p, UUID pu, String t, UUID id) { return "cholokey.qr.v1.static"; }
         public String dynamicQr(String p, UUID pu, String t, UUID id, long amount, String ref, Instant exp) { return "cholokey.qr.v1.dynamic"; }
         public Verification verifyQr(String payload) { return new Verification(false, "payload_no_reconocido", null, 0, null, null); }
+        public PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
+                                   UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey) {
+            return new PaymentResult(UUID.randomUUID(), UUID.randomUUID(), "PENDING", amountMinor == null ? 100 : amountMinor, "USD", null);
+        }
     }
 }

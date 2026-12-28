@@ -13,8 +13,8 @@ const syntheticJournals: readonly ReceiverJournal[] = [
   { journal_id: "journal_sierra_0001", transaction_id: "transfer_sierra_0001", idempotency_key: "idem_sierra_0001", correlation_id: "cor_sierra_0001", entries: [{ account_id: SIERRA_RECEIVER_ACCOUNT_ID, amount_minor: 125, direction: "CREDIT", currency: "USD" }], created_at: "2025-03-08T14:20:04Z" },
 ];
 
-export function createReceiverApi(accountId = env()["RECEIVER_ACCOUNT_ID"] ?? SIERRA_RECEIVER_ACCOUNT_ID, token = env()["RECEIVER_ACCESS_TOKEN"] ?? DEFAULT_RECEIVER_TOKEN) {
-  const base = env()["RECEIVER_API_BASE_URL"] ?? "synthetic://receiver-read";
+export function createReceiverApi(accountId = env()["RECEIVER_ACCOUNT_ID"] ?? SIERRA_RECEIVER_ACCOUNT_ID, token = env()["RECEIVER_ACCESS_TOKEN"] ?? DEFAULT_RECEIVER_TOKEN, apiBaseUrl?: string) {
+  const base = apiBaseUrl ?? env()["RECEIVER_API_BASE_URL"] ?? "synthetic://receiver-read";
   const request = async <T>(path: string): Promise<T> => {
     const response = await fetch(`${base.replace(/\/$/, "")}${path}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
     if (!response.ok) {

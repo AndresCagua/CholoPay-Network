@@ -2,6 +2,10 @@
 
 Todos los runners de esta página se ejecutan dentro de Docker o son wrappers externos que orquestan `docker compose`. No requieren runtimes, clientes PostgreSQL ni sockets Docker dentro de contenedores. Los resultados históricos no sustituyen una ejecución fresca.
 
+## P22 — T1
+
+- `p22_accounts_acceptance.sh`: aceptación Docker-only de cuentas, saldos y movimientos en Costa/Sierra/Oriente; verifica onboarding sintético por las APIs existentes, proxy same-origin, bearer customer-scoped, rechazo de tokens administrativos, ausencia de datos con tokens cruzados y publicación UI solo en loopback. Los demás recorridos P22 se documentan al completar sus slices.
+
 ## P19
 
 - `p19_ledger_read_acceptance.sh`: aceptación Docker-only de lecturas, paginación, autorización, CSV y recuperación.

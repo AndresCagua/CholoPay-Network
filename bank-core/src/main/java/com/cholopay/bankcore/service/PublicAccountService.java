@@ -38,6 +38,13 @@ public interface PublicAccountService {
                          @JsonProperty("idempotency_key") String idempotencyKey,
                          @JsonProperty("correlation_id") UUID correlationId,
                          List<PublicJournalEntry> entries, @JsonProperty("created_at") Instant createdAt) {}
+    record PublicTransfer(@JsonProperty("transaction_id") UUID transactionId,
+                          @JsonProperty("journal_id") UUID journalId,
+                          @JsonProperty("source_account_id") UUID sourceAccountId,
+                          @JsonProperty("destination_account_id") UUID destinationAccountId,
+                          @JsonProperty("amount_minor") long amountMinor,
+                          String currency, String direction, String state,
+                          @JsonProperty("created_at") Instant createdAt) {}
     record PublicJournalEntry(@JsonProperty("account_id") UUID accountId,
                               @JsonProperty("amount_minor") long amountMinor, String direction, String currency) {}
 }

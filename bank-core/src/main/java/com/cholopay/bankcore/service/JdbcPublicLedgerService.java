@@ -49,6 +49,34 @@ public class JdbcPublicLedgerService {
         return page(rows, limit, row -> new Cursor(row.createdAt(), row.id(), accountId, "journals"));
     }
 
+    public PublicLedgerPage<PublicTransfer> transfers(String participantId, String customerToken, UUID accountId, int limit, String cursor) {
+        verifyAccount(participantId, customerToken, accountId);
+        Cursor after = decode(cursor, accountId, "transfers");
+        List<PublicTransfer> rows = jdbc.query("SELECT j.transaction_id, j.id, " +
+                        "CASE WHEN e.direction='DEBIT' THEN e.account_id ELSE peer.account_id END, " +
+                        "CASE WHEN e.direction='CREDIT' THEN e.account_id ELSE peer.account_id END, " +
+                        "e.amount_minor, e.currency, e.direction, j.created_at " +
+                        "FROM journal j " +
+                        "JOIN journal_entry e ON e.journal_id=j.id AND e.account_id=? " +
+                        "JOIN ledger_account a ON a.id=e.account_id " +
+                        "JOIN public_customer c ON c.id=a.customer_id " +
+                        "JOIN journal_entry peer ON peer.journal_id=j.id AND peer.id<>e.id " +
+                        "JOIN ledger_account peer_account ON peer_account.id=peer.account_id " +
+                        "WHERE c.participant_id=? AND c.api_token_hash=? " +
+                        "AND j.idempotency_key LIKE ('public:' || c.participant_id || ':' || c.id::text || ':%') " +
+                        "AND e.direction IN ('DEBIT','CREDIT') AND peer.direction<>e.direction " +
+                        "AND peer.amount_minor=e.amount_minor AND peer.currency=e.currency " +
+                        "AND peer_account.customer_id=c.id AND peer_account.participant_id=c.participant_id " +
+                        "AND (SELECT COUNT(*) FROM journal_entry all_entries WHERE all_entries.journal_id=j.id)=2 " +
+                        (after == null ? "" : "AND (j.created_at,j.id) < (?,?) ") +
+                        "ORDER BY j.created_at DESC,j.id DESC LIMIT ?",
+                (rs, row) -> new PublicTransfer(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                        rs.getObject(3, UUID.class), rs.getObject(4, UUID.class), rs.getLong(5), rs.getString(6),
+                        rs.getString(7), "COMPLETED", rs.getTimestamp(8).toInstant()),
+                parameters(accountId, participantId, tokenHash(customerToken), after, limit));
+        return transferPage(rows, limit, accountId);
+    }
+
     private PublicJournal readJournal(UUID accountId, UUID id, UUID transactionId, String key, UUID correlationId, Instant createdAt) {
         List<PublicJournalEntry> entries = jdbc.query("SELECT account_id,amount_minor,direction,currency FROM journal_entry WHERE journal_id=? AND account_id=? ORDER BY id",
                 (rs, row) -> new PublicJournalEntry(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), rs.getString(4)), id, accountId);
@@ -68,6 +96,17 @@ public class JdbcPublicLedgerService {
         p.add(limit + 1);
         return p.toArray();
     }
+    private PublicLedgerPage<PublicTransfer> transferPage(List<PublicTransfer> rows, int limit, UUID accountId) {
+        if (rows.size() <= limit) return new PublicLedgerPage<>(rows, null);
+        PublicTransfer last = rows.get(limit - 1);
+        Cursor cursor = new Cursor(last.createdAt(), last.journalId(), accountId, "transfers");
+        try {
+            byte[] bytes = json.writeValueAsBytes(java.util.Map.of("created_at", cursor.createdAt.toString(), "id", cursor.id,
+                    "account_id", cursor.accountId, "scope", cursor.scope));
+            return new PublicLedgerPage<>(rows.subList(0, limit), Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));
+        } catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
     private <T> PublicLedgerPage<T> page(List<T> rows, int limit, java.util.function.Function<T, Cursor> cursor) {
         if (rows.size() <= limit) return new PublicLedgerPage<>(rows, null);
         T last = rows.get(limit - 1);
