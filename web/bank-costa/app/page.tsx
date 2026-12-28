@@ -163,7 +163,7 @@ export default function Home() {
     const amount = Number(transferAmount);
     const amountMinor = Math.round(amount * 100);
     if (!activeToken || !selectedAccountId || !transferDestination.trim() || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountMinor) || Math.abs(amount * 100 - amountMinor) > 1e-6) {
-      setTransferError("Ingresá una cuenta destino y un importe positivo con hasta dos decimales.");
+      setTransferError("Ingresa una cuenta destino y un importe positivo con hasta dos decimales.");
       return;
     }
     const input: TransferInput = { sourceAccountId: selectedAccountId, destinationAccountId: transferDestination.trim(), amountMinor, currency: selectedAccount?.currency ?? "USD" };
@@ -221,10 +221,10 @@ export default function Home() {
         <input id="transfer-amount" type="number" min="0.01" step="0.01" value={transferAmount} onChange={(event) => setTransferAmount(event.target.value)} disabled={transferLoading || pendingTransfer !== null} required />
         <button type="submit" disabled={transferLoading || pendingTransfer !== null}>{transferLoading ? "Enviando…" : "Enviar transferencia"}</button>
       </form>}
-      {pendingTransfer && pendingTransferKey && <p className="notice" role="status">El resultado quedó incierto. Reintentá la misma solicitud para reutilizar su clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
+      {pendingTransfer && pendingTransferKey && <p className="notice" role="status">El resultado quedó incierto. Reintenta la misma solicitud para reutilizar su clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
       {transferNotice && <p className="notice" role="status">{transferNotice}</p>}
       {transferError && <p className="error" role="alert">{transferError}</p>}
-      {transferLoading ? <p role="status">Cargando transferencias…</p> : transfers === null && !transferError ? <p role="status">Ingresá un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <TransferCard key={transfer.transaction_id} transfer={transfer} />)}
+      {transferLoading ? <p role="status">Cargando transferencias…</p> : transfers === null && !transferError ? <p role="status">Ingresa un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <TransferCard key={transfer.transaction_id} transfer={transfer} />)}
       {transferNextCursor && <button type="button" disabled={transferLoading} onClick={() => void loadMoreTransfers()}>{transferLoading ? "Cargando…" : "Ver más transferencias"}</button>}
     </section>
     <p className="notice">La interfaz consulta APIs del banco; no accede a PostgreSQL ni modifica el ledger.</p>

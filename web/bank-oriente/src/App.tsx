@@ -146,7 +146,7 @@ function App() {
     event.preventDefault();
     const amount = Number(transferAmount); const amountMinor = Math.round(amount * 100);
     if (!activeToken || !selectedAccountId || !transferDestination.trim() || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountMinor) || Math.abs(amount * 100 - amountMinor) > 1e-6) {
-      setTransferError("Ingresá una cuenta destino y un importe positivo con hasta dos decimales."); return;
+      setTransferError("Ingresa una cuenta destino y un importe positivo con hasta dos decimales."); return;
     }
     const input: TransferInput = { sourceAccountId: selectedAccountId, destinationAccountId: transferDestination.trim(), amountMinor, currency: selectedAccount?.currency ?? "USD" };
     const key = globalThis.crypto.randomUUID(); setPendingTransfer(input); setPendingTransferKey(key); await sendTransfer(input, key);
@@ -183,7 +183,7 @@ function App() {
           <button type="submit" disabled={loading || transferLoading || !customerToken.trim() || pendingTransfer !== null}>{loading ? "Consultando…" : "Consultar cuentas"}</button>
           {activeToken && <button type="button" className="secondary-button" onClick={clearCustomer} disabled={pendingTransfer !== null || loading || transferLoading}>Cerrar sesión</button>}
         </form>
-        <p className="fixture-note">El token queda solo en memoria. Usá un access token de cliente sintético; los tokens administrativos no son válidos aquí.</p>
+        <p className="fixture-note">El token queda solo en memoria. Usa un access token de cliente sintético; los tokens administrativos no son válidos aquí.</p>
         {accountError && <p className="error" role="alert">{accountError}</p>}
         {accounts.length > 0 && <label className="account-picker">Cuenta
           <select aria-label="Cuenta" value={selectedAccountId} onChange={(event) => void loadAccount(event.target.value, activeToken)} disabled={pendingTransfer !== null || loading || transferLoading}>
@@ -205,10 +205,10 @@ function App() {
           <input id="transfer-amount" type="number" min="0.01" step="0.01" value={transferAmount} onChange={(event) => setTransferAmount(event.target.value)} disabled={transferLoading || pendingTransfer !== null} required />
           <button type="submit" disabled={transferLoading || pendingTransfer !== null}>Enviar transferencia</button>
         </form>}
-        {pendingTransfer && pendingTransferKey && <p className="fixture-note" role="status">Resultado incierto: reintentá exactamente la misma solicitud para reutilizar la clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
+        {pendingTransfer && pendingTransferKey && <p className="fixture-note" role="status">Resultado incierto: reintenta exactamente la misma solicitud para reutilizar la clave de idempotencia. <button type="button" disabled={transferLoading} onClick={() => void retryPendingTransfer()}>Reintentar misma solicitud</button></p>}
         {transferNotice && <p className="fixture-note" role="status">{transferNotice}</p>}
         {transferError && <p className="error" role="alert">{transferError}</p>}
-        {transferLoading ? <p role="status">Cargando transferencias…</p> : transfers === null && !transferError ? <p role="status">Ingresá un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <article className="transfer-card" key={transfer.transaction_id}><h3>{formatAmount(transfer.amount_minor, transfer.currency)}</h3><strong>{stateLabels[transfer.state]} · {transfer.direction === "DEBIT" ? "Salida" : "Entrada"}</strong><p>{transfer.source_account_id} → {transfer.destination_account_id}</p><dl className="metadata-grid"><div><dt>ID de transacción</dt><dd>{transfer.transaction_id}</dd></div><div><dt>Journal</dt><dd>{transfer.journal_id}</dd></div><div><dt>Creada</dt><dd>{transfer.created_at}</dd></div></dl></article>)}
+        {transferLoading ? <p role="status">Cargando transferencias…</p> : transfers === null && !transferError ? <p role="status">Ingresa un token sintético de cliente para consultar el historial.</p> : transfers?.length === 0 && !transferError ? <p>No hay transferencias para esta cuenta autenticada.</p> : transfers?.map((transfer) => <article className="transfer-card" key={transfer.transaction_id}><h3>{formatAmount(transfer.amount_minor, transfer.currency)}</h3><strong>{stateLabels[transfer.state]} · {transfer.direction === "DEBIT" ? "Salida" : "Entrada"}</strong><p>{transfer.source_account_id} → {transfer.destination_account_id}</p><dl className="metadata-grid"><div><dt>ID de transacción</dt><dd>{transfer.transaction_id}</dd></div><div><dt>Journal</dt><dd>{transfer.journal_id}</dd></div><div><dt>Creada</dt><dd>{transfer.created_at}</dd></div></dl></article>)}
         {transferNextCursor && <button type="button" disabled={transferLoading} onClick={() => void loadMoreTransfers()}>{transferLoading ? "Cargando…" : "Ver más transferencias"}</button>}
       </section>
     </main>

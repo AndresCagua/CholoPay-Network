@@ -4,10 +4,10 @@ La consola central de CholoPay es una proyección educativa, agregada y de solo 
 
 ## Quick path
 
-1. Configurá `OPERATOR_CONSOLE_TOKEN` en el entorno Docker.
-2. Consultá `GET /internal/v1/operator/overview` desde una red Docker autorizada con `Authorization: Bearer <token>`.
-3. Verificá `schema_version`, `source`, `last_synchronized_at`, `health` e `incidents`.
-4. Si una fuente de la proyección no está disponible, esperá `503`; no se deben mostrar ceros ni datos anteriores como si fueran actuales.
+1. Configura `OPERATOR_CONSOLE_TOKEN` en el entorno Docker.
+2. Consulta `GET /internal/v1/operator/overview` desde una red Docker autorizada con `Authorization: Bearer <token>`.
+3. Verifica `schema_version`, `source`, `last_synchronized_at`, `health` e `incidents`.
+4. Si una fuente de la proyección no está disponible, espera `503`; no se deben mostrar ceros ni datos anteriores como si fueran actuales.
 
 ## Proyección disponible
 

@@ -137,7 +137,7 @@ class _WalletShellState extends State<WalletShell> {
       return;
     }
     if (token.isEmpty) {
-      setState(() => accountsError = 'Ingresá el token de cliente para cargar tus cuentas.');
+      setState(() => accountsError = 'Ingresa el token de cliente para cargar tus cuentas.');
       return;
     }
     setState(() {
@@ -205,7 +205,7 @@ class _WalletShellState extends State<WalletShell> {
         return;
       }
       if (token.isEmpty || accountId.isEmpty || payload.isEmpty) {
-        setState(() => paymentError = 'Cargá el token, una cuenta propia y el payload del QR.');
+        setState(() => paymentError = 'Carga el token, una cuenta propia y el payload del QR.');
         return;
       }
       _retryToken = token;
@@ -257,7 +257,7 @@ class _WalletShellState extends State<WalletShell> {
     final value = input.trim();
     if (value.isEmpty) return null;
     if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) {
-      throw const FormatException('Usá un importe en USD con hasta dos decimales.');
+      throw const FormatException('Usa un importe en USD con hasta dos decimales.');
     }
     final parts = value.split('.');
     final whole = int.parse(parts.first);
@@ -441,7 +441,7 @@ class _PaymentBanner extends StatelessWidget {
           title: const Text('Pago CholoKey/QR'),
           subtitle: Text(configured
               ? 'Usa un token de cliente y una cuenta propia. El estado PENDING no implica liquidación.'
-              : 'API sin configurar: definí CHOLONET_WALLET_API_BASE_URL para habilitar el pago.'),
+              : 'API sin configurar: define CHOLONET_WALLET_API_BASE_URL para habilitar el pago.'),
         ),
       );
 }
@@ -567,7 +567,7 @@ class _QrPaymentCard extends StatelessWidget {
                 maxLines: 4,
                 decoration: const InputDecoration(
                   labelText: 'Payload del QR CholoKey',
-                  helperText: 'Pegá el payload del QR. Este prototipo no abre la cámara.',
+                  helperText: 'Pega el payload del QR. Este prototipo no abre la cámara.',
                   border: OutlineInputBorder(),
                   alignLabelWithHint: true,
                 ),
@@ -580,7 +580,7 @@ class _QrPaymentCard extends StatelessWidget {
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(
                   labelText: 'Importe en USD (solo QR estático)',
-                  helperText: 'Dejalo vacío si el QR dinámico ya incluye el importe.',
+                  helperText: 'Déjalo vacío si el QR dinámico ya incluye el importe.',
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -588,7 +588,7 @@ class _QrPaymentCard extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   retrying
-                      ? 'No se confirmó el resultado. Reintentá con la misma clave de idempotencia.'
+                      ? 'No se confirmó el resultado. Reintenta con la misma clave de idempotencia.'
                       : paymentError.toString().replaceFirst('Exception: ', ''),
                   key: const Key('payment-error'),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -656,8 +656,8 @@ class _QrPaymentResultCard extends StatelessWidget {
                   'COMPLETED' when result.isLocalCompleted =>
                     'El banco confirmó el registro local. Esta respuesta HTTP no prueba liquidación interbancaria.',
                   'UNKNOWN_PENDING_RECONCILIATION' =>
-                    'No se conoce el resultado final. No vuelvas a pagar: conservá la misma clave para reconciliar.',
-                  'REJECTED' => 'El banco rechazó el pago. Podés iniciar una nueva solicitud.',
+                    'No se conoce el resultado final. No vuelvas a pagar: conserva la misma clave para reconciliar.',
+                  'REJECTED' => 'El banco rechazó el pago. Puedes iniciar una nueva solicitud.',
                   'SETTLED' =>
                     'El banco informó SETTLED; esta respuesta HTTP por sí sola no constituye evidencia de liquidación.',
                   'PENDING' || 'CREDIT_PENDING' =>

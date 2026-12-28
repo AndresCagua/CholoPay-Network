@@ -12,4 +12,4 @@ CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.
   up -d --build bank-costa-web bank-sierra-web bank-oriente-web
 ```
 
-Abrí `http://127.0.0.1:3003` para Oriente. El Compose base no publica puertos; la aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.
+Abre `http://127.0.0.1:3003` para Oriente. El Compose base no publica puertos; la aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.

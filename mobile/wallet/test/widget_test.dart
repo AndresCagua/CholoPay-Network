@@ -218,7 +218,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Pago rechazado'), findsOneWidget);
-    expect(find.text('El banco rechazó el pago. Podés iniciar una nueva solicitud.'), findsOneWidget);
+    expect(find.text('El banco rechazó el pago. Puedes iniciar una nueva solicitud.'), findsOneWidget);
     expect(find.text('Pago interbancario pendiente'), findsNothing);
   });
 
@@ -300,7 +300,7 @@ void main() {
     expect(client.paymentCalls[1].payload, firstCall.payload);
     expect(client.paymentCalls[1].amountMinor, firstCall.amountMinor);
     expect(client.paymentCalls[1].idempotencyKey, firstCall.idempotencyKey);
-    expect(find.textContaining('Reintentá con la misma clave'), findsOneWidget);
+    expect(find.textContaining('Reintenta con la misma clave'), findsOneWidget);
   });
 
   testWidgets('rechazo 4xx inicial permite iniciar una solicitud nueva', (
@@ -340,7 +340,7 @@ void main() {
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Reintentá con la misma clave'), findsOneWidget);
+    expect(find.textContaining('Reintenta con la misma clave'), findsOneWidget);
     expect(find.text('Reintentar con la misma clave'), findsOneWidget);
     expect(client.paymentCalls, hasLength(1));
     final firstKey = client.paymentCalls.single.idempotencyKey;
