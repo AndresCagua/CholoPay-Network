@@ -89,6 +89,19 @@ void main() {
     expect(result.reference, 'pedido-1');
   });
 
+  test('accepts local completion with journal evidence and no interbank event', () {
+    final result = QrPaymentResult.fromJson({
+      'transfer_id': '22222222-2222-4222-8222-222222222222',
+      'state': 'COMPLETED',
+      'journal_id': '44444444-4444-4444-8444-444444444444',
+      'amount_minor': 250,
+      'currency': 'USD',
+    });
+
+    expect(result.isLocalCompleted, isTrue);
+    expect(result.eventId, isNull);
+  });
+
   test('rejects a completed response without local journal evidence', () async {
     final transport = FakePaymentTransport(WalletHttpResponse(200, jsonEncode({
       'transfer_id': '22222222-2222-4222-8222-222222222222',

@@ -36,7 +36,7 @@ class QrPaymentResult {
   });
 
   final String transferId;
-  final String eventId;
+  final String? eventId;
   final String state;
   final int amountMinor;
   final String currency;
@@ -81,13 +81,17 @@ class QrPaymentResult {
     if (state == 'COMPLETED' && journal == null) {
       throw const FormatException('Un pago local completado debe incluir evidencia de journal.');
     }
+    final event = json['event_id'];
+    if (event != null && (event is! String || event.trim().isEmpty)) {
+      throw const FormatException('La respuesta QR incluye un event_id inválido.');
+    }
     final reference = json['reference'];
     if (reference != null && (reference is! String || reference.trim().isEmpty)) {
       throw const FormatException('La respuesta QR incluye una referencia inválida.');
     }
     return QrPaymentResult(
       transferId: requiredString('transfer_id'),
-      eventId: requiredString('event_id'),
+      eventId: event as String?,
       state: state,
       amountMinor: amount,
       currency: currency,

@@ -101,7 +101,11 @@ def main():
     qr_payment = bank["paths"]["/v1/qr/payments"]["post"]
     assert_problem(qr_payment, [400, 401, 409, 422, 503])
     assert qr_payment["parameters"][0]["name"] == "Idempotency-Key"
-    assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["state"]["const"] == "PENDING"
+    qr_result = bank["components"]["schemas"]["QrPaymentResult"]
+    assert set(qr_result["properties"]["state"]["enum"]) == {
+        "COMPLETED", "PENDING", "REJECTED", "UNKNOWN_PENDING_RECONCILIATION"
+    }
+    assert qr_result["properties"]["event_id"]["nullable"] is True
     qr_reservation = bank["paths"]["/v1/qr/reservations"]["post"]
     assert qr_reservation["parameters"][0]["name"] == "Idempotency-Key"
     assert_problem(qr_reservation, [400, 401, 404, 409, 422, 503])
