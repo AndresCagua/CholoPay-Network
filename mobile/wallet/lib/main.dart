@@ -661,7 +661,7 @@ class _QrPaymentResultCard extends StatelessWidget {
                   'SETTLED' =>
                     'El banco informó SETTLED; esta respuesta HTTP por sí sola no constituye evidencia de liquidación.',
                   'PENDING' || 'CREDIT_PENDING' =>
-                    'El pago sigue pendiente. Esta respuesta HTTP no confirma liquidación.',
+                    'El pago interbancario sigue pendiente. Esta respuesta HTTP no confirma liquidación.',
                   _ => 'Estado informado por el banco; no se interpreta como liquidación por HTTP.',
                 },
               ),
