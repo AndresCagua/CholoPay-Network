@@ -46,6 +46,12 @@ type createRequest struct {
 	AmountMinor              int64           `json:"amount_minor"`
 	Currency                 string          `json:"currency"`
 	CorrelationID            uuid.UUID       `json:"correlation_id"`
+	QRKind                   string          `json:"qr_kind,omitempty"`
+	QRPayloadHash            string          `json:"qr_payload_hash,omitempty"`
+	QRPayloadID              *uuid.UUID      `json:"qr_payload_id,omitempty"`
+	QRKeyID                  *uuid.UUID      `json:"qr_key_id,omitempty"`
+	QRExpiresAt              *time.Time      `json:"qr_expires_at,omitempty"`
+	QRReference              string          `json:"qr_reference,omitempty"`
 }
 type transitionRequest struct {
 	State       transfer.State `json:"state"`

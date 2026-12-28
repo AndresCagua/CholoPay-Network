@@ -309,7 +309,7 @@ components:
         capture_id: {type: string, format: uuid}
     QrSettlementEvidence:
       type: object
-      required: [protocol_version, transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, claim_digest, instruction_request_hash, correlation_id, evidence_hash, payer_capture]
+      required: [protocol_version, transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, claim_digest, instruction_request_hash, correlation_id, evidence_hash, payer_capture, qr_kind, qr_payload_hash, qr_key_id]
       properties:
         protocol_version: {type: string, const: p22-qr-v1}
         transfer_id: {type: string, format: uuid}
@@ -333,6 +333,12 @@ components:
         authorization_reference: {type: string, nullable: true}
         journal_created_at: {type: string, format: date-time, nullable: true}
         payer_capture: {type: string, const: NOT_PROVEN}
+        qr_kind: {type: string, enum: [STATIC, DYNAMIC]}
+        qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        qr_key_id: {type: string, format: uuid}
+        qr_payload_id: {type: string, format: uuid}
+        qr_expires_at: {type: string, format: date-time}
+        qr_reference: {type: string}
     QrSourceBinding:
       type: object
       additionalProperties: false
@@ -350,6 +356,12 @@ components:
         currency: {type: string, const: USD}
         payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         correlation_id: {type: string, format: uuid}
+        qr_kind: {type: string, enum: [STATIC, DYNAMIC]}
+        qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        qr_key_id: {type: string, format: uuid}
+        qr_payload_id: {type: string, format: uuid}
+        qr_expires_at: {type: string, format: date-time}
+        qr_reference: {type: string, maxLength: 160}
     DirectoryResolve:
       type: object
       required: [network_id, key_type, key_value, correlation_id, causation_id, idempotency_key]

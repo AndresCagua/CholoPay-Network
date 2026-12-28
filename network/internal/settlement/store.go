@@ -211,15 +211,26 @@ func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participan
 		if terminalErr != nil {
 			return qrSettlementEvidence{}, terminalErr
 		}
+		if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil { return qrSettlementEvidence{}, err }
 		evidence.State = "REJECTED_TERMINAL_EVIDENCE"
 		evidence.PayerCapture = "NOT_PROVEN"
 		evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
 		return evidence, nil
 	}
+	if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil { return qrSettlementEvidence{}, err }
 	evidence.State = "SETTLED_JOURNAL_COMMITTED"
 	evidence.PayerCapture = "NOT_PROVEN"
 	evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
 	return evidence, nil
+}
+
+func (s *Store) populateQRIdentity(ctx context.Context, transferID uuid.UUID, evidence *qrSettlementEvidence) error {
+	var payload []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT request_payload FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&payload); err != nil { return err }
+	var identity struct { QRKind string `json:"qr_kind"`; QRPayloadHash string `json:"qr_payload_hash"`; QRKeyID uuid.UUID `json:"qr_key_id"`; QRPayloadID *uuid.UUID `json:"qr_payload_id"`; QRExpiresAt *time.Time `json:"qr_expires_at"`; QRReference string `json:"qr_reference"` }
+	if err := json.Unmarshal(payload, &identity); err != nil || identity.QRKind == "" || identity.QRPayloadHash == "" || identity.QRKeyID == uuid.Nil { return errors.New("identidad QR incompleta") }
+	evidence.QRKind=identity.QRKind; evidence.QRPayloadHash=identity.QRPayloadHash; evidence.QRKeyID=identity.QRKeyID.String(); if identity.QRPayloadID!=nil { evidence.QRPayloadID=identity.QRPayloadID.String() }; if identity.QRExpiresAt!=nil { evidence.QRExpiresAt=identity.QRExpiresAt.UTC().Format(time.RFC3339Nano) }; evidence.QRReference=identity.QRReference
+	return nil
 }
 
 func qrSettlementEvidenceHash(e qrSettlementEvidence) string {
@@ -245,10 +256,16 @@ func qrSettlementEvidenceHash(e qrSettlementEvidence) string {
 		AuthorizationReference   string    `json:"authorization_reference,omitempty"`
 		JournalCreatedAt         time.Time `json:"journal_created_at,omitempty"`
 		PayerCapture             string    `json:"payer_capture"`
+		QRKind                   string    `json:"qr_kind,omitempty"`
+		QRPayloadHash            string    `json:"qr_payload_hash,omitempty"`
+		QRKeyID                  string    `json:"qr_key_id,omitempty"`
+		QRPayloadID              string    `json:"qr_payload_id,omitempty"`
+		QRExpiresAt              string    `json:"qr_expires_at,omitempty"`
+		QRReference              string    `json:"qr_reference,omitempty"`
 	}{e.ProtocolVersion, e.TransferID, e.State, e.SourceParticipantID, e.SourceAccountID, e.DestinationParticipantID,
 		e.DestinationAccountID, e.ClearingAccountID, e.AmountMinor, e.Currency, e.PaymentFingerprint, e.ClaimDigest,
 		e.InstructionRequestHash, e.CorrelationID, e.RequestHash, e.JournalID, e.DecisionID, e.DecisionSource,
-		e.AuthorizationReference, e.JournalCreatedAt, e.PayerCapture})
+		e.AuthorizationReference, e.JournalCreatedAt, e.PayerCapture, e.QRKind, e.QRPayloadHash, e.QRKeyID, e.QRPayloadID, e.QRExpiresAt, e.QRReference})
 	digest := sha256.Sum256(canonical)
 	return hex.EncodeToString(digest[:])
 }

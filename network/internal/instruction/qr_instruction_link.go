@@ -2,9 +2,7 @@ package instruction
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -98,12 +96,7 @@ func (s *Store) MaterializeQRInstructionLink(ctx context.Context, transferID, so
 	if json.Unmarshal(payload, &binding) != nil {
 		return Instruction{}, ErrIdempotencyConflict
 	}
-	canonicalPayload, err := json.Marshal(binding)
-	if err != nil {
-		return Instruction{}, err
-	}
-	digest := sha256.Sum256(canonicalPayload)
-	if hex.EncodeToString(digest[:]) != requestDigest || binding.ProtocolVersion != "p22-qr-v1" || binding.TransferID != transferID || binding.SourceParticipantID != sourceParticipantID || storedSourceParticipant != sourceParticipantID || binding.SourceAccountID != storedSourceAccount || binding.IdempotencyKey != idempotencyKey || binding.DestinationParticipantID == uuid.Nil || binding.DestinationParticipantID == sourceParticipantID || binding.DestinationAccountID == uuid.Nil || binding.ClearingAccountID == uuid.Nil || binding.SourceAccountID == binding.ClearingAccountID || binding.DestinationAccountID == binding.ClearingAccountID || binding.AmountMinor <= 0 || binding.Currency != "USD" || !fingerprintPattern.MatchString(binding.PaymentFingerprint) || binding.CorrelationID == uuid.Nil {
+	if requestDigest != qrBindingDigest(binding) || binding.ProtocolVersion != "p22-qr-v1" || binding.TransferID != transferID || binding.SourceParticipantID != sourceParticipantID || storedSourceParticipant != sourceParticipantID || binding.SourceAccountID != storedSourceAccount || binding.IdempotencyKey != idempotencyKey || binding.DestinationParticipantID == uuid.Nil || binding.DestinationParticipantID == sourceParticipantID || binding.DestinationAccountID == uuid.Nil || binding.ClearingAccountID == uuid.Nil || binding.SourceAccountID == binding.ClearingAccountID || binding.DestinationAccountID == binding.ClearingAccountID || binding.AmountMinor <= 0 || binding.Currency != "USD" || !fingerprintPattern.MatchString(binding.PaymentFingerprint) || binding.CorrelationID == uuid.Nil {
 		return Instruction{}, ErrIdempotencyConflict
 	}
 	// The claim was normalized and persisted when it was bound. Materialization

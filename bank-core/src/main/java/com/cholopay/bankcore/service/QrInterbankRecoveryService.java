@@ -17,11 +17,12 @@ import java.util.UUID;
 
 @Service
 public class QrInterbankRecoveryService {
-    private final JdbcQrInterbankWorkRepository work; private final QrInterbankNetworkClient network; private final JdbcQrReservationService reservations; private final JdbcTemplate jdbc; private final ObjectMapper mapper; private final String participant;
-    public QrInterbankRecoveryService(JdbcQrInterbankWorkRepository work, QrInterbankNetworkClient network, JdbcQrReservationService reservations, JdbcTemplate jdbc, ObjectMapper mapper, @Value("${cholopay.participant-id:}") String participant){this.work=work;this.network=network;this.reservations=reservations;this.jdbc=jdbc;this.mapper=mapper;this.participant=participant;}
+    private final JdbcQrInterbankWorkRepository work; private final QrInterbankNetworkClient network; private final QrOwnerClaimClient owner; private final JdbcQrReservationService reservations; private final JdbcTemplate jdbc; private final ObjectMapper mapper; private final String participant;
+    public QrInterbankRecoveryService(JdbcQrInterbankWorkRepository work, QrInterbankNetworkClient network, QrOwnerClaimClient owner, JdbcQrReservationService reservations, JdbcTemplate jdbc, ObjectMapper mapper, @Value("${cholopay.participant-id:}") String participant){this.work=work;this.network=network;this.owner=owner;this.reservations=reservations;this.jdbc=jdbc;this.mapper=mapper;this.participant=participant;}
     public void recoverOnce(){ if(!network.configured()) return; List<JdbcQrInterbankWorkRepository.LeasedWork> claimed=work.claimDue(Instant.now(),25,Duration.ofSeconds(30)); for(var item:claimed) process(item); }
     public void process(JdbcQrInterbankWorkRepository.LeasedWork item){
         try {
+            validateOwnerClaim(item, owner.claim(item));
             network.claim(item);
             network.link(item);
             try {
@@ -41,6 +42,24 @@ public class QrInterbankRecoveryService {
           catch(IllegalArgumentException e){ work.retry(item,e.getMessage(),true); }
           catch(RuntimeException e){ work.retry(item,e.getMessage(),false); }
     }
+    private void validateOwnerClaim(JdbcQrInterbankWorkRepository.LeasedWork w, JsonNode claim) {
+        if (claim == null || !w.transferId().toString().equals(claim.path("transferId").asText())
+                || !w.idempotencyKey().equals(claim.path("idempotencyKey").asText())
+                || !w.destinationParticipantId().toString().equals(claim.path("destinationParticipantId").asText())
+                || !w.destinationAccountId().toString().equals(claim.path("destinationAccountId").asText())
+                || !w.qrKeyId().toString().equals(claim.path("keyId").asText())
+                || w.amountMinor()!=claim.path("amountMinor").asLong(-1)
+                || !w.currency().equals(claim.path("currency").asText()) || !w.qrKind().equals(claim.path("kind").asText())
+                || !w.qrPayloadHash().equals(claim.path("payloadHash").asText())
+                || !java.util.Objects.equals(w.qrPayloadId()==null?null:w.qrPayloadId().toString(), optionalText(claim,"payloadId"))
+                || !java.util.Objects.equals(w.qrReference(), optionalText(claim,"reference"))
+                || !sameInstant(w.qrExpiresAt(), optionalInstant(claim,"expiresAt")))
+            throw new IllegalArgumentException("owner QR claim identity mismatch");
+    }
+    private String optionalText(JsonNode node,String field){ JsonNode value=node.get(field); return value==null || value.isNull() ? null : value.isTextual() ? value.asText() : "__invalid__"; }
+    private Instant optionalInstant(JsonNode node,String field){ String value=optionalText(node,field); return value==null?null:parseInstant(value); }
+    private Instant parseInstant(String value){try{return value==null||value.isBlank()?null:Instant.parse(value);}catch(Exception e){throw new IllegalArgumentException("invalid owner QR expiry");}}
+    private boolean sameInstant(Instant a, Instant b){return a==null?b==null:a.equals(b)||a.equals(b.truncatedTo(java.time.temporal.ChronoUnit.MICROS));}
     private boolean processEvidenceAfterTransitionFailure(JdbcQrInterbankWorkRepository.LeasedWork item) {
         JsonNode evidence;
         try {
@@ -81,6 +100,12 @@ public class QrInterbankRecoveryService {
         if (e == null || !JdbcQrReservationService.PROTOCOL_VERSION.equals(e.path("protocol_version").asText()) || !identityMatches(w,e)
                 || !uuidNonzero(e,"clearing_account_id") || !sha256Field(e,"claim_digest") || !sha256Field(e,"instruction_request_hash")
                 || !sha256Field(e,"evidence_hash") || !"USD".equals(e.path("currency").asText()) || e.path("amount_minor").asLong(-1) <= 0
+                || !w.qrKind().equals(e.path("qr_kind").asText()) || !w.qrPayloadHash().equals(e.path("qr_payload_hash").asText())
+                || !w.qrKeyId().toString().equals(e.path("qr_key_id").asText())
+                || !java.util.Objects.equals(w.qrPayloadId()==null?null:w.qrPayloadId().toString(), e.path("qr_payload_id").isMissingNode()||e.path("qr_payload_id").isNull()?null:e.path("qr_payload_id").asText())
+                || !java.util.Objects.equals(w.qrReference(), e.path("qr_reference").isMissingNode()?null:e.path("qr_reference").asText())
+                || !java.util.Objects.equals(w.qrExpiresAt()==null?null:w.qrExpiresAt().toString(), e.path("qr_expires_at").isMissingNode()?null:parseInstant(e.path("qr_expires_at").asText()).toString())
+                || !instructionRequestHashMatches(e) || !canonicalClaimDigest(w,e)
                 || (!terminal && !"SETTLED_JOURNAL_COMMITTED".equals(e.path("state").asText()))
                 || (terminal && (!"REJECTED_TERMINAL_EVIDENCE".equals(e.path("state").asText()) || !uuidNonzero(e,"decision_id") || !textPresent(e,"decision_source") || !textPresent(e,"authorization_reference") || (!e.path("journal_id").isMissingNode() && !e.path("journal_id").isNull())) )
                 || (!terminal && !uuidNonzero(e,"journal_id")) || !canonicalEvidenceHash(e))
@@ -92,11 +117,19 @@ public class QrInterbankRecoveryService {
         try {
             ObjectNode n=mapper.createObjectNode();
             put(n,e,"protocol_version"); put(n,e,"transfer_id"); put(n,e,"state"); put(n,e,"source_participant_id"); put(n,e,"source_account_id"); put(n,e,"destination_participant_id"); put(n,e,"destination_account_id"); put(n,e,"clearing_account_id"); n.put("amount_minor",e.path("amount_minor").asLong()); put(n,e,"currency"); put(n,e,"payment_fingerprint"); put(n,e,"claim_digest"); put(n,e,"instruction_request_hash"); put(n,e,"correlation_id");
-            if(textPresent(e,"request_hash")) put(n,e,"request_hash"); if(textPresent(e,"journal_id")) put(n,e,"journal_id"); if(textPresent(e,"decision_id")) put(n,e,"decision_id"); if(textPresent(e,"decision_source")) put(n,e,"decision_source"); if(textPresent(e,"authorization_reference")) put(n,e,"authorization_reference"); if(textPresent(e,"journal_created_at")) put(n,e,"journal_created_at"); put(n,e,"payer_capture");
+            if(textPresent(e,"request_hash")) put(n,e,"request_hash"); if(textPresent(e,"journal_id")) put(n,e,"journal_id"); if(textPresent(e,"decision_id")) put(n,e,"decision_id"); if(textPresent(e,"decision_source")) put(n,e,"decision_source"); if(textPresent(e,"authorization_reference")) put(n,e,"authorization_reference"); if(textPresent(e,"journal_created_at")) put(n,e,"journal_created_at"); put(n,e,"payer_capture"); if(textPresent(e,"qr_kind")) put(n,e,"qr_kind"); if(textPresent(e,"qr_payload_hash")) put(n,e,"qr_payload_hash"); if(textPresent(e,"qr_key_id")) put(n,e,"qr_key_id"); if(textPresent(e,"qr_payload_id")) put(n,e,"qr_payload_id"); if(textPresent(e,"qr_expires_at")) put(n,e,"qr_expires_at"); if(textPresent(e,"qr_reference")) put(n,e,"qr_reference");
             byte[] digest=MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(n));
             return HexFormat.of().formatHex(digest).equals(e.path("evidence_hash").asText());
         } catch(Exception x){ return false; }
     }
+    private boolean instructionRequestHashMatches(JsonNode e){
+        try { String value=String.join(":",e.path("source_participant_id").asText(),e.path("destination_participant_id").asText(),e.path("destination_account_id").asText(),e.path("clearing_account_id").asText(),Long.toString(e.path("amount_minor").asLong()),e.path("currency").asText()); return sha256(value).equals(e.path("instruction_request_hash").asText()) && (!textPresent(e,"request_hash") || e.path("request_hash").asText().equals(e.path("instruction_request_hash").asText())); } catch(Exception x){ return false; }
+    }
+    private boolean canonicalClaimDigest(JdbcQrInterbankWorkRepository.LeasedWork w, JsonNode e){
+        try { String value=String.join("|",w.protocolVersion(),w.transferId().toString(),w.idempotencyKey(),w.sourceParticipantId().toString(),w.destinationParticipantId().toString(),w.sourceAccountId().toString(),w.destinationAccountId().toString(),e.path("clearing_account_id").asText(),Long.toString(w.amountMinor()),w.currency(),w.paymentFingerprint(),w.correlationId().toString(),w.qrKind(),w.qrPayloadHash(),w.qrPayloadId()==null?"":w.qrPayloadId().toString(),w.qrKeyId().toString(),(w.qrExpiresAt()==null?"":w.qrExpiresAt().toString())+"|"+(w.qrReference()==null?"":w.qrReference())); return sha256(value).equals(e.path("claim_digest").asText()); } catch(Exception x){ return false; }
+    }
+    private String sha256(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){return "";}}
+    private void put(ObjectNode n,String field,Object value){ if(value instanceof UUID) n.put(field,value.toString()); else if(value instanceof Instant) n.put(field,value.toString()); else n.put(field,String.valueOf(value)); }
     private boolean textPresent(JsonNode e,String field){ return e.has(field) && !e.path(field).asText().isBlank(); }
     private void put(ObjectNode n,JsonNode e,String field){ n.put(field,e.path(field).asText()); }
     private UUID reservationId(UUID transfer){return jdbc.queryForObject("SELECT id FROM balance_reservation WHERE transfer_id=?",UUID.class,transfer);}

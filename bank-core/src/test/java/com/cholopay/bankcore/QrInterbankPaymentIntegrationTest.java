@@ -145,6 +145,7 @@ class QrInterbankPaymentIntegrationTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id=? AND status='ACTIVE' AND payment_fingerprint IS NOT NULL", Integer.class, transferId));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE' AND idempotency_key=?", Integer.class, transferId, internalKey));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE transfer_id=? AND idempotency_key=? AND status='PENDING'", Integer.class, transferId, internalKey));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE transfer_id=? AND qr_kind='DYNAMIC' AND qr_payload_id=? AND qr_payload_hash=? AND qr_reference=?", Integer.class, transferId, payloadId, sha256(payload), reference));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, transferId));
         assertEquals(1000L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
         assertEquals(250L, jdbc.queryForObject("SELECT reserved_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));

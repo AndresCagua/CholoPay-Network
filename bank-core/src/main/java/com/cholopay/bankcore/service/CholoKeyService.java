@@ -10,10 +10,14 @@ public interface CholoKeyService {
     String staticQr(String participant, UUID participantUuid, String customerToken, UUID keyId);
     String dynamicQr(String participant, UUID participantUuid, String customerToken, UUID keyId, long amountMinor, String reference, Instant expiresAt);
     Verification verifyQr(String payload);
+    OwnerClaim claimOwnerQr(String ownerToken, UUID transferId, UUID destinationParticipantId, UUID destinationAccountId, UUID requestedKeyId, long amountMinor,
+                             String currency, String kind, String payloadHash, UUID payloadId, Instant expiresAt,
+                             String reference, String idempotencyKey);
     PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
                         UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey);
     record Key(UUID keyId, String keyType, String keyValue, UUID accountId, String accountKind, String status, long version) {}
     record Verification(boolean accepted, String reason, UUID keyId, long amountMinor, String reference, Instant expiresAt) {}
+    record OwnerClaim(UUID transferId, String idempotencyKey, UUID destinationParticipantId, UUID destinationAccountId, UUID keyId, String kind, String payloadHash, UUID payloadId, Instant expiresAt, long amountMinor, String currency, String reference, boolean replayed) {}
     record PaymentResult(UUID transferId, UUID journalId, UUID eventId, String state, long amountMinor, String currency, String reference) {}
     final class PaymentException extends RuntimeException {
         private final int status;

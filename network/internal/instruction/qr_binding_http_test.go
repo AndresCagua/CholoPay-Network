@@ -32,7 +32,7 @@ func TestQRSourceBindingAuthenticatedReplayAndConflict(t *testing.T) {
 	t.Setenv("QR_INSTRUCTION_PARTICIPANT_TOKENS", string(config))
 	mux := http.NewServeMux()
 	NewHandler(NewStore(db)).Register(mux)
-	payload := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-" + uuid.NewString(), "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 125, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": uuid.New()}
+	payload := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-" + uuid.NewString(), "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 125, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": uuid.New(), "qr_kind": "DYNAMIC", "qr_payload_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "qr_payload_id": uuid.New(), "qr_key_id": uuid.New(), "qr_expires_at": "2099-01-01T00:00:00Z", "qr_reference": "regression"}
 	call := func(token string) *httptest.ResponseRecorder {
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -237,6 +237,9 @@ func TestQRInstructionMaterializationCreatesAndReplaysImmutableLink(t *testing.T
 	if version != claim.ProtocolVersion || linkedSourceParticipant != source || linkedSourceAccount != sourceAccount || fingerprint != claim.PaymentFingerprint || digest == "" {
 		t.Fatalf("QR link does not preserve claim identity: version=%q source=%s account=%s fingerprint=%q digest=%q", version, linkedSourceParticipant, linkedSourceAccount, fingerprint, digest)
 	}
+	var persistedKey uuid.UUID
+	if err := db.QueryRowContext(context.Background(), `SELECT (request_payload->>'qr_key_id')::uuid FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&persistedKey); err != nil { t.Fatal(err) }
+	if persistedKey == uuid.Nil { t.Fatal("QR owner key identity was not persisted") }
 	replay := materialize("synthetic-source-token")
 	if replay.Code != first.Code || replay.Body.String() != first.Body.String() {
 		t.Fatalf("materialization replay changed result: %d %s", replay.Code, replay.Body.String())

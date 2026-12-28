@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -31,7 +33,13 @@ type qrBindingRequest struct {
 	AmountMinor              int64     `json:"amount_minor"`
 	Currency                 string    `json:"currency"`
 	PaymentFingerprint       string    `json:"payment_fingerprint"`
-	CorrelationID            uuid.UUID `json:"correlation_id"`
+	CorrelationID            uuid.UUID  `json:"correlation_id"`
+	QRKind                   string     `json:"qr_kind,omitempty"`
+	QRPayloadHash            string     `json:"qr_payload_hash,omitempty"`
+	QRPayloadID              *uuid.UUID `json:"qr_payload_id,omitempty"`
+	QRKeyID                  *uuid.UUID `json:"qr_key_id,omitempty"`
+	QRExpiresAt              *time.Time `json:"qr_expires_at,omitempty"`
+	QRReference              string     `json:"qr_reference,omitempty"`
 }
 
 var fingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -81,6 +89,14 @@ func qrParticipantAuthorized(r *http.Request, participant uuid.UUID) bool {
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) == 1
 }
 
+func qrBindingDigest(request qrBindingRequest) string {
+	value := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%s|%s|%s|%s|%s", request.ProtocolVersion, request.TransferID, request.IdempotencyKey, request.SourceParticipantID, request.DestinationParticipantID, request.SourceAccountID, request.DestinationAccountID, request.ClearingAccountID, request.AmountMinor, request.Currency, request.PaymentFingerprint, request.CorrelationID, request.QRKind, request.QRPayloadHash, uuidString(request.QRPayloadID), uuidString(request.QRKeyID), timeString(request.QRExpiresAt)+"|"+request.QRReference)
+	digest := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(digest[:])
+}
+func uuidString(value *uuid.UUID) string { if value == nil { return "" }; return value.String() }
+func timeString(value *time.Time) string { if value == nil { return "" }; return value.UTC().Format(time.RFC3339Nano) }
+
 func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16385))
 	if err != nil || len(body) > 16384 {
@@ -98,7 +114,7 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
 		return
 	}
-	if request.ProtocolVersion != "p22-qr-v1" || request.TransferID == uuid.Nil || request.SourceParticipantID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.SourceParticipantID == request.DestinationParticipantID || request.SourceAccountID == uuid.Nil || request.DestinationAccountID == uuid.Nil || (request.ClearingAccountID != uuid.Nil && request.DestinationAccountID == request.ClearingAccountID) || request.CorrelationID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || len(request.IdempotencyKey) == 0 || len(request.IdempotencyKey) > 160 || strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || !fingerprintPattern.MatchString(request.PaymentFingerprint) {
+	if request.ProtocolVersion != "p22-qr-v1" || request.TransferID == uuid.Nil || request.SourceParticipantID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.SourceParticipantID == request.DestinationParticipantID || request.SourceAccountID == uuid.Nil || request.DestinationAccountID == uuid.Nil || (request.ClearingAccountID != uuid.Nil && request.DestinationAccountID == request.ClearingAccountID) || request.CorrelationID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || len(request.IdempotencyKey) == 0 || len(request.IdempotencyKey) > 160 || strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || !fingerprintPattern.MatchString(request.PaymentFingerprint) || (request.QRKind != "" && request.QRKind != "STATIC" && request.QRKind != "DYNAMIC") || (request.QRPayloadHash != "" && !fingerprintPattern.MatchString(request.QRPayloadHash)) || (request.QRKind != "" && (request.QRPayloadHash == "" || request.QRKeyID == nil)) || (request.QRKind == "DYNAMIC" && (request.QRPayloadID == nil || request.QRExpiresAt == nil || request.QRReference == "")) || (request.QRPayloadID != nil && *request.QRPayloadID == uuid.Nil) || (request.QRKeyID != nil && *request.QRKeyID == uuid.Nil) || (request.QRExpiresAt != nil && request.QRExpiresAt.IsZero()) {
 		http.Error(w, "vínculo QR inválido", http.StatusBadRequest)
 		return
 	}
@@ -119,8 +135,7 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "solicitud inválida", http.StatusBadRequest)
 		return
 	}
-	digest := sha256.Sum256(payload)
-	hash := hex.EncodeToString(digest[:])
+	hash := qrBindingDigest(request)
 	tx, err := h.store.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)

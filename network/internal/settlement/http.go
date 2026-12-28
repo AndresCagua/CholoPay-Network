@@ -88,6 +88,12 @@ type qrSettlementEvidence struct {
 	AuthorizationReference   string    `json:"authorization_reference,omitempty"`
 	JournalCreatedAt         time.Time `json:"journal_created_at,omitempty"`
 	PayerCapture             string    `json:"payer_capture"`
+	QRKind                   string    `json:"qr_kind,omitempty"`
+	QRPayloadHash            string    `json:"qr_payload_hash,omitempty"`
+	QRKeyID                  string    `json:"qr_key_id,omitempty"`
+	QRPayloadID              string    `json:"qr_payload_id,omitempty"`
+	QRExpiresAt              string    `json:"qr_expires_at,omitempty"`
+	QRReference              string    `json:"qr_reference,omitempty"`
 }
 
 func (h *Handler) recordQRCaptureEvidence(w http.ResponseWriter, r *http.Request) {

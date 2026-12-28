@@ -250,6 +250,13 @@ paths:
       responses:
         '200': {description: QR aceptado, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerification'}}}}
         '409': {description: QR inválido, expirado o ya utilizado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/qr/owner-claims:
+    post:
+      summary: Validar y reclamar un QR en el banco propietario
+      description: Ruta interna solo para bancos configurados por operador; usa un bearer separado del cliente, operador y red. El banco propietario es la autoridad de la identidad QR y del consumo único dinámico; para QR estático acepta la identidad y no autentica por sí solo el importe ni la autorización del cliente.
+      security: [{qrOwnerBearer: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrOwnerClaimInput'}}}}
+      responses: {'202': {description: Claim durable o replay idéntico}, '400': {description: Identidad inválida}, '401': {description: Bearer de propietario ausente o inválido}, '403': {description: El QR no pertenece a este banco}, '409': {description: QR expirado, usado o conflicto}}
   /v1/qr/payments:
     post:
       summary: Pagar una CholoKey verificada o un QR sintético con una cuenta propia
@@ -258,7 +265,8 @@ paths:
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentInput'}}}}
       responses:
-        '202': {description: Orden de transferencia aceptada en estado local PENDING, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
+        '200': {description: Pago local completado, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
+        '202': {description: Orden de transferencia aceptada en estado PENDING o pendiente de recuperación, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
         '400': {description: Solicitud, importe o QR inválido, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '401': {description: Bearer de cliente ausente, inválido, administrativo o sin acceso a la cuenta de origen, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '409': {description: QR no disponible, expirado, utilizado o conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
@@ -319,6 +327,7 @@ components:
     adminBearer: {type: http, scheme: bearer, bearerFormat: BANK_API_TOKEN, description: Token administrativo exacto configurado en BANK_API_TOKEN}
     bearerAuth: {type: http, scheme: bearer, bearerFormat: synthetic-customer-token, description: Token sintético de cliente; no autoriza operaciones administrativas}
     customerBearer: {type: http, scheme: bearer, bearerFormat: synthetic-customer-token, description: Alias explícito del token sintético de cliente}
+    qrOwnerBearer: {type: http, scheme: bearer, bearerFormat: operator-configured-owner-token, description: Token separado y ligado al participante propietario del QR}
   schemas:
     CustomerCreate: {type: object, required: [synthetic_reference], properties: {synthetic_reference: {type: string, maxLength: 160}}}
     Participant: {type: object, required: [participant_id, metadata], properties: {participant_id: {type: string}, metadata: {type: object, required: [environment, status], properties: {environment: {type: string, const: synthetic}, status: {type: string, const: ACTIVE}}}}}
@@ -358,8 +367,9 @@ components:
     DynamicQrCreate: {type: object, required: [amountMinor, reference, expiresAt], properties: {amountMinor: {type: integer, format: int64, minimum: 1}, reference: {type: string, minLength: 1, maxLength: 160}, expiresAt: {type: string, format: date-time}}}
     QrResponse: {type: object, required: [payload, environment], properties: {payload: {type: string}, environment: {type: string, const: synthetic}}}
     QrVerify: {type: object, required: [payload], properties: {payload: {type: string}}}
-    QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; opcional y validado contra QR dinámico}}}
-    QrPaymentResult: {type: object, required: [transfer_id, event_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, event_id: {type: string, format: uuid}, state: {type: string, const: PENDING}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}}}
+    QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; lo aporta el pagador y queda sujeto a autorización customer-scoped; opcional y validado contra QR dinámico}}}
+    QrOwnerClaimInput: {type: object, additionalProperties: false, required: [idempotency_key, destination_participant_id, destination_account_id, qr_key_id, amount_minor, currency, qr_kind, qr_payload_hash], properties: {transfer_id: {type: string, format: uuid}, idempotency_key: {type: string, minLength: 1, maxLength: 160}, destination_participant_id: {type: string, format: uuid}, destination_account_id: {type: string, format: uuid}, qr_key_id: {type: string, format: uuid}, amount_minor: {type: integer, minimum: 1}, currency: {type: string, const: USD}, qr_kind: {type: string, enum: [STATIC, DYNAMIC]}, qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}, qr_payload_id: {type: string, format: uuid}, qr_expires_at: {type: string, format: date-time}, qr_reference: {type: string, maxLength: 160}}}
+    QrPaymentResult: {type: object, required: [transfer_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, journal_id: {type: string, format: uuid, nullable: true}, event_id: {type: string, format: uuid, nullable: true}, state: {type: string, enum: [COMPLETED, PENDING, REJECTED, UNKNOWN_PENDING_RECONCILIATION]}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}}}
     QrReservationInput:
       type: object
       required: [protocol_version, transfer_id, source_account_id, amount_minor, currency, payment_fingerprint]
