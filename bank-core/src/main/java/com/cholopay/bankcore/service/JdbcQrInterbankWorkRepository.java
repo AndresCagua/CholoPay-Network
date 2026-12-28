@@ -22,7 +22,7 @@ public class JdbcQrInterbankWorkRepository {
         UUID eventId = UUID.nameUUIDFromBytes(("qr-interbank-event:" + request.transferId()).getBytes(StandardCharsets.UTF_8));
         jdbc.update("INSERT INTO qr_interbank_work(transfer_id,event_id,idempotency_key,source_participant_id,source_account_id," +
                         "destination_participant_id,destination_account_id,amount_minor,currency,protocol_version,payment_fingerprint,correlation_id,reference," +
-                        "qr_kind,qr_payload_hash,qr_key_id,qr_payload_id,qr_expires_at,qr_reference) "
+                        "qr_kind,qr_payload_hash,qr_key_id,qr_payload_id,qr_expires_at,qr_reference) " +
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (transfer_id) DO NOTHING",
                 request.transferId(), eventId, request.idempotencyKey(), request.sourceParticipantId(), request.sourceAccountId(),
                 request.destinationParticipantId(), request.destinationAccountId(), request.amountMinor(), request.currency(),

@@ -20,7 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "cholopay.participant-id=BANCO_COSTA",
         "PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101",
-        "BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID=00000000-0000-4000-8000-000000000999",
+        "BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID=00000000-0000-4000-8000-000000000004",
         "NETWORK_ADAPTER_SECRET=test-adapter-secret"
 })
 class QrReservationLifecycleIntegrationTest {

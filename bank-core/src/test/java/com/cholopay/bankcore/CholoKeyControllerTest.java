@@ -14,7 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CholoKeyControllerTest {
     private final UUID account = UUID.randomUUID();
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new CholoKeyController(new FakeService(), "BANCO_COSTA",
-            "00000000-0000-4000-8000-000000000101", "00000000-0000-4000-8000-000000000201", "bank-token")).build();
+            "00000000-0000-4000-8000-000000000101", "00000000-0000-4000-8000-000000000201", "bank-token", "owner-token")).build();
 
     @Test
     void customerTokenIsRequiredAndIdempotencyIsRequired() throws Exception {
@@ -66,6 +66,22 @@ class CholoKeyControllerTest {
                 .andExpect(status().isConflict());
     }
 
+    @Test
+    void ownerClaimRequiresDedicatedOwnerBearer() throws Exception {
+        String request = "{\"transfer_id\":\"00000000-0000-4000-8000-000000000001\","
+                + "\"idempotency_key\":\"owner-claim-1\","
+                + "\"destination_participant_id\":\"00000000-0000-4000-8000-000000000102\","
+                + "\"destination_account_id\":\"00000000-0000-4000-8000-000000000103\","
+                + "\"qr_key_id\":\"00000000-0000-4000-8000-000000000104\","
+                + "\"amount_minor\":125,\"currency\":\"USD\",\"qr_kind\":\"STATIC\","
+                + "\"qr_payload_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}";
+        mvc.perform(post("/v1/qr/owner-claims").contentType("application/json").content(request))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/v1/qr/owner-claims").header("Authorization", "Bearer owner-token")
+                        .contentType("application/json").content(request))
+                .andExpect(status().isAccepted());
+    }
+
     private String createBody() {
         return "{\"accountId\":\"" + account + "\",\"keyType\":\"PHONE\",\"keyValue\":\"+593990000001\"}";
     }
@@ -81,6 +97,13 @@ class CholoKeyControllerTest {
         public String staticQr(String p, UUID pu, String t, UUID id) { return "cholokey.qr.v1.static"; }
         public String dynamicQr(String p, UUID pu, String t, UUID id, long amount, String ref, Instant exp) { return "cholokey.qr.v1.dynamic"; }
         public Verification verifyQr(String payload) { return new Verification(false, "payload_no_reconocido", null, 0, null, null); }
+        public OwnerClaim claimOwnerQr(String ownerToken, UUID transferId, UUID destinationParticipantId,
+                                       UUID destinationAccountId, UUID requestedKeyId, long amountMinor,
+                                       String currency, String kind, String payloadHash, UUID payloadId,
+                                       Instant expiresAt, String reference, String idempotencyKey) {
+            return new OwnerClaim(transferId, idempotencyKey, destinationParticipantId, destinationAccountId,
+                    requestedKeyId, kind, payloadHash, payloadId, expiresAt, amountMinor, currency, reference, false);
+        }
         public PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
                                    UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey) {
             return new PaymentResult(UUID.randomUUID(), null, UUID.randomUUID(), "PENDING", amountMinor == null ? 100 : amountMinor, "USD", null);

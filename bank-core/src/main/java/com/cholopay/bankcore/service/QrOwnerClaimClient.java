@@ -30,7 +30,7 @@ public class QrOwnerClaimClient {
             if(route==null || !route.path("url").isTextual() || !route.path("token").isTextual()
                     || route.path("url").asText().isBlank() || route.path("token").asText().isBlank())
                 throw new OwnerClaimException("owner QR route is not configured", false);
-            String url=route.path("url").asText().replaceAll("/$","")+"/internal/v1/qr/owner-claims";
+            String url=route.path("url").asText().replaceAll("/$","")+"/v1/qr/owner-claims";
             Map<String,Object> body=new LinkedHashMap<>();
             body.put("transfer_id",w.transferId()); body.put("idempotency_key",w.idempotencyKey());
             body.put("destination_participant_id",w.destinationParticipantId()); body.put("destination_account_id",w.destinationAccountId()); body.put("qr_key_id",w.qrKeyId());

@@ -3,6 +3,7 @@ package com.cholopay.bankcore;
 import com.cholopay.bankcore.service.JdbcQrInterbankWorkRepository;
 import com.cholopay.bankcore.service.QrInterbankNetworkClient;
 import com.cholopay.bankcore.service.QrInterbankRecoveryService;
+import com.cholopay.bankcore.service.QrOwnerClaimClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -49,6 +50,7 @@ class QrInterbankRecoveryIntegrationTest {
     @Autowired ObjectMapper mapper;
     @Autowired QrInterbankRecoveryService recovery;
     @MockBean QrInterbankNetworkClient network;
+    @MockBean QrOwnerClaimClient owner;
     private final List<UUID> transfers = new ArrayList<>();
     private final List<UUID> customers = new ArrayList<>();
     private final List<UUID> accounts = new ArrayList<>();
@@ -165,8 +167,12 @@ class QrInterbankRecoveryIntegrationTest {
         jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?,'USD',0,0,'BANCO_SIERRA')", destination, "recovery-destination-" + destination);
         jdbc.update("INSERT INTO balance_reservation(id,account_id,transfer_id,amount_minor,status,request_hash,currency,protocol_version,source_participant_id,payment_fingerprint) VALUES (?,?,?,250,'ACTIVE',repeat('a',64),'USD','p22-qr-v1',?,repeat('b',64))", reservation, source, transfer, SOURCE_PARTICIPANT);
         jdbc.update("INSERT INTO qr_reservation_operation(id,transfer_id,reservation_id,customer_id,source_participant_id,operation_type,idempotency_key,request_hash,result_status) VALUES (?,?,?,?,'00000000-0000-4000-8000-000000000101','RESERVE',?,repeat('c',64),'ACTIVE')", UUID.randomUUID(), transfer, reservation, customer, "reserve-" + transfer);
-        jdbc.update("INSERT INTO qr_interbank_work(transfer_id,event_id,idempotency_key,source_participant_id,source_account_id,destination_participant_id,destination_account_id,amount_minor,currency,protocol_version,payment_fingerprint,correlation_id,reference) VALUES (?,?,?,?,?,?,?,250,'USD','p22-qr-v1',repeat('b',64),?,?)", transfer, UUID.randomUUID(), "work-" + transfer, SOURCE_PARTICIPANT, source, DESTINATION_PARTICIPANT, destination, correlation, "recovery");
-        return new Fixture(transfer, source, destination, correlation);
+        UUID keyId = UUID.randomUUID();
+        String qrPayloadHash = "d".repeat(64);
+        jdbc.update("INSERT INTO qr_interbank_work(transfer_id,event_id,idempotency_key,source_participant_id,source_account_id,destination_participant_id,destination_account_id,amount_minor,currency,protocol_version,payment_fingerprint,correlation_id,reference,qr_kind,qr_payload_hash,qr_key_id) VALUES (?,?,?,?,?,?,?,250,'USD','p22-qr-v1',repeat('b',64),?,?,'STATIC',?,?)", transfer, UUID.randomUUID(), "work-" + transfer, SOURCE_PARTICIPANT, source, DESTINATION_PARTICIPANT, destination, correlation, "recovery", qrPayloadHash, keyId);
+        Fixture fixture = new Fixture(transfer, source, destination, correlation, keyId, qrPayloadHash);
+        when(owner.claim(any())).thenAnswer(invocation -> ownerClaim(invocation.getArgument(0)));
+        return fixture;
     }
 
     private JsonNode evidence(Fixture f, String state, UUID journal, UUID decision) throws Exception {
@@ -175,15 +181,34 @@ class QrInterbankRecoveryIntegrationTest {
         n.put("source_participant_id", SOURCE_PARTICIPANT.toString()); n.put("source_account_id", f.source.toString());
         n.put("destination_participant_id", DESTINATION_PARTICIPANT.toString()); n.put("destination_account_id", f.destination.toString());
         n.put("clearing_account_id", RECEIVER_CLEARING.toString()); n.put("amount_minor", 250); n.put("currency", "USD");
-        n.put("payment_fingerprint", "b".repeat(64)); n.put("claim_digest", "d".repeat(64)); n.put("instruction_request_hash", "e".repeat(64)); n.put("correlation_id", f.correlation.toString());
-        if (journal != null) { n.put("request_hash", "f".repeat(64)); n.put("journal_id", journal.toString()); n.put("journal_created_at", Instant.now().toString()); }
+        n.put("payment_fingerprint", "b".repeat(64));
+        n.put("claim_digest", digest(String.join("|", "p22-qr-v1", f.transfer.toString(), "work-" + f.transfer,
+                SOURCE_PARTICIPANT.toString(), DESTINATION_PARTICIPANT.toString(), f.source.toString(), f.destination.toString(),
+                RECEIVER_CLEARING.toString(), "250", "USD", "b".repeat(64), f.correlation.toString(), "STATIC",
+                f.qrPayloadHash, "", f.keyId.toString(), "", "")));
+        n.put("instruction_request_hash", digest(String.join(":", SOURCE_PARTICIPANT.toString(), DESTINATION_PARTICIPANT.toString(), f.destination.toString(), RECEIVER_CLEARING.toString(), "250", "USD")));
+        n.put("correlation_id", f.correlation.toString());
+        if (journal != null) { n.put("request_hash", n.path("instruction_request_hash").asText()); n.put("journal_id", journal.toString()); n.put("journal_created_at", Instant.now().toString()); }
         if (decision != null) { n.put("decision_id", decision.toString()); n.put("decision_source", "NETWORK_ON_REQUEST"); n.put("authorization_reference", "test"); n.put("journal_created_at", "0001-01-01T00:00:00Z"); }
         n.put("payer_capture", "NOT_PROVEN");
+        n.put("qr_kind", "STATIC"); n.put("qr_payload_hash", f.qrPayloadHash); n.put("qr_key_id", f.keyId.toString());
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(n));
         n.put("evidence_hash", HexFormat.of().formatHex(digest));
         return n;
     }
+    private JsonNode ownerClaim(JdbcQrInterbankWorkRepository.LeasedWork work) {
+        ObjectNode claim = mapper.createObjectNode();
+        claim.put("transferId", work.transferId().toString()); claim.put("idempotencyKey", work.idempotencyKey());
+        claim.put("destinationParticipantId", work.destinationParticipantId().toString());
+        claim.put("destinationAccountId", work.destinationAccountId().toString()); claim.put("keyId", work.qrKeyId().toString());
+        claim.put("kind", work.qrKind()); claim.put("payloadHash", work.qrPayloadHash());
+        claim.put("amountMinor", work.amountMinor()); claim.put("currency", work.currency());
+        return claim;
+    }
+    private String digest(String value) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+    }
     private String status(UUID transfer) { return jdbc.queryForObject("SELECT status FROM qr_interbank_work WHERE transfer_id=?", String.class, transfer); }
     private long balance(UUID account, String field) { return jdbc.queryForObject("SELECT " + field + " FROM ledger_account WHERE id=?", Long.class, account); }
-    private record Fixture(UUID transfer, UUID source, UUID destination, UUID correlation) {}
+    private record Fixture(UUID transfer, UUID source, UUID destination, UUID correlation, UUID keyId, String qrPayloadHash) {}
 }

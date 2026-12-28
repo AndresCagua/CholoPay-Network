@@ -4,6 +4,7 @@ import com.cholopay.bankcore.service.CholoKeyDirectoryClient;
 import com.cholopay.bankcore.service.CholoKeyService;
 import com.cholopay.bankcore.service.JdbcCholoKeyService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
+@Tag("integration")
 @SpringBootTest
 @TestPropertySource(properties = {"cholopay.participant-id=BANCO_SIERRA", "QR_OWNER_CLAIM_TOKEN=owner-secret"})
 class QrOwnerClaimLifecycleIntegrationTest {
@@ -55,10 +57,11 @@ class QrOwnerClaimLifecycleIntegrationTest {
 
     @Test void dynamicClaimRejectsSameKeyDifferentTransferAndPreservesExactReplay() {
         UUID dynamicKey=UUID.randomUUID(), payload=UUID.randomUUID(), first=UUID.randomUUID();
-        Instant expiry=Instant.now().plusSeconds(3600);
+        Instant expiry=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS).plusSeconds(3600);
         when(directory.get(dynamicKey)).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(dynamicKey,UUID.randomUUID(),participant,"RANDOM","dynamic",account.toString(),"PERSONAL","ACTIVE",1));
         jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",payload,dynamicKey,dynamicHash,125,"ref",java.sql.Timestamp.from(expiry));
         service.claimOwnerQr("owner-secret",first,participant,account,dynamicKey,125,"USD","DYNAMIC",dynamicHash,payload,expiry,"ref","same-key");
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payload));
         CholoKeyService.OwnerClaim replay=service.claimOwnerQr("owner-secret",first,participant,account,dynamicKey,125,"USD","DYNAMIC",dynamicHash,payload,expiry,"ref","same-key");
         assertEquals(true,replay.replayed());
         assertThrows(JdbcCholoKeyService.OwnerClaimConflictException.class,()->service.claimOwnerQr("owner-secret",UUID.randomUUID(),participant,account,dynamicKey,125,"USD","DYNAMIC",dynamicHash,payload,expiry,"ref","same-key"));
