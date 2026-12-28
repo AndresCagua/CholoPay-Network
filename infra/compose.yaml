@@ -279,6 +279,7 @@ services:
     profiles: [phase18]
     environment:
       NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
+      QR_INSTRUCTION_PARTICIPANT_TOKENS: ${QR_INSTRUCTION_PARTICIPANT_TOKENS:-}
       POSTGRES_USER: ${POSTGRES_USER:-cholopay}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
     volumes:
@@ -300,6 +301,7 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-cholopay}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
+      NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
       P7_MODE: ${P7_MODE:-prepare}
       P7_IDEMPOTENCY_PREFIX: ${P7_IDEMPOTENCY_PREFIX:-p7-http-recovery-}
     volumes:
@@ -515,6 +517,7 @@ services:
       DIRECTORY_PORT_TOKEN: ${DIRECTORY_PORT_TOKEN:-}
       DIRECTORY_AUDIT_TOKEN: ${DIRECTORY_AUDIT_TOKEN:-}
       DIRECTORY_PARTICIPANT_TOKENS: ${DIRECTORY_PARTICIPANT_TOKENS:-00000000-0000-4000-8000-000000000101=costa-directory-participant-local-only,00000000-0000-4000-8000-000000000102=sierra-directory-participant-local-only,00000000-0000-4000-8000-000000000103=oriente-directory-participant-local-only}
+      QR_INSTRUCTION_PARTICIPANT_TOKENS: ${QR_INSTRUCTION_PARTICIPANT_TOKENS:-}
       CHOLONET_HMAC_SECRET: ${CHOLONET_HMAC_SECRET:-}
       NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
       OPERATOR_CONSOLE_TOKEN: ${OPERATOR_CONSOLE_TOKEN:?OPERATOR_CONSOLE_TOKEN must be set}
@@ -647,6 +650,8 @@ services:
   phase20-kafka-order:
     image: python:3.13-alpine
     profiles: [events]
+    environment:
+      NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
     volumes:
       - ./tests/phase20_kafka_order.py:/tests/phase20_kafka_order.py:ro
     command: ["python", "/tests/phase20_kafka_order.py"]

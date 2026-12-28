@@ -11,7 +11,10 @@ export function createAccountClient(apiBaseUrl = "/api", customerToken, fetcher 
     if (!token) throw new Error("Se requiere un customer token sintético");
     const response = await fetcher(`${base}${path}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` }, cache: "no-store" });
     let body;
-    try { body = await response.json(); } catch { body = null; }
+    try { body = await response.json(); } catch (error) {
+      if (response.ok) throw error;
+      body = null;
+    }
     if (!response.ok) throw new Error(toMessage(body, response.status));
     return body;
   };

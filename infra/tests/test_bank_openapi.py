@@ -69,13 +69,15 @@ def main():
         "/v1/keys/{keyId}/qr/dynamic": ("post", "DynamicQrCreate", "QrResponse"),
         "/v1/qr/verify": ("post", "QrVerify", "QrVerification"),
         "/v1/qr/payments": ("post", "QrPaymentInput", "QrPaymentResult"),
+        "/v1/qr/reservations": ("post", "QrReservationInput", "QrReservationResult"),
+        "/v1/qr/reservations/{transfer_id}": ("get", None, "QrReservationResult"),
     }
     for path, (method, request_schema, response_schema) in public.items():
         assert path in bank["paths"]
         operation = bank["paths"][path][method]
         if path == "/v1/qr/verify":
             expected_security = []
-        elif path == "/v1/qr/payments":
+        elif path in {"/v1/qr/payments", "/v1/qr/reservations", "/v1/qr/reservations/{transfer_id}"}:
             expected_security = [{"customerBearer": []}]
         else:
             expected_security = [{"bearerAuth": []}]
@@ -100,6 +102,18 @@ def main():
     assert_problem(qr_payment, [400, 401, 409, 422, 503])
     assert qr_payment["parameters"][0]["name"] == "Idempotency-Key"
     assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["state"]["const"] == "PENDING"
+    qr_reservation = bank["paths"]["/v1/qr/reservations"]["post"]
+    assert qr_reservation["parameters"][0]["name"] == "Idempotency-Key"
+    assert_problem(qr_reservation, [400, 401, 404, 409, 422, 503])
+    assert_problem(bank["paths"]["/v1/qr/reservations/{transfer_id}"]["get"], [401, 404, 503])
+    assert "no verifica ni consume el QR" in qr_reservation["description"]
+    assert "Deshabilitado por defecto" in qr_reservation["description"]
+    assert bank["components"]["schemas"]["QrReservationInput"]["properties"]["payment_fingerprint"]["pattern"] == "^[0-9a-f]{64}$"
+    assert bank["components"]["schemas"]["QrPaymentResult"]["properties"]["reference"]["type"] == ["string", "null"]
+
+    settlement = network["paths"]["/internal/v1/settlements"]["post"]
+    assert_security(settlement, [{"qrParticipantBearer": []}])
+    assert "401" in settlement["responses"]
 
     internal = {
         "/internal/v1/directory/keys": "post",
@@ -125,7 +139,7 @@ def main():
         assert "202" in operation["responses"]
     assert "/v1/keys/{keyId}" not in network["paths"]
 
-    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification", "QrPaymentInput", "QrPaymentResult"]:
+    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification", "QrPaymentInput", "QrPaymentResult", "QrReservationInput", "QrReservationResult"]:
         assert schema in bank["components"]["schemas"]
     for schema in ["DirectoryKey", "DirectoryKeyCreate", "DirectoryLifecycle", "DirectoryResolve", "DirectoryResolution"]:
         assert schema in network["components"]["schemas"]

@@ -24,7 +24,10 @@ export function createTransferApi(apiBaseUrl = "/api", customerToken, fetcher = 
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     let payload;
-    try { payload = await response.json(); } catch { payload = null; }
+    try { payload = await response.json(); } catch (error) {
+      if (response.ok) throw error;
+      payload = null;
+    }
     if (!response.ok) throw new TransferApiError(toMessage(payload, response.status), response.status);
     return payload;
   };

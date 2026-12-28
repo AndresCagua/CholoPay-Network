@@ -243,7 +243,8 @@ paths:
         '404': {description: Clave no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /v1/qr/verify:
     post:
-      summary: Verificar un QR sintético y consumir un QR dinámico una sola vez
+      summary: Verificar un QR sintético sin consumirlo
+      description: La verificación es de solo lectura y no reserva ni consume el QR dinámico; no confirma que un pago se haya ejecutado.
       security: []
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerify'}}}}
       responses:
@@ -263,6 +264,32 @@ paths:
         '409': {description: QR no disponible, expirado, utilizado o conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '422': {description: Fondos disponibles insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '503': {description: Configuración, directorio o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/qr/reservations:
+    post:
+      summary: Reservar fondos localmente para el protocolo QR recuperable
+      description: Requiere bearer de cliente e Idempotency-Key. Solo confirma una reserva local propiedad del cliente; no verifica ni consume el QR, no crea una instrucción de transferencia y no demuestra liquidación o pago completado. Deshabilitado por defecto hasta que exista evidencia central durable y finalización segura.
+      security: [{customerBearer: []}]
+      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 160}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationInput'}}}}
+      responses:
+        '202': {description: Reserva bancaria local aceptada en estado ACTIVE, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationResult'}}}}
+        '400': {description: Solicitud o clave de idempotencia inválida, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '401': {description: Bearer de cliente ausente, inválido o administrativo, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '404': {description: Cuenta de origen no disponible para el cliente autenticado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '409': {description: Conflicto con una reserva o replay existente, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '422': {description: Fondos disponibles insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '503': {description: Recurso deshabilitado por seguridad, configuración o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/qr/reservations/{transfer_id}:
+    get:
+      summary: Consultar una reserva local propia
+      description: Lectura customer-scoped, sin efectos financieros. El recurso está deshabilitado por defecto; su estado no acredita liquidación ni entrega.
+      security: [{customerBearer: []}]
+      parameters: [{in: path, name: transfer_id, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: Estado de la reserva bancaria local, content: {application/json: {schema: {$ref: '#/components/schemas/QrReservationResult'}}}}
+        '401': {description: Bearer de cliente ausente, inválido o administrativo, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '404': {description: Reserva no disponible para el cliente autenticado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '503': {description: Recurso deshabilitado por seguridad, configuración o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
 components:
   securitySchemes:
     adminBearer: {type: http, scheme: bearer, bearerFormat: BANK_API_TOKEN, description: Token administrativo exacto configurado en BANK_API_TOKEN}
@@ -308,5 +335,26 @@ components:
     QrResponse: {type: object, required: [payload, environment], properties: {payload: {type: string}, environment: {type: string, const: synthetic}}}
     QrVerify: {type: object, required: [payload], properties: {payload: {type: string}}}
     QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; opcional y validado contra QR dinámico}}}
-    QrPaymentResult: {type: object, required: [transfer_id, event_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, event_id: {type: string, format: uuid}, state: {type: string, const: PENDING}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: string, nullable: true}}}
+    QrPaymentResult: {type: object, required: [transfer_id, event_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, event_id: {type: string, format: uuid}, state: {type: string, const: PENDING}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}}}
+    QrReservationInput:
+      type: object
+      required: [protocol_version, transfer_id, source_account_id, amount_minor, currency, payment_fingerprint]
+      properties:
+        protocol_version: {type: string, const: p22-qr-v1}
+        transfer_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, format: int64, minimum: 1}
+        currency: {type: string, const: USD}
+        payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: Opaque SHA-256 claim persisted for later protocol validation; it does not prove QR validity.}
+    QrReservationResult:
+      type: object
+      required: [transfer_id, reservation_id, source_account_id, amount_minor, currency, status, replayed]
+      properties:
+        transfer_id: {type: string, format: uuid}
+        reservation_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, format: int64}
+        currency: {type: string, const: USD}
+        status: {type: string, enum: [ACTIVE, CAPTURED, RELEASED]}
+        replayed: {type: boolean}
     QrVerification: {type: object, required: [accepted, reason, keyId, amountMinor, reference, expiresAt], properties: {accepted: {type: boolean, const: true}, reason: {type: string}, keyId: {type: string, format: uuid, nullable: true}, amountMinor: {type: integer, format: int64}, reference: {type: string, nullable: true}, expiresAt: {type: string, format: date-time, nullable: true}}}

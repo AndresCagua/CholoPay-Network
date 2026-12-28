@@ -2,6 +2,7 @@ package settlement
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"github.com/google/uuid"
 	"time"
@@ -47,10 +48,11 @@ type Delivery struct {
 
 var ErrDeliveryConflict = errors.New("la confirmación del receptor entra en conflicto con la evidencia de entrega existente")
 var ErrDeliveryNotReplayable = errors.New("la entrega no está en estado FAILED con código DELIVERY_DLQ")
+var ErrDeliveryCaptureNotProven = errors.New("la entrega QR requiere evidencia durable de captura")
 
 // EnqueueEligibleDeliveries is the explicit post-settlement trigger owned by the worker.
 func (s *Store) EnqueueEligibleDeliveries(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.transfer_id,j.destination_participant_id,j.destination_account_id,j.clearing_account_id FROM settlement_journal j JOIN transfer_instruction i ON i.transfer_id=j.transfer_id LEFT JOIN settlement_delivery d ON d.transfer_id=j.transfer_id WHERE i.state='SETTLED' AND d.delivery_id IS NULL`)
+	rows, err := s.db.QueryContext(ctx, `SELECT j.transfer_id,j.destination_participant_id,j.destination_account_id,j.clearing_account_id FROM settlement_journal j JOIN transfer_instruction i ON i.transfer_id=j.transfer_id LEFT JOIN settlement_delivery d ON d.transfer_id=j.transfer_id LEFT JOIN qr_instruction_link q ON q.transfer_id=j.transfer_id LEFT JOIN qr_source_binding b ON b.transfer_id=j.transfer_id WHERE i.state='SETTLED' AND d.delivery_id IS NULL AND q.transfer_id IS NULL AND b.transfer_id IS NULL`)
 	if err != nil {
 		return err
 	}
@@ -80,6 +82,21 @@ func (s *Store) EnqueueDelivery(ctx context.Context, transferID, receiverID uuid
 		return Delivery{}, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+transferID.String()); err != nil {
+		return Delivery{}, err
+	}
+	var qrLink uuid.UUID
+	if err := tx.QueryRowContext(ctx, `SELECT transfer_id FROM qr_instruction_link WHERE transfer_id=$1`, transferID).Scan(&qrLink); err == nil {
+		return Delivery{}, ErrDeliveryCaptureNotProven
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Delivery{}, err
+	}
+	var qrClaim uuid.UUID
+	if err := tx.QueryRowContext(ctx, `SELECT transfer_id FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&qrClaim); err == nil {
+		return Delivery{}, ErrDeliveryCaptureNotProven
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Delivery{}, err
+	}
 	var d Delivery
 	q := `INSERT INTO settlement_delivery(delivery_id,transfer_id,receiver_participant_id,destination_account_id,clearing_account_id,amount_minor,event_id,state) SELECT $1,j.transfer_id,$2,j.destination_account_id,j.clearing_account_id,j.amount_minor,$3,'PENDING' FROM settlement_journal j WHERE j.transfer_id=$4 ON CONFLICT (transfer_id) DO UPDATE SET updated_at=CURRENT_TIMESTAMP RETURNING delivery_id,transfer_id,receiver_participant_id,destination_account_id,clearing_account_id,amount_minor,event_id,state,attempt_count,last_event_id,lease_owner`
 	err = tx.QueryRowContext(ctx, q, uuid.New(), receiverID, uuid.New(), transferID).Scan(&d.DeliveryID, &d.TransferID, &d.ReceiverParticipantID, &d.DestinationAccountID, &d.ClearingAccountID, &d.AmountMinor, &d.EventID, &d.State, &d.AttemptCount, &d.LastEventID, &d.LeaseOwner)

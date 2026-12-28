@@ -27,7 +27,7 @@ func TestPostgresInstructionStore(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "TRUNCATE transfer_instruction"); err != nil {
+	if _, err := db.ExecContext(ctx, "TRUNCATE transfer_instruction CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	store := NewStore(db)

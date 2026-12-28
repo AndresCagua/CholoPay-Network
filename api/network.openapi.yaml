@@ -19,6 +19,84 @@ paths:
       responses:
         '200': {description: Las dependencias están listas}
         '503': {description: Las dependencias no están disponibles}
+  /internal/v1/qr-instructions:
+    post:
+      summary: Registrar un vínculo de origen QR sin reservar ni liquidar fondos
+      description: Este registro separado no crea una instrucción de transferencia ni acredita reserva, captura o liquidación. Solo acepta un token bearer específico del participante de origen.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/QrSourceBinding'}
+      responses:
+        '202': {description: Vínculo registrado; no significa pago aceptado ni liquidado}
+        '400': {description: Solicitud inválida}
+        '401': {description: Token ausente, inválido o de otro participante}
+        '409': {description: Conflicto de identidad o contenido para la misma clave/transferencia}
+        '503': {description: Persistencia no disponible}
+  /internal/v1/qr-instruction-links:
+    post:
+      summary: Materializar atómicamente un claim QR en una instrucción versionada
+      description: Requiere el bearer del participante origen. Valida el claim persistido y crea una instrucción y un vínculo QR inmutable en la misma transacción. Un replay idéntico devuelve el resultado original; no reserva, captura, liquida ni entrega fondos.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transfer_id, source_participant_id]
+              additionalProperties: false
+              properties:
+                transfer_id: {type: string, format: uuid}
+                source_participant_id: {type: string, format: uuid}
+      responses:
+        '202': {description: Instrucción y vínculo materializados o replay idéntico}
+        '400': {description: Solicitud inválida}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
+        '404': {description: Claim QR no encontrado}
+        '409': {description: Conflicto de identidad, vínculo o instrucción existente}
+        '500': {description: No se pudo materializar la instrucción}
+  /internal/v1/settlements:
+    post:
+      summary: Crear journal de liquidación para la instrucción lista
+      description: Requiere un bearer exclusivo cuyo participante coincida con source_participant_id; autenticación y coincidencia se validan antes de cualquier mutación del ledger.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transfer_id, source_participant_id, destination_participant_id, amount_minor, idempotency_key, destination_account_id, clearing_account_id]
+              properties:
+                transfer_id: {type: string, format: uuid}
+                source_participant_id: {type: string, format: uuid}
+                destination_participant_id: {type: string, format: uuid}
+                amount_minor: {type: integer, minimum: 1}
+                idempotency_key: {type: string, minLength: 1}
+                correlation_id: {type: string, format: uuid}
+                destination_account_id: {type: string, format: uuid}
+                clearing_account_id: {type: string, format: uuid}
+      responses:
+        '201': {description: Journal liquidado y persistido, content: {application/json: {schema: {type: object, required: [transfer_id, state, journal_id], properties: {transfer_id: {type: string, format: uuid}, state: {type: string, const: SETTLED}, journal_id: {type: string, format: uuid}}}}}}
+        '400': {description: Solicitud o cuentas inválidas}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen; no se muta el ledger}
+        '409': {description: Conflicto de idempotencia}
+        '422': {description: Instrucción no liquidable o fallo de liquidación}
+  /internal/v1/settlements/{transfer_id}/evidence:
+    get:
+      summary: Consultar evidencia de journal central para el participante origen autenticado
+      description: Solo devuelve un journal SETTLED que coincide exactamente con el vínculo QR persistido. `payer_capture` permanece `NOT_PROVEN`; esta evidencia no habilita captura ni entrega.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: transfer_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: Journal central confirmado y enlazado al claim QR; no prueba captura del pagador. La liquidación puede preceder a captura, pero un QR materializado no habilita delivery sin evidencia durable de captura, content: {application/json: {schema: {$ref: '#/components/schemas/QrSettlementEvidence'}}}}
+        '400': {description: transfer_id inválido}
+        '401': {description: Token ausente, inválido o correspondiente a otro participante}
+        '404': {description: No existe journal que coincida con el vínculo autenticado}
+        '503': {description: Evidencia no disponible}
   /internal/v1/operator/overview:
     get:
       summary: Leer la proyección agregada del operador simulado
@@ -139,8 +217,44 @@ paths:
       responses: {'200': {description: Estado de la transferencia, content: {application/json: {schema: {$ref: '#/components/schemas/Transfer'}}}}}
 components:
   securitySchemes:
+    qrParticipantBearer: {type: http, scheme: bearer, description: Token sintético específico del participante fuente; configuración temporal de desarrollo, no una credencial productiva}
     serviceBearer: {type: http, scheme: bearer}
   schemas:
+    QrSettlementEvidence:
+      type: object
+      required: [transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, journal_id, request_hash, journal_created_at, payer_capture]
+      properties:
+        transfer_id: {type: string, format: uuid}
+        state: {type: string, const: SETTLED_JOURNAL_COMMITTED}
+        source_participant_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        destination_participant_id: {type: string, format: uuid}
+        destination_account_id: {type: string, format: uuid}
+        clearing_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, minimum: 1}
+        currency: {type: string, const: USD}
+        payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        journal_id: {type: string, format: uuid}
+        request_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        journal_created_at: {type: string, format: date-time}
+        payer_capture: {type: string, const: NOT_PROVEN}
+    QrSourceBinding:
+      type: object
+      additionalProperties: false
+      required: [protocol_version, transfer_id, idempotency_key, source_participant_id, destination_participant_id, source_account_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, correlation_id]
+      properties:
+        protocol_version: {type: string, const: p22-qr-v1}
+        transfer_id: {type: string, format: uuid}
+        idempotency_key: {type: string, minLength: 1, maxLength: 160}
+        source_participant_id: {type: string, format: uuid}
+        destination_participant_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        destination_account_id: {type: string, format: uuid}
+        clearing_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, minimum: 1}
+        currency: {type: string, const: USD}
+        payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        correlation_id: {type: string, format: uuid}
     DirectoryResolve:
       type: object
       required: [network_id, key_type, key_value, correlation_id, causation_id, idempotency_key]

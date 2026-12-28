@@ -9,6 +9,79 @@ import (
 	"testing"
 )
 
+func TestHistoricalQRBindingBlocksDirectAndAutomaticDelivery(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, receiver, 100, uuid.New())
+	if _, err := store.Settle(ctx, transferID, source, receiver, 100, "historical-qr-delivery", uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	sourceAccount := uuid.New()
+	claimPayload := `{"protocol_version":"p22-qr-v1","transfer_id":"` + transferID.String() + `","idempotency_key":"historical-qr-claim","source_participant_id":"` + source.String() + `","destination_participant_id":"` + receiver.String() + `","source_account_id":"` + uuid.NewString() + `","destination_account_id":"` + uuid.NewString() + `","clearing_account_id":"` + uuid.NewString() + `","amount_minor":100,"currency":"USD","payment_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","correlation_id":"` + uuid.NewString() + `"}`
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_source_binding(transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,repeat('a',64),$5::jsonb)`, transferID, "historical-qr-claim", source, sourceAccount, claimPayload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueDelivery(ctx, transferID, receiver); err != ErrDeliveryCaptureNotProven {
+		t.Fatalf("direct historical QR delivery: expected capture guard, got %v", err)
+	}
+	if err := store.EnqueueEligibleDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var deliveries int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if deliveries != 0 || state != "SETTLED" {
+		t.Fatalf("historical QR delivery mutated state: deliveries=%d state=%s", deliveries, state)
+	}
+}
+
+func TestMaterializedQRDeliveryRequiresCaptureProof(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, source, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, transferID, source, receiver, 100, uuid.New())
+	if _, err := store.Settle(ctx, transferID, source, receiver, 100, "materialized-delivery", uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO qr_instruction_link(transfer_id,protocol_version,source_participant_id,source_account_id,payment_fingerprint,claim_digest) VALUES ($1,'p22-qr-v1',$2,$3,repeat('a',64),repeat('b',64))`, transferID, source, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueDelivery(ctx, transferID, receiver); err != ErrDeliveryCaptureNotProven {
+		t.Fatalf("expected capture proof guard, got %v", err)
+	}
+	var deliveries int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, transferID).Scan(&deliveries); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, transferID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if deliveries != 0 || state != "SETTLED" {
+		t.Fatalf("delivery guard mutated state: deliveries=%d state=%s", deliveries, state)
+	}
+}
+
 func TestDeliveryIsAtLeastOnceAndAcknowledgementIsIdempotent(t *testing.T) {
 	db, store := testStore(t)
 	defer db.Close()

@@ -1,5 +1,6 @@
 package com.cholopay.bankcore;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,16 @@ class JdbcObligationPaymentIntegrationTest {
         jdbc.update("INSERT INTO ledger_account(id, owner_ref, currency, posted_balance_minor) VALUES (?, 'synthetic-electricity-source', 'USD', 1000), (?, 'synthetic-utilities-clearing', 'USD', 0)", source, clearing);
     }
 
+    @AfterEach
+    void cleanup() {
+        jdbc.update("DELETE FROM bill_payment_outbox");
+        jdbc.update("DELETE FROM payment_intent");
+        jdbc.update("DELETE FROM balance_reservation");
+        jdbc.update("DELETE FROM journal_entry");
+        jdbc.update("DELETE FROM journal");
+        jdbc.update("DELETE FROM ledger_account");
+    }
+
     @Test
     void successReplayConflictAndInsufficientFundsArePersistentAndBalanced() throws Exception {
         String body = body("10.00");
@@ -59,6 +70,6 @@ class JdbcObligationPaymentIntegrationTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM bill_payment_outbox", Integer.class));
     }
 
-    private String body(String amount) { return "{\"participantId\":\"BANCO_COSTA\",\"sourceAccountId\":\"" + source + "\",\"biller\":\"utilities\",\"service\":\"electricity\",\"amount\":\"" + amount + "\",\"currency\":\"USD\"}"; }
+    private String body(String amount) { return "{\"participantId\":\"BANCO_COSTA\",\"sourceAccountId\":\"" + source + "\",\"biller\":\"utilities\",\"service\":\"electricity\",\"invoiceId\":\"invoice-elec-2025-001\",\"amount\":\"" + amount + "\",\"currency\":\"USD\"}"; }
     private long balance(UUID account) { return jdbc.queryForObject("SELECT posted_balance_minor - reserved_balance_minor FROM ledger_account WHERE id = ?", Long.class, account); }
 }

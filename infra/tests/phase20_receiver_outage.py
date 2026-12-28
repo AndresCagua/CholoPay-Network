@@ -39,7 +39,13 @@ def http_json(method, url, body=None, token=None):
             return response.status, json.loads(payload) if payload else {}
     except urllib.error.HTTPError as error:
         payload = error.read()
-        return error.code, json.loads(payload) if payload else {}
+        if not payload:
+            return error.code, {}
+        try:
+            detail = json.loads(payload)
+        except json.JSONDecodeError:
+            detail = {"detail": payload.decode("utf-8", errors="replace")}
+        return error.code, detail
 
 
 def http_text(method, url, token=None):
@@ -95,7 +101,7 @@ def prepare():
     }
     status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers", body)
     assert status == 202, ("crear transferencia", status)
-    for state in ("VALIDATING", "FUNDS_RESERVED", "READY_FOR_SETTLEMENT"):
+    for state in ("VALIDATING", "FUNDS_RESERVED"):
         status, _ = http_json(
             "POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions",
             {"state": state, "causation_id": str(uuid.uuid4())},
@@ -116,20 +122,38 @@ def reverse_transfers():
     assert len(rows) == 2, rows
     # The second prepared transfer is settled first, making arrival order explicit and reverse
     # relative to preparation. The transfers are independent; no event ordering is asserted.
-    for transfer_id, key, amount in reversed(rows):
-        correlation_id = db_query(
+    for transfer_id, _, _ in reversed(rows):
+        mark_ready_for_settlement(transfer_id)
+        state, journal_id = wait_for_settlement(transfer_id)
+        assert journal_id is not None, (transfer_id, state, journal_id)
+    print(f"PHASE20 REVERSE AUTO-SETTLE PASS: transfers={[str(row[0]) for row in rows]}")
+
+
+def mark_ready_for_settlement(transfer_id):
+    status, _ = http_json(
+        "POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions",
+        {"state": "READY_FOR_SETTLEMENT", "causation_id": str(uuid.uuid4())},
+    )
+    assert status == 204, ("READY_FOR_SETTLEMENT", status)
+
+
+def wait_for_settlement(transfer_id):
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        rows = db_query(
             "network-db", "cholopay_network",
-            "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
-        )[0][0]
-        status, body = http_json(
-            "POST", f"{NETWORK_URL}/internal/v1/settlements",
-            {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
-             "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
-             "clearing_account_id": str(CLEARING), "amount_minor": amount,
-             "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
+            "SELECT instruction.state, journal.journal_id FROM transfer_instruction instruction "
+            "LEFT JOIN settlement_journal journal ON journal.transfer_id=instruction.transfer_id "
+            "WHERE instruction.transfer_id=%s",
+            (transfer_id,),
         )
-        assert status == 201 and body.get("state") == "SETTLED", (status, body)
-    print(f"PHASE20 REVERSE SETTLE PASS: transfers={[str(row[0]) for row in rows]}")
+        if rows and rows[0][1] is not None:
+            state, journal_id = rows[0]
+            if state not in ("SETTLED", "CREDIT_PENDING", "COMPLETED"):
+                raise AssertionError(f"Journal durable con estado inesperado para {transfer_id}: {rows[0]}")
+            return state, journal_id
+        time.sleep(0.1)
+    raise AssertionError(f"El auto-settler no creó journal para {transfer_id}: {rows}")
 
 
 def prepare_reverse():
@@ -146,7 +170,7 @@ def prepare_reverse():
         }
         status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers", body)
         assert status == 202, ("crear transferencia", status)
-        for state in ("VALIDATING", "FUNDS_RESERVED", "READY_FOR_SETTLEMENT"):
+        for state in ("VALIDATING", "FUNDS_RESERVED"):
             status, _ = http_json("POST", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}/transitions", {"state": state, "causation_id": str(uuid.uuid4())})
             assert status == 204, (state, status)
     print("PHASE20 REVERSE PREPARE PASS: two independent transfers")
@@ -183,20 +207,11 @@ def complete_reverse():
 
 
 def settle():
-    transfer_id, key = transfer()
-    correlation_id = db_query(
-        "network-db", "cholopay_network",
-        "SELECT correlation_id FROM transfer_instruction WHERE transfer_id=%s", (transfer_id,),
-    )[0][0]
-    status, body = http_json(
-        "POST", f"{NETWORK_URL}/internal/v1/settlements",
-        {"transfer_id": str(transfer_id), "source_participant_id": str(COSTA),
-         "destination_participant_id": str(SIERRA), "destination_account_id": str(DESTINATION),
-         "clearing_account_id": str(CLEARING), "amount_minor": 125,
-         "idempotency_key": key + "-settlement", "correlation_id": str(correlation_id)},
-    )
-    assert status == 201 and body.get("state") == "SETTLED", (status, body)
-    print(f"PHASE20 SETTLE PASS: transfer_id={transfer_id} receptor no disponible esperado")
+    transfer_id, _ = transfer()
+    mark_ready_for_settlement(transfer_id)
+    state, journal_id = wait_for_settlement(transfer_id)
+    assert journal_id is not None, (transfer_id, state, journal_id)
+    print(f"PHASE20 AUTO-SETTLE PASS: transfer_id={transfer_id} state={state} journal_id={journal_id} receptor no disponible esperado")
 
 
 def observe():
@@ -241,7 +256,7 @@ def replay():
 def reconcile(expected_code=None, scoped=True):
     transfer_id, _ = transfer()
     query = f"?transfer_id={transfer_id}" if scoped else ""
-    status, body = http_json("POST", f"{NETWORK_URL}/internal/v1/reconciliation/runs{query}")
+    status, body = http_json("POST", f"{NETWORK_URL}/internal/v1/reconciliation/runs{query}", token=OPERATOR_TOKEN)
     assert status == 201, (status, body)
     differences = body.get("Differences", body.get("differences", [])) or []
     target_differences = [
@@ -276,7 +291,7 @@ def historical_reconciliation():
     )
     assert len(delivery_row) == 1 and delivery_row[0][0] == first_delivery_id
     delivery_id, event_id = delivery_row[0]
-    status, body = http_json("GET", f"{NETWORK_URL}/internal/v1/reconciliation/runs/{first_run_id}")
+    status, body = http_json("GET", f"{NETWORK_URL}/internal/v1/reconciliation/runs/{first_run_id}", token=OPERATOR_TOKEN)
     assert status == 200, (status, body)
     differences = body.get("Differences", body.get("differences", [])) or []
     assert body.get("RunID", body.get("run_id")) == str(first_run_id)

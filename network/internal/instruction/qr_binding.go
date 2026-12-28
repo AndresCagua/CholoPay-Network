@@ -1,0 +1,139 @@
+package instruction
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/google/uuid"
+)
+
+// A binding is only a durable claim from an authenticated participant. It is
+// not an instruction, a reservation, or evidence of settlement or capture.
+type qrBindingRequest struct {
+	ProtocolVersion          string    `json:"protocol_version"`
+	TransferID               uuid.UUID `json:"transfer_id"`
+	IdempotencyKey           string    `json:"idempotency_key"`
+	SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+	DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+	SourceAccountID          uuid.UUID `json:"source_account_id"`
+	DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+	ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+	AmountMinor              int64     `json:"amount_minor"`
+	Currency                 string    `json:"currency"`
+	PaymentFingerprint       string    `json:"payment_fingerprint"`
+	CorrelationID            uuid.UUID `json:"correlation_id"`
+}
+
+var fingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func qrParticipantAuthorized(r *http.Request, participant uuid.UUID) bool {
+	var tokens map[string]string
+	if json.Unmarshal([]byte(os.Getenv("QR_INSTRUCTION_PARTICIPANT_TOKENS")), &tokens) != nil || len(tokens) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(tokens))
+	for id, token := range tokens {
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed.String() != id || parsed == uuid.Nil || len(token) < 16 || seen[token] {
+			return false
+		}
+		seen[token] = true
+	}
+	expected := tokens[participant.String()]
+	header := r.Header.Get("Authorization")
+	if expected == "" || !strings.HasPrefix(header, "Bearer ") {
+		return false
+	}
+	provided := strings.TrimPrefix(header, "Bearer ")
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) == 1
+}
+
+func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 16385))
+	if err != nil || len(body) > 16384 {
+		http.Error(w, "solicitud inválida", http.StatusBadRequest)
+		return
+	}
+	var request qrBindingRequest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "solicitud inválida", http.StatusBadRequest)
+		return
+	}
+	if !qrParticipantAuthorized(r, request.SourceParticipantID) {
+		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
+		return
+	}
+	if request.ProtocolVersion != "p22-qr-v1" || request.TransferID == uuid.Nil || request.SourceParticipantID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.SourceParticipantID == request.DestinationParticipantID || request.SourceAccountID == uuid.Nil || request.DestinationAccountID == uuid.Nil || request.ClearingAccountID == uuid.Nil || request.DestinationAccountID == request.ClearingAccountID || request.CorrelationID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || len(request.IdempotencyKey) == 0 || len(request.IdempotencyKey) > 160 || strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || !fingerprintPattern.MatchString(request.PaymentFingerprint) {
+		http.Error(w, "vínculo QR inválido", http.StatusBadRequest)
+		return
+	}
+	if h.store == nil || h.store.db == nil {
+		http.Error(w, "almacenamiento no disponible", http.StatusServiceUnavailable)
+		return
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		http.Error(w, "solicitud inválida", http.StatusBadRequest)
+		return
+	}
+	digest := sha256.Sum256(payload)
+	hash := hex.EncodeToString(digest[:])
+	tx, err := h.store.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+request.TransferID.String()); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	var deliveryTable sql.NullString
+	if err := tx.QueryRowContext(r.Context(), `SELECT to_regclass('settlement_delivery')`).Scan(&deliveryTable); err != nil {
+		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	if deliveryTable.Valid {
+		var deliveries int
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM settlement_delivery WHERE transfer_id=$1`, request.TransferID).Scan(&deliveries); err != nil {
+			http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+			return
+		}
+		if deliveries > 0 {
+			http.Error(w, "conflicto de vínculo", http.StatusConflict)
+			return
+		}
+	}
+	if _, err = tx.ExecContext(r.Context(), `INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, request.TransferID, request.IdempotencyKey, request.SourceParticipantID, request.SourceAccountID, hash, string(payload)); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	var storedID uuid.UUID
+	var storedHash string
+	err = tx.QueryRowContext(r.Context(), `SELECT transfer_id,request_digest FROM qr_source_binding WHERE idempotency_key=$1`, request.IdempotencyKey).Scan(&storedID, &storedHash)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (storedID != request.TransferID || storedHash != hash)) {
+		http.Error(w, "conflicto de vínculo", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"transfer_id": request.TransferID, "state": "BINDING_RECORDED"})
+}

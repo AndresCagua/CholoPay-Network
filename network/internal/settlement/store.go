@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/cholopay/network/internal/instruction"
@@ -92,6 +94,42 @@ var (
 )
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+
+func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participantID uuid.UUID) (qrSettlementEvidence, error) {
+	var owner uuid.UUID
+	if err := s.db.QueryRowContext(ctx, `SELECT source_participant_id FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&owner); err != nil {
+		return qrSettlementEvidence{}, err
+	}
+	if owner != participantID {
+		return qrSettlementEvidence{}, sql.ErrNoRows
+	}
+	var evidence qrSettlementEvidence
+	err := s.db.QueryRowContext(ctx, `SELECT j.transfer_id::text, j.source_participant_id::text, j.qr_source_account_id::text,
+		j.destination_participant_id::text, j.destination_account_id::text, j.clearing_account_id::text,
+		j.amount_minor, j.currency, j.qr_payment_fingerprint, j.journal_id::text,
+		j.request_hash, j.created_at
+		FROM settlement_journal j JOIN qr_source_binding b ON b.transfer_id=j.transfer_id
+		WHERE j.transfer_id=$1 AND b.source_participant_id=$2
+		AND j.source_participant_id=b.source_participant_id
+		AND j.qr_source_account_id=b.source_account_id
+		AND j.qr_payment_fingerprint=b.request_payload->>'payment_fingerprint'
+		AND j.destination_participant_id=(b.request_payload->>'destination_participant_id')::uuid
+		AND j.destination_account_id=(b.request_payload->>'destination_account_id')::uuid
+		AND j.clearing_account_id=(b.request_payload->>'clearing_account_id')::uuid
+		AND j.amount_minor=(b.request_payload->>'amount_minor')::bigint
+		AND j.currency=b.request_payload->>'currency'
+		AND j.correlation_id=(b.request_payload->>'correlation_id')::uuid`, transferID, participantID).Scan(
+		&evidence.TransferID, &evidence.SourceParticipantID, &evidence.SourceAccountID,
+		&evidence.DestinationParticipantID, &evidence.DestinationAccountID, &evidence.ClearingAccountID,
+		&evidence.AmountMinor, &evidence.Currency, &evidence.PaymentFingerprint, &evidence.JournalID,
+		&evidence.RequestHash, &evidence.JournalCreatedAt)
+	if err != nil {
+		return qrSettlementEvidence{}, err
+	}
+	evidence.State = "SETTLED_JOURNAL_COMMITTED"
+	evidence.PayerCapture = "NOT_PROVEN"
+	return evidence, nil
+}
 
 func (s *Store) SettlementAccount(ctx context.Context, participantID uuid.UUID) (SettlementAccountView, error) {
 	var account SettlementAccountView
@@ -282,9 +320,35 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", idempotencyKey); err != nil {
 		return Journal{}, err
 	}
+	qrSourceAccountID, qrPaymentFingerprint, err := qrBindingForSettlement(ctx, tx, transferID, sourceID, destinationID, destinationAccountID, clearingAccountID, amountMinor, correlationID)
+	claimNeedsMaterialization := errors.Is(err, ErrQRClaimNotMaterialized)
+	if err != nil && !claimNeedsMaterialization {
+		return Journal{}, err
+	}
+	if claimNeedsMaterialization {
+		qrSourceAccountID, qrPaymentFingerprint = nil, nil
+	}
 	var existing Journal
 	err = tx.QueryRowContext(ctx, `SELECT journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id FROM settlement_journal WHERE idempotency_key=$1`, idempotencyKey).Scan(&existing.JournalID, &existing.TransferID, &existing.IdempotencyKey, &existing.RequestHash, &existing.SourceParticipantID, &existing.DestinationParticipantID, &existing.DestinationAccountID, &existing.ClearingAccountID, &existing.AmountMinor, &existing.Currency, &existing.CorrelationID)
+	lookupByTransferID := false
+	if errors.Is(err, sql.ErrNoRows) && (qrSourceAccountID != nil || claimNeedsMaterialization) {
+		err = tx.QueryRowContext(ctx, `SELECT journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id FROM settlement_journal WHERE transfer_id=$1`, transferID).Scan(&existing.JournalID, &existing.TransferID, &existing.IdempotencyKey, &existing.RequestHash, &existing.SourceParticipantID, &existing.DestinationParticipantID, &existing.DestinationAccountID, &existing.ClearingAccountID, &existing.AmountMinor, &existing.Currency, &existing.CorrelationID)
+		lookupByTransferID = err == nil
+	}
 	if err == nil {
+		if (lookupByTransferID || qrSourceAccountID != nil || claimNeedsMaterialization) && existing.TransferID != transferID {
+			return Journal{}, ErrIdempotencyConflict
+		}
+		var storedQRAccount, storedFingerprint sql.NullString
+		if scanErr := tx.QueryRowContext(ctx, `SELECT qr_source_account_id::text,qr_payment_fingerprint FROM settlement_journal WHERE journal_id=$1`, existing.JournalID).Scan(&storedQRAccount, &storedFingerprint); scanErr != nil {
+			return Journal{}, scanErr
+		}
+		if !claimNeedsMaterialization && ((qrSourceAccountID == nil) != !storedQRAccount.Valid || (qrSourceAccountID != nil && (!storedQRAccount.Valid || storedQRAccount.String != qrSourceAccountID.(uuid.UUID).String())) || (qrPaymentFingerprint == nil) != !storedFingerprint.Valid || (qrPaymentFingerprint != nil && (!storedFingerprint.Valid || storedFingerprint.String != qrPaymentFingerprint.(string)))) {
+			return Journal{}, ErrIdempotencyConflict
+		}
+		if qrSourceAccountID != nil && existing.CorrelationID != correlationID {
+			return Journal{}, ErrIdempotencyConflict
+		}
 		legacyHash := instruction.RequestHash(existing.SourceParticipantID, &existing.DestinationParticipantID, existing.AmountMinor, existing.Currency)
 		if existing.RequestHash != requestHash && !(existing.RequestHash == legacyHash && sameJournalRequest(existing, sourceID, destinationID, destinationAccountID, clearingAccountID, amountMinor)) {
 			return Journal{}, ErrIdempotencyConflict
@@ -298,6 +362,9 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Journal{}, err
 	}
+	if claimNeedsMaterialization {
+		return Journal{}, ErrQRClaimNotMaterialized
+	}
 	var instructionState string
 	if err = tx.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1 FOR UPDATE`, transferID).Scan(&instructionState); err != nil {
 		return Journal{}, err
@@ -305,7 +372,6 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	if instructionState != "READY_FOR_SETTLEMENT" {
 		return Journal{}, errors.New("la transferencia no está lista para liquidación")
 	}
-
 	rows, err := tx.QueryContext(ctx, `SELECT participant_id,balance_minor FROM settlement_account WHERE participant_id IN ($1,$2) ORDER BY participant_id FOR UPDATE`, sourceID, destinationID)
 	if err != nil {
 		return Journal{}, err
@@ -339,7 +405,7 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	if _, err = tx.ExecContext(ctx, `UPDATE settlement_account SET balance_minor=balance_minor+$1,updated_at=CURRENT_TIMESTAMP WHERE participant_id=$2`, amountMinor, destinationID); err != nil {
 		return Journal{}, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_journal(journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'USD',$10)`, journalID, transferID, idempotencyKey, requestHash, sourceID, destinationID, destinationAccountID, clearingAccountID, amountMinor, correlationID); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_journal(journal_id,transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,correlation_id,qr_source_account_id,qr_payment_fingerprint) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'USD',$10,$11,$12)`, journalID, transferID, idempotencyKey, requestHash, sourceID, destinationID, destinationAccountID, clearingAccountID, amountMinor, correlationID, qrSourceAccountID, qrPaymentFingerprint); err != nil {
 		return Journal{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_entry(entry_id,journal_id,participant_id,amount_minor,direction,currency) VALUES ($1,$2,$3,$4,'DEBIT','USD'),($5,$2,$6,$4,'CREDIT','USD')`, uuid.New(), journalID, sourceID, amountMinor, uuid.New(), destinationID); err != nil {
@@ -354,6 +420,52 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 	}
 	return result, nil
 }
+
+func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceID, destinationID, destinationAccountID, clearingAccountID uuid.UUID, amountMinor int64, correlationID uuid.UUID) (any, any, error) {
+	var sourceAccountID uuid.UUID
+	var idempotencyKey string
+	var payload []byte
+	var linkedVersion, linkedParticipant, linkedAccount, linkedFingerprint, linkedDigest sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT b.source_account_id,b.idempotency_key,b.request_payload,
+		l.protocol_version,l.source_participant_id::text,l.source_account_id::text,l.payment_fingerprint,l.claim_digest
+		FROM qr_source_binding b LEFT JOIN qr_instruction_link l ON l.transfer_id=b.transfer_id
+		WHERE b.transfer_id=$1 FOR UPDATE OF b`, transferID).Scan(&sourceAccountID, &idempotencyKey, &payload, &linkedVersion, &linkedParticipant, &linkedAccount, &linkedFingerprint, &linkedDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var binding struct {
+		ProtocolVersion          string    `json:"protocol_version"`
+		TransferID               uuid.UUID `json:"transfer_id"`
+		IdempotencyKey           string    `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
+		AmountMinor              int64     `json:"amount_minor"`
+		Currency                 string    `json:"currency"`
+		PaymentFingerprint       string    `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID `json:"correlation_id"`
+	}
+	if json.Unmarshal(payload, &binding) != nil || binding.ProtocolVersion != "p22-qr-v1" || binding.TransferID != transferID || binding.IdempotencyKey != idempotencyKey || binding.SourceAccountID != sourceAccountID || binding.SourceParticipantID != sourceID || binding.DestinationParticipantID != destinationID || binding.DestinationAccountID != destinationAccountID || binding.ClearingAccountID != clearingAccountID || binding.AmountMinor != amountMinor || binding.Currency != "USD" || binding.CorrelationID != correlationID || !qrFingerprintPattern.MatchString(binding.PaymentFingerprint) {
+		return nil, nil, ErrIdempotencyConflict
+	}
+	if linkedVersion.Valid {
+		canonical, marshalErr := json.Marshal(binding)
+		digest := sha256.Sum256(canonical)
+		if marshalErr != nil || linkedVersion.String != binding.ProtocolVersion || linkedParticipant.String != sourceID.String() || linkedAccount.String != sourceAccountID.String() || linkedFingerprint.String != binding.PaymentFingerprint || linkedDigest.String != hex.EncodeToString(digest[:]) {
+			return nil, nil, ErrIdempotencyConflict
+		}
+	} else {
+		return sourceAccountID, binding.PaymentFingerprint, ErrQRClaimNotMaterialized
+	}
+	return sourceAccountID, binding.PaymentFingerprint, nil
+}
+
+var qrFingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func entries(ctx context.Context, tx *sql.Tx, journalID uuid.UUID) ([]Entry, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT participant_id,amount_minor,direction,currency FROM settlement_entry WHERE journal_id=$1 ORDER BY entry_id`, journalID)
@@ -384,3 +496,4 @@ func sameJournalRequest(j Journal, sourceID, destinationID, destinationAccountID
 }
 
 var ErrIdempotencyConflict = fmt.Errorf("la clave de idempotencia de liquidación ya se usó con una solicitud diferente")
+var ErrQRClaimNotMaterialized = errors.New("el vínculo QR debe materializarse antes de liquidar")

@@ -38,6 +38,34 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("upgrade transfer_instruction: %w", err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS qr_source_binding (
+		transfer_id UUID PRIMARY KEY,
+		idempotency_key VARCHAR(160) NOT NULL UNIQUE,
+		source_participant_id UUID NOT NULL,
+		source_account_id UUID NOT NULL,
+		request_digest CHAR(64) NOT NULL,
+		request_payload JSONB NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create qr_source_binding: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS qr_instruction_link (
+		transfer_id UUID PRIMARY KEY REFERENCES transfer_instruction(transfer_id),
+		protocol_version VARCHAR(32) NOT NULL CHECK (protocol_version = 'p22-qr-v1'),
+		source_participant_id UUID NOT NULL,
+		source_account_id UUID NOT NULL,
+		payment_fingerprint VARCHAR(64) NOT NULL CHECK (payment_fingerprint ~ '^[0-9a-f]{64}$'),
+		claim_digest VARCHAR(64) NOT NULL CHECK (claim_digest ~ '^[0-9a-f]{64}$'),
+		created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create qr_instruction_link: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE OR REPLACE FUNCTION reject_qr_instruction_link_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'qr instruction link is immutable'; END $$`); err != nil {
+		return fmt.Errorf("create QR instruction link immutability function: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='qr_instruction_link_immutable' AND tgrelid='qr_instruction_link'::regclass AND NOT tgisinternal) THEN EXECUTE 'CREATE TRIGGER qr_instruction_link_immutable BEFORE UPDATE OR DELETE ON qr_instruction_link FOR EACH ROW EXECUTE FUNCTION reject_qr_instruction_link_mutation()'; END IF; END $$`); err != nil {
+		return fmt.Errorf("create QR instruction link immutability trigger: %w", err)
+	}
 	_, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS transfer_instruction_state ON transfer_instruction(state, updated_at)")
 	return err
 }

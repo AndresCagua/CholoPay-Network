@@ -24,6 +24,16 @@ docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d 
 
 El servicio solo es accesible para otros servicios Compose en `http://bank-core:8080`; de forma predeterminada no se publica ningún puerto al host. Si más adelante se añade un proxy de desarrollo local, debe comprobarse su puerto del host antes de enlazarlo.
 
+`POST /internal/v1/inter-network/transfers` es una interfaz entre servicios, no para clientes. Requiere `Idempotency-Key`, `X-CholoPay-Request-Timestamp` (segundos Unix), `X-CholoPay-Request-Id` (UUID) y `X-CholoPay-Signature`. La firma es HMAC-SHA256 en Base64 con `NETWORK_ADAPTER_SECRET` sobre `timestamp.requestId.canonical`. La cadena canónica une con `:` los valores codificados individualmente en Base64 UTF-8, en este orden: `sourceAccountId`, `destinationAccountId`, `sourceParticipantId`, `destinationParticipantId`, `sourceNetworkId`, `destinationNetworkId`, `amountMinor`, `currency`, clave de idempotencia, `correlationId`, `causationId`, `traceId`, `occurredAt`; un valor nulo se representa por `-`. La firma del outbox hacia la red usa otro contrato y no cambia con esta interfaz.
+
+La reserva interna legacy `POST /internal/v1/inter-network/transfers/reserve` rechaza temporalmente los campos `protocolVersion`, `paymentFingerprint`, `paymentFingerprintVersion` y `sourceBindingVersion` (también sus alias snake case): todavía no forman parte del contrato firmado. Este rechazo no autentica al participante ni implementa la reserva QR versionada.
+
+## Corte local de reservas QR
+
+`POST /v1/qr/reservations` y `GET /v1/qr/reservations/{transfer_id}` son recursos bank-locales separados de `/v1/transfers` y `/v1/qr/payments`. Si se habilita el corte de reserva, exige un bearer de cliente y comprueba que la cuenta origen pertenece al cliente del participante configurado. El participante UUID se deriva de `PARTICIPANT_UUID`; no se acepta una identidad de participante en el body ni se usa `BANK_API_TOKEN` o HMAC de adapter como autorización de titularidad.
+
+El gate `QR_PROTOCOL_RESERVATIONS_ENABLED` vale `false` por defecto. Al activarlo, el POST requiere `Idempotency-Key` y fija `protocol_version`, `transfer_id`, cuenta origen, importe, USD y un fingerprint SHA-256 opaco. Persiste una reserva local ACTIVE y un registro append-only de operación. Un replay exacto devuelve la reserva existente; una carga distinta entra en conflicto. La consulta GET no muta estado. Este corte no verifica ni consume el QR, no crea instrucción de transferencia, no emite outbox y no prueba liquidación ni entrega. No activar en un entorno con clientes hasta integrar evidencia central autenticada y APIs recuperables de captura/liberación; no liberar fondos por timeout.
+
 ## Comportamiento financiero
 
 - Las cantidades son centavos de USD enteros positivos.

@@ -7,7 +7,7 @@ El navegador llama a `/api` en el mismo origen. Nginx reenvía esa ruta a `bank-
 Para levantar las tres interfaces con publicación opcional y solo en loopback:
 
 ```sh
-docker compose --env-file infra/config.env.template \
+CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.env.template \
   -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
   up -d --build bank-costa-web bank-sierra-web bank-oriente-web
 ```
