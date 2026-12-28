@@ -1,0 +1,189 @@
+package com.cholopay.bankcore;
+
+import com.cholopay.bankcore.service.JdbcQrInterbankWorkRepository;
+import com.cholopay.bankcore.service.QrInterbankNetworkClient;
+import com.cholopay.bankcore.service.QrInterbankRecoveryService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@Tag("integration")
+@SpringBootTest
+@TestPropertySource(properties = {
+        "cholopay.participant-id=BANCO_COSTA",
+        "cholopay.qr-reservations-enabled=true",
+        "cholopay.qr-reservations.interbank-clearing-account-id=00000000-0000-4000-8000-000000000004",
+        "cholopay.qr-network.base-url=http://network.test",
+        "cholopay.qr-network.participant-token=test-token",
+        "cholopay.qr-recovery.poll-delay-ms=3600000"
+})
+class QrInterbankRecoveryIntegrationTest {
+    private static final UUID SOURCE_PARTICIPANT = UUID.fromString("00000000-0000-4000-8000-000000000101");
+    private static final UUID DESTINATION_PARTICIPANT = UUID.fromString("00000000-0000-4000-8000-000000000102");
+    private static final UUID RECEIVER_CLEARING = UUID.fromString("00000000-0000-4000-8000-000000000104");
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper mapper;
+    @Autowired QrInterbankRecoveryService recovery;
+    @MockBean QrInterbankNetworkClient network;
+    private final List<UUID> transfers = new ArrayList<>();
+    private final List<UUID> customers = new ArrayList<>();
+    private final List<UUID> accounts = new ArrayList<>();
+
+    @AfterEach void cleanup() {
+        for (UUID transfer : transfers) {
+            jdbc.update("DELETE FROM qr_interbank_work WHERE transfer_id=?", transfer);
+            jdbc.update("DELETE FROM qr_reservation_operation WHERE transfer_id=?", transfer);
+            jdbc.update("DELETE FROM journal_entry WHERE journal_id IN (SELECT id FROM journal WHERE transaction_id=?)", transfer);
+            jdbc.update("DELETE FROM journal WHERE transaction_id=?", transfer);
+            jdbc.update("DELETE FROM balance_reservation WHERE transfer_id=?", transfer);
+        }
+        for (UUID account : accounts) jdbc.update("DELETE FROM ledger_account WHERE id=?", account);
+        for (UUID customer : customers) jdbc.update("DELETE FROM public_customer WHERE id=?", customer);
+    }
+
+    @Test void exactSettledEvidenceCapturesReservationAndWritesCaptureJournal() throws Exception {
+        Fixture f = fixture();
+        JsonNode evidence = evidence(f, "SETTLED_JOURNAL_COMMITTED", UUID.randomUUID(), null);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).fundsReserved(any()); doNothing().when(network).ready(any());
+        doNothing().when(network).captureEvidence(any(), any(), any(), any(), any());
+        recovery.recoverOnce();
+        assertEquals("CAPTURED", status(f.transfer));
+        assertEquals(0L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(750L, balance(f.source, "posted_balance_minor"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='CAPTURE'", Integer.class, f.transfer));
+        verify(network).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void exactPreSettlementTerminalEvidenceReleasesWithoutCentralJournal() throws Exception {
+        Fixture f = fixture();
+        JsonNode evidence = evidence(f, "REJECTED_TERMINAL_EVIDENCE", null, UUID.randomUUID());
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).fundsReserved(any()); doNothing().when(network).ready(any());
+        recovery.recoverOnce();
+        assertEquals("RELEASED", status(f.transfer));
+        assertEquals(0L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'", Integer.class, f.transfer));
+        verify(network, never()).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void settledEvidenceAfterUncertainReadyStillCaptures() throws Exception {
+        Fixture f = fixture();
+        JsonNode evidence = evidence(f, "SETTLED_JOURNAL_COMMITTED", UUID.randomUUID(), null);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).fundsReserved(any());
+        doThrow(new IllegalStateException("ready response was lost after network settlement")).when(network).ready(any());
+        doNothing().when(network).captureEvidence(any(), any(), any(), any(), any());
+        recovery.recoverOnce();
+        assertEquals("CAPTURED", status(f.transfer));
+        assertEquals(0L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(750L, balance(f.source, "posted_balance_minor"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        verify(network).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void terminalEvidenceAfterUncertainFundsReservedReleases() throws Exception {
+        Fixture f = fixture();
+        JsonNode evidence = evidence(f, "REJECTED_TERMINAL_EVIDENCE", null, UUID.randomUUID());
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doThrow(new IllegalStateException("funds-reserved response was lost after terminal decision")).when(network).fundsReserved(any());
+        recovery.recoverOnce();
+        assertEquals("RELEASED", status(f.transfer));
+        assertEquals(0L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'", Integer.class, f.transfer));
+        verify(network, never()).ready(any());
+        verify(network, never()).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void unknownOrTamperedEvidenceRemainsReconciliationRequiredWithoutLedgerEffect() throws Exception {
+        Fixture f = fixture();
+        ObjectNode evidence = (ObjectNode) evidence(f, "SETTLED_JOURNAL_COMMITTED", UUID.randomUUID(), null);
+        evidence.put("evidence_hash", "0".repeat(64));
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).fundsReserved(any()); doNothing().when(network).ready(any());
+        recovery.recoverOnce();
+        assertEquals("RECONCILIATION_REQUIRED", status(f.transfer));
+        assertEquals(250L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type IN ('CAPTURE','RELEASE')", Integer.class, f.transfer));
+        verify(network, never()).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void unknownEvidenceRemainsReconciliationRequiredWithoutLedgerEffect() throws Exception {
+        Fixture f = fixture();
+        JsonNode evidence = evidence(f, "FUTURE_UNKNOWN_STATE", null, null);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).fundsReserved(any()); doNothing().when(network).ready(any());
+        recovery.recoverOnce();
+        assertEquals("RECONCILIATION_REQUIRED", status(f.transfer));
+        assertEquals(250L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(1000L, balance(f.source, "posted_balance_minor"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type IN ('CAPTURE','RELEASE')", Integer.class, f.transfer));
+        verify(network, never()).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    private Fixture fixture() {
+        when(network.configured()).thenReturn(true);
+        UUID transfer = UUID.randomUUID(), source = UUID.randomUUID(), destination = UUID.randomUUID(), reservation = UUID.randomUUID(), customer = UUID.randomUUID(), correlation = UUID.randomUUID();
+        transfers.add(transfer); accounts.add(source); accounts.add(destination); customers.add(customer);
+        jdbc.update("INSERT INTO public_customer(id,participant_id,synthetic_reference,api_token_hash) VALUES (?, 'BANCO_COSTA', ?, ?)", customer, "recovery-" + customer, "hash-" + customer);
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id,customer_id) VALUES (?,?,'USD',1000,250,'BANCO_COSTA',?)", source, "recovery-source-" + source, customer);
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?,'USD',0,0,'BANCO_SIERRA')", destination, "recovery-destination-" + destination);
+        jdbc.update("INSERT INTO balance_reservation(id,account_id,transfer_id,amount_minor,status,request_hash,currency,protocol_version,source_participant_id,payment_fingerprint) VALUES (?,?,?,250,'ACTIVE',repeat('a',64),'USD','p22-qr-v1',?,repeat('b',64))", reservation, source, transfer, SOURCE_PARTICIPANT);
+        jdbc.update("INSERT INTO qr_reservation_operation(id,transfer_id,reservation_id,customer_id,source_participant_id,operation_type,idempotency_key,request_hash,result_status) VALUES (?,?,?,?,'00000000-0000-4000-8000-000000000101','RESERVE',?,repeat('c',64),'ACTIVE')", UUID.randomUUID(), transfer, reservation, customer, "reserve-" + transfer);
+        jdbc.update("INSERT INTO qr_interbank_work(transfer_id,event_id,idempotency_key,source_participant_id,source_account_id,destination_participant_id,destination_account_id,amount_minor,currency,protocol_version,payment_fingerprint,correlation_id,reference) VALUES (?,?,?,?,?,?,?,250,'USD','p22-qr-v1',repeat('b',64),?,?)", transfer, UUID.randomUUID(), "work-" + transfer, SOURCE_PARTICIPANT, source, DESTINATION_PARTICIPANT, destination, correlation, "recovery");
+        return new Fixture(transfer, source, destination, correlation);
+    }
+
+    private JsonNode evidence(Fixture f, String state, UUID journal, UUID decision) throws Exception {
+        ObjectNode n = mapper.createObjectNode();
+        n.put("protocol_version", "p22-qr-v1"); n.put("transfer_id", f.transfer.toString()); n.put("state", state);
+        n.put("source_participant_id", SOURCE_PARTICIPANT.toString()); n.put("source_account_id", f.source.toString());
+        n.put("destination_participant_id", DESTINATION_PARTICIPANT.toString()); n.put("destination_account_id", f.destination.toString());
+        n.put("clearing_account_id", RECEIVER_CLEARING.toString()); n.put("amount_minor", 250); n.put("currency", "USD");
+        n.put("payment_fingerprint", "b".repeat(64)); n.put("claim_digest", "d".repeat(64)); n.put("instruction_request_hash", "e".repeat(64)); n.put("correlation_id", f.correlation.toString());
+        if (journal != null) { n.put("request_hash", "f".repeat(64)); n.put("journal_id", journal.toString()); n.put("journal_created_at", Instant.now().toString()); }
+        if (decision != null) { n.put("decision_id", decision.toString()); n.put("decision_source", "NETWORK_ON_REQUEST"); n.put("authorization_reference", "test"); n.put("journal_created_at", "0001-01-01T00:00:00Z"); }
+        n.put("payer_capture", "NOT_PROVEN");
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(n));
+        n.put("evidence_hash", HexFormat.of().formatHex(digest));
+        return n;
+    }
+    private String status(UUID transfer) { return jdbc.queryForObject("SELECT status FROM qr_interbank_work WHERE transfer_id=?", String.class, transfer); }
+    private long balance(UUID account, String field) { return jdbc.queryForObject("SELECT " + field + " FROM ledger_account WHERE id=?", Long.class, account); }
+    private record Fixture(UUID transfer, UUID source, UUID destination, UUID correlation) {}
+}
