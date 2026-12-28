@@ -130,8 +130,17 @@ class QrInterbankPaymentIntegrationTest {
         JsonNode replay = mapper.readTree(replayResponse.getResponse().getContentAsString());
 
         UUID transferId = UUID.fromString(first.path("transfer_id").asText());
+        // The durable replay must remain recoverable even when the dynamic payload expires afterward.
+        jdbc.update("UPDATE public_cholokey_qr_dynamic SET expires_at=? WHERE payload_id=?", java.sql.Timestamp.from(Instant.now().minusSeconds(1)), payloadId);
+        var expiredReplayResponse = pay(customerToken, idempotencyKey, sourceAccount, payload)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andReturn();
+        JsonNode expiredReplay = mapper.readTree(expiredReplayResponse.getResponse().getContentAsString());
         assertNotNull(first.path("event_id").asText(null));
         assertEquals(transferId, UUID.fromString(replay.path("transfer_id").asText()));
+        assertEquals(transferId, UUID.fromString(expiredReplay.path("transfer_id").asText()));
+        assertEquals(first.path("event_id").asText(), expiredReplay.path("event_id").asText());
         assertEquals(first.path("event_id").asText(), replay.path("event_id").asText());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE transfer_id=? AND status='ACTIVE' AND payment_fingerprint IS NOT NULL", Integer.class, transferId));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE' AND idempotency_key=?", Integer.class, transferId, internalKey));

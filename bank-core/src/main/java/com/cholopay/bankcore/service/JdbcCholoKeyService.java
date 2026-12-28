@@ -103,11 +103,14 @@ public class JdbcCholoKeyService implements CholoKeyService {
             if (stored == null || stored.amountMinor() != qr.amountMinor() || !stored.reference().equals(qr.reference()))
                 throw invalidQr();
             Instant now = Instant.now();
-            if (!qr.expiresAt().isAfter(now) || !stored.expiresAt().isAfter(now))
-                throw new PaymentException(409, "payload_expired", "el QR dinámico expiró");
-            if (stored.consumedAt() != null && !internalKey.equals(stored.consumedByIdempotencyKey()))
+            boolean replay = stored.consumedAt() != null;
+            if (replay && !internalKey.equals(stored.consumedByIdempotencyKey()))
                 throw new PaymentException(409, "payload_repeated", "el QR dinámico ya fue utilizado");
-            if (stored.consumedAt() == null) {
+            // A durable replay keeps its original identity even after the QR's expiry.
+            // A new payment must pass expiry before the one-time consumption transition.
+            if (!replay) {
+                if (!qr.expiresAt().isAfter(now) || !stored.expiresAt().isAfter(now))
+                    throw new PaymentException(409, "payload_expired", "el QR dinámico expiró");
                 int changed = jdbc.update("UPDATE public_cholokey_qr_dynamic SET consumed_at=CURRENT_TIMESTAMP, consumed_by_idempotency_key=? "
                                 + "WHERE payload_id=? AND consumed_at IS NULL AND expires_at>?",
                         internalKey, qr.payloadId(), java.sql.Timestamp.from(now));
