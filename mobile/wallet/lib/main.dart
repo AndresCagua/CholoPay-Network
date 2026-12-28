@@ -630,12 +630,41 @@ class _QrPaymentResultCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Orden de pago aceptada', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text('Estado: ${result.state}'),
+              Text(
+                switch (result.state) {
+                  'COMPLETED' when result.isLocalCompleted => 'Pago local completado',
+                  'PENDING' => 'Pago interbancario pendiente',
+                  'UNKNOWN_PENDING_RECONCILIATION' => 'Pago interbancario pendiente de conciliación',
+                  'REJECTED' => 'Pago rechazado',
+                  'CREATED' => 'Pago creado',
+                  'VALIDATING' => 'Pago en validación',
+                  'FUNDS_RESERVED' => 'Fondos reservados',
+                  'READY_FOR_SETTLEMENT' => 'Listo para liquidación',
+                  'SETTLED' => 'Liquidación informada por el banco',
+                  'CREDIT_PENDING' => 'Crédito al destinatario pendiente',
+                  _ => 'Estado de pago informado por el banco',
+                },
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Text('Estado informado por el banco: ${result.state}'),
               Text('Importe: \$${(result.amountMinor / 100).toStringAsFixed(2)} ${result.currency}'),
               Text('Transferencia: ${result.transferId}'),
+              if (result.journalId != null) Text('Journal local: ${result.journalId}'),
               if (result.reference != null) Text('Referencia: ${result.reference}'),
-              const Text('PENDING no confirma liquidación.'),
+              Text(
+                switch (result.state) {
+                  'COMPLETED' when result.isLocalCompleted =>
+                    'El banco confirmó el registro local. Esta respuesta HTTP no prueba liquidación interbancaria.',
+                  'UNKNOWN_PENDING_RECONCILIATION' =>
+                    'No se conoce el resultado final. No vuelvas a pagar: conservá la misma clave para reconciliar.',
+                  'REJECTED' => 'El banco rechazó el pago. Podés iniciar una nueva solicitud.',
+                  'SETTLED' =>
+                    'El banco informó SETTLED; esta respuesta HTTP por sí sola no constituye evidencia de liquidación.',
+                  'PENDING' || 'CREDIT_PENDING' =>
+                    'El pago sigue pendiente. Esta respuesta HTTP no confirma liquidación.',
+                  _ => 'Estado informado por el banco; no se interpreta como liquidación por HTTP.',
+                },
+              ),
               const SizedBox(height: 8),
               OutlinedButton(
                 key: const Key('new-qr-payment'),

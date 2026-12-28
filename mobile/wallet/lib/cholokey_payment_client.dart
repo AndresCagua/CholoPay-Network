@@ -31,6 +31,7 @@ class QrPaymentResult {
     required this.state,
     required this.amountMinor,
     required this.currency,
+    this.journalId,
     this.reference,
   });
 
@@ -39,16 +40,61 @@ class QrPaymentResult {
   final String state;
   final int amountMinor;
   final String currency;
+  final String? journalId;
   final String? reference;
 
-  factory QrPaymentResult.fromJson(Map<String, dynamic> json) => QrPaymentResult(
-        transferId: json['transfer_id'] as String,
-        eventId: json['event_id'] as String,
-        state: json['state'] as String,
-        amountMinor: json['amount_minor'] as int,
-        currency: json['currency'] as String,
-        reference: json['reference'] as String?,
-      );
+  bool get isLocalCompleted => state == 'COMPLETED' && journalId != null;
+  bool get isInterbankPending => state == 'PENDING';
+  bool get isUnknownPendingReconciliation => state == 'UNKNOWN_PENDING_RECONCILIATION';
+  bool get isRejected => state == 'REJECTED';
+
+  factory QrPaymentResult.fromJson(Map<String, dynamic> json) {
+    String requiredString(String key) {
+      final value = json[key];
+      if (value is! String || value.trim().isEmpty) {
+        throw FormatException('La respuesta QR no incluye $key válido.');
+      }
+      return value;
+    }
+
+    final state = requiredString('state');
+    const validStates = {
+      'CREATED', 'VALIDATING', 'FUNDS_RESERVED', 'READY_FOR_SETTLEMENT',
+      'SETTLED', 'CREDIT_PENDING', 'COMPLETED', 'REJECTED',
+      'UNKNOWN_PENDING_RECONCILIATION', 'PENDING',
+    };
+    if (!validStates.contains(state)) {
+      throw FormatException('La respuesta QR incluye un estado desconocido.');
+    }
+    final amount = json['amount_minor'];
+    if (amount is! int || amount <= 0) {
+      throw const FormatException('La respuesta QR incluye un importe inválido.');
+    }
+    final currency = requiredString('currency');
+    if (currency != 'USD') {
+      throw const FormatException('La respuesta QR incluye una moneda no soportada.');
+    }
+    final journal = json['journal_id'];
+    if (journal != null && (journal is! String || journal.trim().isEmpty)) {
+      throw const FormatException('La respuesta QR incluye un journal inválido.');
+    }
+    if (state == 'COMPLETED' && journal == null) {
+      throw const FormatException('Un pago local completado debe incluir evidencia de journal.');
+    }
+    final reference = json['reference'];
+    if (reference != null && (reference is! String || reference.trim().isEmpty)) {
+      throw const FormatException('La respuesta QR incluye una referencia inválida.');
+    }
+    return QrPaymentResult(
+      transferId: requiredString('transfer_id'),
+      eventId: requiredString('event_id'),
+      state: state,
+      amountMinor: amount,
+      currency: currency,
+      journalId: journal as String?,
+      reference: reference as String?,
+    );
+  }
 }
 
 abstract interface class CholoKeyPaymentsClient {
@@ -121,6 +167,9 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
   }) async {
     if (idempotencyKey.trim().isEmpty) {
       throw ArgumentError.value(idempotencyKey, 'idempotencyKey', 'must not be empty');
+    }
+    if (amountMinor != null && amountMinor <= 0) {
+      throw ArgumentError.value(amountMinor, 'amountMinor', 'must be greater than zero');
     }
     final request = <String, dynamic>{
       'source_account_id': sourceAccountId,

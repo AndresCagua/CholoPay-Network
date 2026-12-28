@@ -87,11 +87,11 @@ Cada confirmación crea o reutiliza una única clave de idempotencia. Los reinte
 }
 ```
 
-La interfaz representa `CREATED`, `VALIDATING`, `FUNDS_RESERVED`, `READY_FOR_SETTLEMENT`, `SETTLED`, `CREDIT_PENDING`, `COMPLETED`, `REJECTED` y `UNKNOWN_PENDING_RECONCILIATION` de forma diferenciada. `SETTLED` no equivale a `COMPLETED`.
+La interfaz representa los estados bancarios reales de forma diferenciada: `CREATED`, `VALIDATING`, `FUNDS_RESERVED`, `READY_FOR_SETTLEMENT`, `SETTLED`, `CREDIT_PENDING`, `COMPLETED`, `REJECTED`, `PENDING` y `UNKNOWN_PENDING_RECONCILIATION`. `REJECTED` se muestra como rechazo definitivo, no como pendiente. Un `COMPLETED` local solo se acepta si incluye `journal_id`; `PENDING`, `CREDIT_PENDING` y `UNKNOWN_PENDING_RECONCILIATION` conservan su carácter pendiente. `SETTLED` no equivale a `COMPLETED` y ningún código HTTP, por sí solo, prueba liquidación.
 
 ## Modelo de lectura de movimientos
 
-Los movimientos son proyecciones de solo lectura de la API bancaria autenticada e incluyen `transaction_id`, `account_id`, `amount_minor`, `currency`, `direction`, `state`, `created_at`, `settled_at`, `correlation_id` y `trace_id`. La reconexión vuelve a validar la proyección del servidor antes de actualizar la interfaz.
+Los movimientos son proyecciones de solo lectura de la API bancaria autenticada e incluyen `transaction_id`, `account_id`, `amount_minor`, `currency`, `direction`, `state`, `created_at`, `settled_at`, `correlation_id` y `trace_id`. La reconexión vuelve a validar la proyección del servidor antes de actualizar la interfaz. Una respuesta inválida (campos ausentes, importe no positivo, moneda distinta de USD o `COMPLETED` sin journal) se trata como resultado incierto y conserva la clave de idempotencia para reconciliar sin repetir efectos. El cliente también rechaza antes de enviar cualquier solicitud un importe suministrado que no sea positivo.
 
 ## Metadatos contractuales obligatorios
 

@@ -7,9 +7,10 @@ import 'package:cholopay_wallet/main.dart';
 import 'package:cholopay_wallet/obligations_client.dart';
 
 class FakeCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
-  FakeCholoKeyPaymentsClient({this.paymentErrors = const []});
+  FakeCholoKeyPaymentsClient({this.paymentErrors = const [], this.paymentResult});
 
   final List<Exception> paymentErrors;
+  final QrPaymentResult? paymentResult;
   final List<String> fetchedTokens = [];
   final List<PaymentCall> paymentCalls = [];
   final List<WalletPaymentAccount> accounts = const [
@@ -43,7 +44,7 @@ class FakeCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
       idempotencyKey: idempotencyKey,
     ));
     if (paymentErrors.isNotEmpty) throw paymentErrors.removeAt(0);
-    return const QrPaymentResult(
+    return paymentResult ?? const QrPaymentResult(
       transferId: '22222222-2222-4222-8222-222222222222',
       eventId: '33333333-3333-4333-8333-333333333333',
       state: 'PENDING',
@@ -189,9 +190,36 @@ void main() {
     expect(client.paymentCalls.single.payload, 'cholokey.qr.v1.dynamic-payload');
     expect(client.paymentCalls.single.amountMinor, 250);
     expect(client.paymentCalls.single.idempotencyKey, startsWith('wallet-qr-'));
-    expect(find.text('Estado: PENDING'), findsOneWidget);
-    expect(find.text('PENDING no confirma liquidación.'), findsOneWidget);
+    expect(find.text('Estado informado por el banco: PENDING'), findsOneWidget);
+    expect(find.text('Pago interbancario pendiente'), findsOneWidget);
+    expect(find.text('El pago interbancario sigue pendiente. Esta respuesta HTTP no confirma liquidación.'), findsOneWidget);
     expect(find.text('Transferencia: 22222222-2222-4222-8222-222222222222'), findsOneWidget);
+  });
+
+  testWidgets('muestra rechazo sin presentarlo como pendiente', (WidgetTester tester) async {
+    final client = FakeCholoKeyPaymentsClient(
+      paymentResult: const QrPaymentResult(
+        transferId: '22222222-2222-4222-8222-222222222222',
+        eventId: '33333333-3333-4333-8333-333333333333',
+        state: 'REJECTED',
+        amountMinor: 250,
+        currency: 'USD',
+      ),
+    );
+    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
+    await tester.tap(find.byKey(const Key('load-customer-accounts')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.rejected');
+    await tester.drag(find.byType(ListView), const Offset(0, -350));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('submit-qr-payment')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pago rechazado'), findsOneWidget);
+    expect(find.text('El banco rechazó el pago. Podés iniciar una nueva solicitud.'), findsOneWidget);
+    expect(find.text('Pago interbancario pendiente'), findsNothing);
   });
 
   testWidgets('ignora respuesta de cuentas obsoleta tras cambiar el token', (
@@ -325,6 +353,6 @@ void main() {
     expect(client.paymentCalls, hasLength(2));
     expect(client.paymentCalls[1].idempotencyKey, firstKey);
     expect(client.paymentCalls[1].payload, 'cholokey.qr.v1.retry-payload');
-    expect(find.text('Estado: PENDING'), findsOneWidget);
+    expect(find.text('Estado informado por el banco: PENDING'), findsOneWidget);
   });
 }
