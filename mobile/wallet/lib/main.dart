@@ -248,12 +248,19 @@ class _WalletShellState extends State<WalletShell> {
         name: 'CholoPayWallet.payment',
       );
       if (!mounted) return;
+      final uncertainResult = result.isUnknownPendingReconciliation;
       setState(() {
         paymentResult = result;
         paymentLoading = false;
-        pendingIdempotencyKey = null;
-        _uncertainPaymentAttempt = false;
-        _clearRetryDraft();
+        if (uncertainResult) {
+          // Keep the original identity and request draft available for
+          // reconciliation. UNKNOWN is not a terminal settlement result.
+          _uncertainPaymentAttempt = true;
+        } else {
+          pendingIdempotencyKey = null;
+          _uncertainPaymentAttempt = false;
+          _clearRetryDraft();
+        }
       });
     } catch (error) {
       final httpStatus = error is WalletHttpException ? error.statusCode : null;
@@ -305,6 +312,14 @@ class _WalletShellState extends State<WalletShell> {
     _retryAccountId = null;
     _retryPayload = null;
     _retryAmountMinor = null;
+  }
+
+  Future<void> _retryUnknownPayment() async {
+    setState(() {
+      paymentResult = null;
+      paymentError = null;
+    });
+    await _payQr();
   }
 
   void _startNewPayment() {
@@ -375,6 +390,7 @@ class _WalletShellState extends State<WalletShell> {
             onAccountChanged: (account) =>
                 setState(() => selectedAccount = account),
             onPay: _payQr,
+            onRetry: _retryUnknownPayment,
             onNewPayment: _startNewPayment,
           ),
           const SizedBox(height: 16),
@@ -507,6 +523,7 @@ class _QrPaymentCard extends StatelessWidget {
     required this.onLoadAccounts,
     required this.onAccountChanged,
     required this.onPay,
+    required this.onRetry,
     required this.onNewPayment,
   });
 
@@ -528,6 +545,7 @@ class _QrPaymentCard extends StatelessWidget {
   final VoidCallback onLoadAccounts;
   final ValueChanged<WalletPaymentAccount?> onAccountChanged;
   final Future<void> Function() onPay;
+  final Future<void> Function() onRetry;
   final VoidCallback onNewPayment;
 
   String _paymentErrorMessage() {
@@ -537,9 +555,9 @@ class _QrPaymentCard extends StatelessWidget {
         error.statusCode >= 400 &&
         error.statusCode < 500) {
       return 'El servidor rechazó este reintento (HTTP ${error.statusCode}): '
-          '${error.body}. Se conserva la clave de idempotencia porque el '
-          'intento anterior quedó incierto; no cambies los datos ni inicies '
-          'otro pago hasta reconciliar el estado.';
+          '${error.body}. El intento anterior quedó incierto; se conserva la '
+          'clave. Reintenta con la misma clave de idempotencia; no cambies '
+          'los datos ni inicies otro pago hasta reconciliar el estado.';
     }
     return retrying
         ? 'No se confirmó el resultado. Reintenta con la misma clave de idempotencia.'
@@ -598,7 +616,7 @@ class _QrPaymentCard extends StatelessWidget {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<WalletPaymentAccount>(
                   key: const Key('account-selector'),
-                  initialValue: selectedAccount,
+                  value: selectedAccount,
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Cuenta de origen',
@@ -667,7 +685,12 @@ class _QrPaymentCard extends StatelessWidget {
               const SizedBox(height: 12),
               if (paymentResult != null)
                 _QrPaymentResultCard(
-                    result: paymentResult!, onNewPayment: onNewPayment)
+                  result: paymentResult!,
+                  onNewPayment: onNewPayment,
+                  onRetry: paymentResult!.isUnknownPendingReconciliation
+                      ? onRetry
+                      : null,
+                )
               else
                 SizedBox(
                   width: double.infinity,
@@ -694,11 +717,15 @@ class _QrPaymentCard extends StatelessWidget {
 }
 
 class _QrPaymentResultCard extends StatelessWidget {
-  const _QrPaymentResultCard(
-      {required this.result, required this.onNewPayment});
+  const _QrPaymentResultCard({
+    required this.result,
+    required this.onNewPayment,
+    this.onRetry,
+  });
 
   final QrPaymentResult result;
   final VoidCallback onNewPayment;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -753,11 +780,18 @@ class _QrPaymentResultCard extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 8),
-              OutlinedButton(
-                key: const Key('new-qr-payment'),
-                onPressed: onNewPayment,
-                child: const Text('Nuevo pago'),
-              ),
+              if (onRetry != null)
+                OutlinedButton(
+                  key: const Key('retry-qr-payment'),
+                  onPressed: onRetry,
+                  child: const Text('Reintentar con la misma clave'),
+                )
+              else
+                OutlinedButton(
+                  key: const Key('new-qr-payment'),
+                  onPressed: onNewPayment,
+                  child: const Text('Nuevo pago'),
+                ),
             ],
           ),
         ),

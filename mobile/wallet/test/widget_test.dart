@@ -301,6 +301,46 @@ void main() {
     expect(client.paymentCalls[1].amountMinor, firstCall.amountMinor);
     expect(client.paymentCalls[1].idempotencyKey, firstCall.idempotencyKey);
     expect(find.textContaining('Reintenta con la misma clave'), findsOneWidget);
+    expect(
+      find.textContaining('no cambies los datos ni inicies otro pago'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('conserva UNKNOWN y ofrece reintento con la misma clave', (
+    WidgetTester tester,
+  ) async {
+    final client = FakeCholoKeyPaymentsClient(
+      paymentResult: const QrPaymentResult(
+        transferId: '22222222-2222-4222-8222-222222222222',
+        eventId: '33333333-3333-4333-8333-333333333333',
+        state: 'UNKNOWN_PENDING_RECONCILIATION',
+        amountMinor: 250,
+        currency: 'USD',
+      ),
+    );
+    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
+    await tester.tap(find.byKey(const Key('load-customer-accounts')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.unknown');
+    await tester.drag(find.byType(ListView), const Offset(0, -350));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('submit-qr-payment')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pago interbancario pendiente de conciliación'), findsOneWidget);
+    expect(find.byKey(const Key('retry-qr-payment')), findsOneWidget);
+    expect(find.byKey(const Key('new-qr-payment')), findsNothing);
+    final firstKey = client.paymentCalls.single.idempotencyKey;
+
+    await tester.tap(find.byKey(const Key('retry-qr-payment')));
+    await tester.pumpAndSettle();
+
+    expect(client.paymentCalls, hasLength(2));
+    expect(client.paymentCalls[1].idempotencyKey, firstKey);
+    expect(client.paymentCalls[1].payload, 'cholokey.qr.v1.unknown');
   });
 
   testWidgets('rechazo 4xx inicial permite iniciar una solicitud nueva', (

@@ -49,7 +49,8 @@ class QrPaymentResult {
   final String? journalId;
   final String? reference;
 
-  bool get isLocalCompleted => state == 'COMPLETED' && journalId != null;
+  bool get isLocalCompleted =>
+      state == 'COMPLETED' && journalId != null && eventId == null;
   bool get isInterbankPending => state == 'PENDING';
   bool get isUnknownPendingReconciliation =>
       state == 'UNKNOWN_PENDING_RECONCILIATION';
