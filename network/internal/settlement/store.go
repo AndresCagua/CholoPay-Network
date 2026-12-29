@@ -211,13 +211,17 @@ func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participan
 		if terminalErr != nil {
 			return qrSettlementEvidence{}, terminalErr
 		}
-		if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil { return qrSettlementEvidence{}, err }
+		if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil {
+			return qrSettlementEvidence{}, err
+		}
 		evidence.State = "REJECTED_TERMINAL_EVIDENCE"
 		evidence.PayerCapture = "NOT_PROVEN"
 		evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
 		return evidence, nil
 	}
-	if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil { return qrSettlementEvidence{}, err }
+	if err := s.populateQRIdentity(ctx, transferID, &evidence); err != nil {
+		return qrSettlementEvidence{}, err
+	}
 	evidence.State = "SETTLED_JOURNAL_COMMITTED"
 	evidence.PayerCapture = "NOT_PROVEN"
 	evidence.EvidenceHash = qrSettlementEvidenceHash(evidence)
@@ -226,10 +230,38 @@ func (s *Store) QRSettlementEvidence(ctx context.Context, transferID, participan
 
 func (s *Store) populateQRIdentity(ctx context.Context, transferID uuid.UUID, evidence *qrSettlementEvidence) error {
 	var payload []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT request_payload FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&payload); err != nil { return err }
-	var identity struct { QRKind string `json:"qr_kind"`; QRPayloadHash string `json:"qr_payload_hash"`; QRKeyID uuid.UUID `json:"qr_key_id"`; QRPayloadID *uuid.UUID `json:"qr_payload_id"`; QRExpiresAt *time.Time `json:"qr_expires_at"`; QRReference string `json:"qr_reference"` }
-	if err := json.Unmarshal(payload, &identity); err != nil || identity.QRKind == "" || identity.QRPayloadHash == "" || identity.QRKeyID == uuid.Nil { return errors.New("identidad QR incompleta") }
-	evidence.QRKind=identity.QRKind; evidence.QRPayloadHash=identity.QRPayloadHash; evidence.QRKeyID=identity.QRKeyID.String(); if identity.QRPayloadID!=nil { evidence.QRPayloadID=identity.QRPayloadID.String() }; if identity.QRExpiresAt!=nil { evidence.QRExpiresAt=identity.QRExpiresAt.UTC().Format(time.RFC3339Nano) }; evidence.QRReference=identity.QRReference
+	if err := s.db.QueryRowContext(ctx, `SELECT request_payload FROM qr_source_binding WHERE transfer_id=$1`, transferID).Scan(&payload); err != nil {
+		return err
+	}
+	var identity struct {
+		QRKind        string     `json:"qr_kind"`
+		QRPayloadHash string     `json:"qr_payload_hash"`
+		QRKeyID       uuid.UUID  `json:"qr_key_id"`
+		QRPayloadID   *uuid.UUID `json:"qr_payload_id"`
+		QRExpiresAt   *time.Time `json:"qr_expires_at"`
+		QRReference   string     `json:"qr_reference"`
+	}
+	if err := json.Unmarshal(payload, &identity); err != nil {
+		return errors.New("identidad QR incompleta")
+	}
+	// Legacy claims predate durable QR identity fields. Their journal-backed
+	// evidence remains recoverable; new claims are validated at claim creation.
+	if identity.QRKind == "" && identity.QRPayloadHash == "" && identity.QRKeyID == uuid.Nil {
+		return nil
+	}
+	if identity.QRKind == "" || identity.QRPayloadHash == "" || identity.QRKeyID == uuid.Nil {
+		return errors.New("identidad QR incompleta")
+	}
+	evidence.QRKind = identity.QRKind
+	evidence.QRPayloadHash = identity.QRPayloadHash
+	evidence.QRKeyID = identity.QRKeyID.String()
+	if identity.QRPayloadID != nil {
+		evidence.QRPayloadID = identity.QRPayloadID.String()
+	}
+	if identity.QRExpiresAt != nil {
+		evidence.QRExpiresAt = identity.QRExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
+	evidence.QRReference = identity.QRReference
 	return nil
 }
 
@@ -570,12 +602,13 @@ func (s *Store) Settle(ctx context.Context, transferID, sourceID, destinationID 
 func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceID, destinationID, destinationAccountID, clearingAccountID uuid.UUID, amountMinor int64, correlationID uuid.UUID) (any, any, error) {
 	var sourceAccountID uuid.UUID
 	var idempotencyKey string
+	var claimDigest string
 	var payload []byte
 	var linkedVersion, linkedParticipant, linkedAccount, linkedFingerprint, linkedDigest sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT b.source_account_id,b.idempotency_key,b.request_payload,
+	err := tx.QueryRowContext(ctx, `SELECT b.source_account_id,b.idempotency_key,btrim(b.request_digest::text),b.request_payload,
 		l.protocol_version,l.source_participant_id::text,l.source_account_id::text,l.payment_fingerprint,l.claim_digest
 		FROM qr_source_binding b LEFT JOIN qr_instruction_link l ON l.transfer_id=b.transfer_id
-		WHERE b.transfer_id=$1 FOR UPDATE OF b`, transferID).Scan(&sourceAccountID, &idempotencyKey, &payload, &linkedVersion, &linkedParticipant, &linkedAccount, &linkedFingerprint, &linkedDigest)
+		WHERE b.transfer_id=$1 FOR UPDATE OF b`, transferID).Scan(&sourceAccountID, &idempotencyKey, &claimDigest, &payload, &linkedVersion, &linkedParticipant, &linkedAccount, &linkedFingerprint, &linkedDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -600,9 +633,8 @@ func qrBindingForSettlement(ctx context.Context, tx *sql.Tx, transferID, sourceI
 		return nil, nil, ErrIdempotencyConflict
 	}
 	if linkedVersion.Valid {
-		canonical, marshalErr := json.Marshal(binding)
-		digest := sha256.Sum256(canonical)
-		if marshalErr != nil || linkedVersion.String != binding.ProtocolVersion || linkedParticipant.String != sourceID.String() || linkedAccount.String != sourceAccountID.String() || linkedFingerprint.String != binding.PaymentFingerprint || linkedDigest.String != hex.EncodeToString(digest[:]) {
+		digestMatches, digestErr := instruction.QRBindingDigestMatches(payload, claimDigest)
+		if digestErr != nil || !digestMatches || linkedVersion.String != binding.ProtocolVersion || linkedParticipant.String != sourceID.String() || linkedAccount.String != sourceAccountID.String() || linkedFingerprint.String != binding.PaymentFingerprint || linkedDigest.String != claimDigest {
 			return nil, nil, ErrIdempotencyConflict
 		}
 	} else {

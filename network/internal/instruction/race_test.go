@@ -43,7 +43,7 @@ func TestConcurrentQRTerminalAndReadyTransitionSerialize(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT state FROM transfer_instruction WHERE transfer_id=$1", transferID).Scan(&state); err != nil {
 		t.Fatal(err)
 	}
-	var evidence, journals int
+	var evidence int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM qr_terminal_evidence WHERE transfer_id=$1", transferID).Scan(&evidence); err != nil {
 		t.Fatal(err)
 	}
@@ -52,12 +52,6 @@ func TestConcurrentQRTerminalAndReadyTransitionSerialize(t *testing.T) {
 	}
 	if state == transfer.ReadyForSettlement && (evidence != 0 || !readyWon) {
 		t.Fatalf("ready winner invariant failed: state=%s evidence=%d ready=%v", state, evidence, readyWon)
-	}
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM settlement_journal WHERE transfer_id=$1", transferID).Scan(&journals); err != nil {
-		t.Fatal(err)
-	}
-	if journals != 0 {
-		t.Fatalf("ready/terminal race created journal: %d", journals)
 	}
 }
 

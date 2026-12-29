@@ -3,9 +3,7 @@ package settlement
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -93,22 +91,31 @@ func insertSettlementQRFixture(t *testing.T, db *sql.DB, transferID, source, des
 	if _, err := db.Exec(`INSERT INTO transfer_instruction (transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,state,schema_version,correlation_id) VALUES ($1,$2,$3,$4,$5,$6,$7,100,'USD','FUNDS_RESERVED',1,$8)`, transferID, "race-"+transferID.String(), requestHash, source, destination, destinationAccount, clearing, correlation); err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(struct {
-		ProtocolVersion          string    `json:"protocol_version"`
-		TransferID               uuid.UUID `json:"transfer_id"`
-		IdempotencyKey           string    `json:"idempotency_key"`
-		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
-		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
-		SourceAccountID          uuid.UUID `json:"source_account_id"`
-		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
-		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
-		AmountMinor              int64     `json:"amount_minor"`
-		Currency                 string    `json:"currency"`
-		PaymentFingerprint       string    `json:"payment_fingerprint"`
-		CorrelationID            uuid.UUID `json:"correlation_id"`
-	}{"p22-qr-v1", transferID, "race-" + transferID.String(), source, destination, sourceAccount, destinationAccount, clearing, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlation})
-	digest := sha256.Sum256(payload)
-	claimDigest := hex.EncodeToString(digest[:])
+	qrKeyID := uuid.New()
+	payload, err := json.Marshal(struct {
+		ProtocolVersion          string     `json:"protocol_version"`
+		TransferID               uuid.UUID  `json:"transfer_id"`
+		IdempotencyKey           string     `json:"idempotency_key"`
+		SourceParticipantID      uuid.UUID  `json:"source_participant_id"`
+		DestinationParticipantID uuid.UUID  `json:"destination_participant_id"`
+		SourceAccountID          uuid.UUID  `json:"source_account_id"`
+		DestinationAccountID     uuid.UUID  `json:"destination_account_id"`
+		ClearingAccountID        uuid.UUID  `json:"clearing_account_id"`
+		AmountMinor              int64      `json:"amount_minor"`
+		Currency                 string     `json:"currency"`
+		PaymentFingerprint       string     `json:"payment_fingerprint"`
+		CorrelationID            uuid.UUID  `json:"correlation_id"`
+		QRKind                   string     `json:"qr_kind"`
+		QRPayloadHash            string     `json:"qr_payload_hash"`
+		QRKeyID                  *uuid.UUID `json:"qr_key_id"`
+	}{"p22-qr-v1", transferID, "race-" + transferID.String(), source, destination, sourceAccount, destinationAccount, clearing, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlation, "STATIC", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &qrKeyID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimDigest, err := instruction.QRBindingDigestFromJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "race-"+transferID.String(), source, sourceAccount, claimDigest, string(payload)); err != nil {
 		t.Fatal(err)
 	}

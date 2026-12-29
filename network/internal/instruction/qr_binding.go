@@ -22,17 +22,17 @@ import (
 // A binding is only a durable claim from an authenticated participant. It is
 // not an instruction, a reservation, or evidence of settlement or capture.
 type qrBindingRequest struct {
-	ProtocolVersion          string    `json:"protocol_version"`
-	TransferID               uuid.UUID `json:"transfer_id"`
-	IdempotencyKey           string    `json:"idempotency_key"`
-	SourceParticipantID      uuid.UUID `json:"source_participant_id"`
-	DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
-	SourceAccountID          uuid.UUID `json:"source_account_id"`
-	DestinationAccountID     uuid.UUID `json:"destination_account_id"`
-	ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
-	AmountMinor              int64     `json:"amount_minor"`
-	Currency                 string    `json:"currency"`
-	PaymentFingerprint       string    `json:"payment_fingerprint"`
+	ProtocolVersion          string     `json:"protocol_version"`
+	TransferID               uuid.UUID  `json:"transfer_id"`
+	IdempotencyKey           string     `json:"idempotency_key"`
+	SourceParticipantID      uuid.UUID  `json:"source_participant_id"`
+	DestinationParticipantID uuid.UUID  `json:"destination_participant_id"`
+	SourceAccountID          uuid.UUID  `json:"source_account_id"`
+	DestinationAccountID     uuid.UUID  `json:"destination_account_id"`
+	ClearingAccountID        uuid.UUID  `json:"clearing_account_id"`
+	AmountMinor              int64      `json:"amount_minor"`
+	Currency                 string     `json:"currency"`
+	PaymentFingerprint       string     `json:"payment_fingerprint"`
 	CorrelationID            uuid.UUID  `json:"correlation_id"`
 	QRKind                   string     `json:"qr_kind,omitempty"`
 	QRPayloadHash            string     `json:"qr_payload_hash,omitempty"`
@@ -94,8 +94,60 @@ func qrBindingDigest(request qrBindingRequest) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:])
 }
-func uuidString(value *uuid.UUID) string { if value == nil { return "" }; return value.String() }
-func timeString(value *time.Time) string { if value == nil { return "" }; return value.UTC().Format(time.RFC3339Nano) }
+
+// QRBindingDigestFromJSON recomputes the protocol digest from the durable claim
+// payload using the same typed representation used when the claim was stored.
+func QRBindingDigestFromJSON(payload []byte) (string, error) {
+	var request qrBindingRequest
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return "", err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return "", errors.New("QR binding payload contains multiple values")
+		}
+		return "", err
+	}
+	return qrBindingDigest(request), nil
+}
+
+// QRBindingDigestMatches accepts both the current field-delimited digest and
+// the JSON digest used by immutable claims written before the protocol update.
+// The legacy form is read-compatible only; new claims always use the current
+// canonical digest.
+func QRBindingDigestMatches(payload []byte, digest string) (bool, error) {
+	current, err := QRBindingDigestFromJSON(payload)
+	if err != nil {
+		return false, err
+	}
+	if digest == current {
+		return true, nil
+	}
+	var request qrBindingRequest
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return false, err
+	}
+	legacyPayload, err := json.Marshal(request)
+	if err != nil {
+		return false, err
+	}
+	legacy := sha256.Sum256(legacyPayload)
+	return digest == hex.EncodeToString(legacy[:]), nil
+}
+func uuidString(value *uuid.UUID) string {
+	if value == nil {
+		return ""
+	}
+	return value.String()
+}
+func timeString(value *time.Time) string {
+	if value == nil {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339Nano)
+}
 
 func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16385))
@@ -122,6 +174,40 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "almacenamiento no disponible", http.StatusServiceUnavailable)
 		return
 	}
+	tx, err := h.store.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+request.TransferID.String()); err != nil {
+		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
+	// Replay uses the durable claim identity before consulting mutable operator
+	// configuration. This keeps an existing QR link usable after a map change.
+	var storedPayload []byte
+	if err := tx.QueryRowContext(r.Context(), `SELECT request_payload FROM qr_source_binding WHERE transfer_id=$1 FOR UPDATE`, request.TransferID).Scan(&storedPayload); err == nil {
+		var storedRequest qrBindingRequest
+		if json.Unmarshal(storedPayload, &storedRequest) != nil || (request.ClearingAccountID != uuid.Nil && request.ClearingAccountID != storedRequest.ClearingAccountID) {
+			http.Error(w, "conflicto de vínculo", http.StatusConflict)
+			return
+		}
+		request.ClearingAccountID = storedRequest.ClearingAccountID
+		if qrBindingDigest(request) != qrBindingDigest(storedRequest) || request.TransferID != storedRequest.TransferID || request.IdempotencyKey != storedRequest.IdempotencyKey || request.SourceParticipantID != storedRequest.SourceParticipantID || request.SourceAccountID != storedRequest.SourceAccountID {
+			http.Error(w, "conflicto de vínculo", http.StatusConflict)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"transfer_id": request.TransferID, "state": "BINDING_RECORDED"})
+		return
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)
+		return
+	}
 	resolvedClearing, resolveErr := resolveQRReceiverClearingAccount(request.DestinationParticipantID, request.ClearingAccountID)
 	if resolveErr != nil || resolvedClearing == request.SourceAccountID || resolvedClearing == request.DestinationAccountID {
 		http.Error(w, "configuración de clearing QR no disponible o no coincide", http.StatusServiceUnavailable)
@@ -136,16 +222,6 @@ func (h *Handler) createQRBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := qrBindingDigest(request)
-	tx, err := h.store.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
-		return
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "qr-instruction-link:"+request.TransferID.String()); err != nil {
-		http.Error(w, "no se pudo guardar el vínculo", http.StatusServiceUnavailable)
-		return
-	}
 	var deliveryTable sql.NullString
 	if err := tx.QueryRowContext(r.Context(), `SELECT to_regclass('settlement_delivery')`).Scan(&deliveryTable); err != nil {
 		http.Error(w, "no se pudo consultar el vínculo", http.StatusServiceUnavailable)

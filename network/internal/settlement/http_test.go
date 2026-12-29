@@ -60,26 +60,19 @@ func TestQRSettlementEvidenceIsParticipantScopedAndJournalBacked(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyInstruction(t, db, transferID, source, destination, 200, correlationID, destinationAccount, clearingAccount)
-	payload, _ := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-evidence-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID})
-	canonical, _ := json.Marshal(struct {
-		ProtocolVersion          string    `json:"protocol_version"`
-		TransferID               uuid.UUID `json:"transfer_id"`
-		IdempotencyKey           string    `json:"idempotency_key"`
-		SourceParticipantID      uuid.UUID `json:"source_participant_id"`
-		DestinationParticipantID uuid.UUID `json:"destination_participant_id"`
-		SourceAccountID          uuid.UUID `json:"source_account_id"`
-		DestinationAccountID     uuid.UUID `json:"destination_account_id"`
-		ClearingAccountID        uuid.UUID `json:"clearing_account_id"`
-		AmountMinor              int64     `json:"amount_minor"`
-		Currency                 string    `json:"currency"`
-		PaymentFingerprint       string    `json:"payment_fingerprint"`
-		CorrelationID            uuid.UUID `json:"correlation_id"`
-	}{"p22-qr-v1", transferID, "qr-evidence-key", source, destination, sourceAccount, destinationAccount, clearingAccount, 200, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID})
-	canonicalDigest := sha256.Sum256(canonical)
-	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, hex.EncodeToString(canonicalDigest[:]), string(payload)); err != nil {
+	qrKeyID := uuid.New()
+	payload, err := json.Marshal(map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "qr-evidence-key", "source_participant_id": source, "destination_participant_id": destination, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 200, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID, "qr_kind": "STATIC", "qr_payload_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "qr_key_id": qrKeyID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO qr_instruction_link (transfer_id,protocol_version,source_participant_id,source_account_id,payment_fingerprint,claim_digest) VALUES ($1,'p22-qr-v1',$2,$3,$4,$5)`, transferID, source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", hex.EncodeToString(canonicalDigest[:])); err != nil {
+	claimDigest, err := instruction.QRBindingDigestFromJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO qr_source_binding (transfer_id,idempotency_key,source_participant_id,source_account_id,request_digest,request_payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, transferID, "qr-evidence-key", source, sourceAccount, claimDigest, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO qr_instruction_link (transfer_id,protocol_version,source_participant_id,source_account_id,payment_fingerprint,claim_digest) VALUES ($1,'p22-qr-v1',$2,$3,$4,$5)`, transferID, source, sourceAccount, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", claimDigest); err != nil {
 		t.Fatal(err)
 	}
 	journal, err := store.Settle(context.Background(), transferID, source, destination, 200, "qr-evidence-key", correlationID, destinationAccount, clearingAccount)
@@ -418,6 +411,7 @@ func TestQRClaimAndDeliveryCommitOrderingsAreSerialized(t *testing.T) {
 				t.Fatal(err)
 			}
 			claim := map[string]any{"protocol_version": "p22-qr-v1", "transfer_id": transferID, "idempotency_key": "ordering-claim-" + tc.name, "source_participant_id": source, "destination_participant_id": receiver, "source_account_id": sourceAccount, "destination_account_id": destinationAccount, "clearing_account_id": clearingAccount, "amount_minor": 100, "currency": "USD", "payment_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correlation_id": correlationID}
+			t.Setenv("QR_RECEIVER_CLEARING_ACCOUNT_IDS", `{"`+receiver.String()+`":"`+clearingAccount.String()+`"}`)
 			claimBody, err := json.Marshal(claim)
 			if err != nil {
 				t.Fatal(err)
@@ -520,6 +514,7 @@ func TestOverlappingClaimAndDeliveryHaveOneSerializedWinner(t *testing.T) {
 				PaymentFingerprint       string    `json:"payment_fingerprint"`
 				CorrelationID            uuid.UUID `json:"correlation_id"`
 			}{"p22-qr-v1", transferID, "overlap-claim-" + transferID.String(), source, receiver, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+			t.Setenv("QR_RECEIVER_CLEARING_ACCOUNT_IDS", `{"`+receiver.String()+`":"`+clearingAccount.String()+`"}`)
 			claimBody, err := json.Marshal(claim)
 			if err != nil {
 				t.Fatal(err)
@@ -678,6 +673,7 @@ func TestQRAdvisoryLockContentionIsObservedForClaimDeliveryAndMaterialization(t 
 				PaymentFingerprint       string    `json:"payment_fingerprint"`
 				CorrelationID            uuid.UUID `json:"correlation_id"`
 			}{"p22-qr-v1", transferID, "lock-claim-" + transferID.String(), source, receiver, sourceAccount, destinationAccount, clearingAccount, 100, "USD", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", correlationID}
+			t.Setenv("QR_RECEIVER_CLEARING_ACCOUNT_IDS", `{"`+receiver.String()+`":"`+clearingAccount.String()+`"}`)
 			claimBody, err := json.Marshal(claim)
 			if err != nil {
 				t.Fatal(err)
