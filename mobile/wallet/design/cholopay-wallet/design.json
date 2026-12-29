@@ -1,0 +1,27 @@
+{
+  "title": "CholoPay · Tres billeteras móviles",
+  "brief": "Tres direcciones interactivas para pagar con QR y consultar cuentas y pendientes sin escribir un token.",
+  "artboards": [
+    {
+      "file": "01-verde-cotidiano.html",
+      "title": "Verde cotidiano",
+      "tradeoff": "Equilibrio entre consulta de saldo, pagos QR y pendientes.",
+      "width": 1000,
+      "height": 860
+    },
+    {
+      "file": "02-libro-de-cuentas.html",
+      "title": "Libro de cuentas",
+      "tradeoff": "Mejor para organizar vencimientos; el QR queda debajo de la lista.",
+      "width": 1000,
+      "height": 860
+    },
+    {
+      "file": "03-qr-directo.html",
+      "title": "QR directo",
+      "tradeoff": "Prioriza caja y pagos rápidos; enseña menos pendientes al inicio.",
+      "width": 1000,
+      "height": 860
+    }
+  ]
+}
