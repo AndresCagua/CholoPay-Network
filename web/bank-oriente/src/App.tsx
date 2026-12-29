@@ -1,9 +1,18 @@
 import { useRef, useState, type FormEvent } from "react";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
 import { BANCO_ORIENTE_PARTICIPANT_ID, createTransferApi, formatAmount, TransferApiError } from "./transfer";
+import { createQrPaymentApi, createQrPaymentIdempotencyKey, QrPaymentApiError } from "./qr-payment-client.mjs";
 import type { TransferInput, TransferReadModel } from "./transfer";
 
+type QrPaymentInput = { sourceAccountId: string; payload: string; amountMinor?: number };
+type QrPaymentResponse = { state: "COMPLETED" | "PENDING" | "UNKNOWN_PENDING_RECONCILIATION" | "REJECTED"; transfer_id?: string; journal_id?: string; event_id?: string; amount_minor?: number; currency?: string; reference?: string };
 const stateLabels: Record<TransferReadModel["state"], string> = { COMPLETED: "Completada (transferencia local)" };
+const qrStateCopy: Record<QrPaymentResponse["state"], { title: string; detail: string }> = {
+  COMPLETED: { title: "Pago local completado", detail: "El banco informa un journal local. Esto no afirma liquidación interbancaria." },
+  PENDING: { title: "Pago interbancario pendiente", detail: "El pago sigue pendiente. Una respuesta HTTP no confirma liquidación ni crédito al destinatario." },
+  UNKNOWN_PENDING_RECONCILIATION: { title: "Resultado final desconocido", detail: "No vuelvas a pagar. Conservá la clave y reintentá la misma solicitud para reconciliar." },
+  REJECTED: { title: "Pago rechazado", detail: "El banco informó un rechazo terminal. Podés corregir los datos e iniciar otra solicitud." },
+};
 
 function App() {
   const [customerToken, setCustomerToken] = useState("");
@@ -25,6 +34,14 @@ function App() {
   const [transferAmount, setTransferAmount] = useState("");
   const [pendingTransfer, setPendingTransfer] = useState<TransferInput | null>(null);
   const [pendingTransferKey, setPendingTransferKey] = useState<string | null>(null);
+  const [qrPayload, setQrPayload] = useState("");
+  const [qrAmount, setQrAmount] = useState("");
+  const [qrVerified, setQrVerified] = useState<Record<string, unknown> | null>(null);
+  const [qrPayment, setQrPayment] = useState<QrPaymentResponse | null>(null);
+  const [qrPaymentInput, setQrPaymentInput] = useState<QrPaymentInput | null>(null);
+  const [qrPaymentKey, setQrPaymentKey] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
   const loadGeneration = useRef(0);
 
   async function loadAccount(accountId: string, token: string, append = false, cursor: string | null = null) {
@@ -89,6 +106,7 @@ function App() {
     setTransferAmount("");
     setPendingTransfer(null);
     setPendingTransferKey(null);
+    setQrPayload(""); setQrAmount(""); setQrVerified(null); setQrPayment(null); setQrPaymentInput(null); setQrPaymentKey(null); setQrError(null);
     try {
       const { accounts: ownedAccounts } = await createAccountClient("/api", token).listAccounts();
       setActiveToken(token);
@@ -122,7 +140,48 @@ function App() {
     setTransferAmount("");
     setPendingTransfer(null);
     setPendingTransferKey(null);
+    setQrPayload(""); setQrAmount(""); setQrVerified(null); setQrPayment(null); setQrPaymentInput(null); setQrPaymentKey(null); setQrError(null);
   }
+
+  async function verifyQr() {
+    setQrError(null); setQrPayment(null); setQrVerified(null);
+    try { setQrVerified(await createQrPaymentApi("/api", activeToken).verify(qrPayload)); }
+    catch (reason) { setQrError(reason instanceof Error ? reason.message : "No se pudo validar el QR"); }
+  }
+
+  async function sendQrPayment(input: QrPaymentInput, key: string) {
+    setQrLoading(true); setQrError(null);
+    try {
+      const result = await createQrPaymentApi("/api", activeToken).pay(input, key) as QrPaymentResponse;
+      const states = ["COMPLETED", "PENDING", "UNKNOWN_PENDING_RECONCILIATION", "REJECTED"] as const;
+      if (!result || !states.includes(result.state)) {
+        setQrPayment({ state: "UNKNOWN_PENDING_RECONCILIATION" });
+        setQrError("La respuesta del banco no informó un estado de pago válido");
+        return;
+      }
+      setQrPayment(result);
+      if (result.state === "COMPLETED" || result.state === "REJECTED") { setQrPaymentInput(null); setQrPaymentKey(null); }
+      if (result.state === "COMPLETED") { await loadAccount(input.sourceAccountId, activeToken); }
+    } catch (reason) {
+      if (reason instanceof QrPaymentApiError) {
+        if (reason.status >= 500) setQrPayment({ state: "UNKNOWN_PENDING_RECONCILIATION" });
+      } else setQrPayment({ state: "UNKNOWN_PENDING_RECONCILIATION" });
+      setQrError(reason instanceof Error ? reason.message : "No se pudo confirmar el pago QR");
+    } finally { setQrLoading(false); }
+  }
+
+  async function submitQrPayment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = qrAmount.trim() ? Number(qrAmount) : undefined;
+    const amountMinor = amount === undefined ? undefined : Math.round(amount * 100);
+    const validAmountMinor = amountMinor ?? 0;
+    if (!selectedAccountId || !qrPayload.trim() || (amount !== undefined && (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(validAmountMinor) || Math.abs(amount * 100 - validAmountMinor) > 1e-6))) { setQrError("Pegá un QR y, si es estático, un importe positivo con hasta dos decimales."); return; }
+    const input: QrPaymentInput = { sourceAccountId: selectedAccountId, payload: qrPayload, ...(amountMinor === undefined ? {} : { amountMinor }) };
+    const key = qrPaymentKey ?? createQrPaymentIdempotencyKey();
+    setQrPayment(null); setQrError(null); setQrPaymentInput(input); setQrPaymentKey(key); await sendQrPayment(input, key);
+  }
+
+  async function retryQrPayment() { if (qrPaymentInput && qrPaymentKey) await sendQrPayment(qrPaymentInput, qrPaymentKey); }
 
   async function sendTransfer(input: TransferInput, key: string) {
     setTransferLoading(true);
@@ -196,6 +255,16 @@ function App() {
       </section>
 
       <p className="fixture-note">La interfaz consulta APIs del banco y no accede a bases de datos.</p>
+      <section className="qr-shell" aria-labelledby="qr-heading">
+        <div className="section-heading"><div><p className="eyebrow">Nuevo pago</p><h2 id="qr-heading">Pagar con QR</h2><p className="intro">Pegá el payload, revisá los datos y confirmá. Una respuesta HTTP no prueba settlement interbancario.</p></div><span className="current-state">3 pasos</span></div>
+        {!activeToken || !selectedAccount ? <p className="state-note">Ingresá un token de cliente y seleccioná una cuenta de origen para pagar.</p> : <form className="qr-form" onSubmit={submitQrPayment}>
+          <div className="qr-step"><span className="qr-num">1</span><div><h3>Elegí la cuenta de origen</h3><p className="state-note">Se usa tu sesión customer-scoped; el token queda en memoria y no se muestra.</p><p className="micro">{selectedAccount.account_id} · {selectedAccount.currency} · disponible {formatAmount(balance?.available_balance_minor ?? 0, selectedAccount.currency)}</p></div></div>
+          <div className="qr-step"><span className="qr-num">2</span><div><h3>Ingresá el QR</h3><label className="qr-field">Payload del QR<textarea value={qrPayload} onChange={(event) => { setQrPayload(event.target.value); setQrVerified(null); }} placeholder="Pegá el payload del QR" disabled={qrLoading || qrPaymentInput !== null} required /></label><div className="qr-row"><label className="qr-field">Importe USD (solo QR estático)<input inputMode="decimal" value={qrAmount} onChange={(event) => setQrAmount(event.target.value)} placeholder="Ej.: 12.50" disabled={qrLoading || qrPaymentInput !== null} /></label><button className="secondary-button" type="button" onClick={() => void verifyQr()} disabled={qrLoading || !qrPayload.trim()}>Validar QR</button></div>{qrVerified && <div className="qr-summary"><strong>QR validado</strong><span>Destino: {String(qrVerified.destination_participant_id ?? "se informa al pagar")}</span><span>Importe: {qrVerified.amount_minor ? formatAmount(Number(qrVerified.amount_minor), String(qrVerified.currency ?? "USD")) : "se toma del formulario"}</span></div>}</div></div>
+          <div className="qr-step"><span className="qr-num">3</span><div><h3>Confirmá antes de pagar</h3><div className="qr-actions"><button className="qr-primary" type="submit" disabled={qrLoading || qrPaymentInput !== null || !qrPayload.trim()}>{qrLoading ? "Enviando…" : "Pagar QR"}</button><button className="secondary-button" type="button" onClick={() => { setQrPayload(""); setQrAmount(""); setQrVerified(null); setQrPayment(null); setQrPaymentInput(null); setQrPaymentKey(null); setQrError(null); }} disabled={qrLoading}>Limpiar</button></div></div></div>
+        </form>}
+        {qrError && <div><p className="error" role="alert">{qrError}</p>{qrPaymentInput && qrPaymentKey && !qrPayment && <button className="secondary-button" type="button" onClick={() => void retryQrPayment()} disabled={qrLoading}>Reintentar con la misma clave</button>}</div>}
+        {qrPayment && <div className={`qr-status ${qrPayment.state === "UNKNOWN_PENDING_RECONCILIATION" || qrPayment.state === "REJECTED" ? "qr-status-alert" : ""}`} role="status"><span className="eyebrow">{qrPayment.state}</span><h3>{qrStateCopy[qrPayment.state].title}</h3><p>{qrStateCopy[qrPayment.state].detail}</p>{qrPayment.transfer_id && <p className="micro">Transferencia: {qrPayment.transfer_id}</p>}{qrPayment.journal_id && <p className="micro">Journal: {qrPayment.journal_id}</p>}{(qrPayment.state === "PENDING" || qrPayment.state === "UNKNOWN_PENDING_RECONCILIATION") && qrPaymentInput && qrPaymentKey && <button className="secondary-button" type="button" onClick={() => void retryQrPayment()} disabled={qrLoading}>Reintentar con la misma clave</button>}</div>}
+      </section>
       <section aria-labelledby="transfers-heading">
         <div className="section-heading"><div><p className="eyebrow">Historial customer-scoped</p><h2 id="transfers-heading">Transferencias de esta cuenta</h2></div><span>{transfers?.length ?? 0} visibles</span></div>
         {activeToken && selectedAccount && <form className="customer-form" onSubmit={submitTransfer}>
