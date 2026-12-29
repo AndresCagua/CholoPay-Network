@@ -98,7 +98,7 @@ public class JdbcQrReservationService {
                                    String protocolVersion, String paymentFingerprint, String idempotencyKey,
                                    String operation, String centralStatus, UUID evidenceReference,
                                    UUID centralJournalId, String evidenceHash, boolean workerRecovery) {
-        validateRequest(participantId, sourceParticipantId, "authenticated-adapter", transferId, sourceAccountId, amountMinor,
+        validateRequest(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor,
                 currency, protocolVersion, paymentFingerprint, idempotencyKey);
         if (evidenceReference == null || evidenceHash == null || !evidenceHash.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("durable central evidence is required");
@@ -199,12 +199,28 @@ public class JdbcQrReservationService {
     public ReservationResult reserve(String participantId, UUID sourceParticipantId, String customerToken,
                                      UUID transferId, UUID sourceAccountId, long amountMinor, String currency,
                                      String protocolVersion, String paymentFingerprint, String idempotencyKey) {
-        validateRequest(participantId, sourceParticipantId, customerToken, transferId, sourceAccountId,
+        if (participantId == null || participantId.isBlank() || sourceParticipantId == null)
+            throw new IllegalStateException("participant configuration is missing");
+        if (customerToken == null || customerToken.isBlank()) throw new SecurityException("customer bearer is required");
+        validateRequest(participantId, sourceParticipantId, transferId, sourceAccountId,
                 amountMinor, currency, protocolVersion, paymentFingerprint, idempotencyKey);
 
+        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id=? AND api_token_hash=?",
+                (rs, row) -> rs.getObject(1, UUID.class), participantId, JdbcPublicAccountService.hashToken(customerToken))
+                .stream().findFirst().orElseThrow(JdbcPublicAccountService.AccountNotAccessibleException::new);
+        return reserveForCustomer(participantId, sourceParticipantId, customerId, transferId, sourceAccountId,
+                amountMinor, currency, protocolVersion, paymentFingerprint, idempotencyKey);
+    }
+
+    @Transactional
+    public ReservationResult reserveForCustomer(String participantId, UUID sourceParticipantId, UUID customerId,
+                                     UUID transferId, UUID sourceAccountId, long amountMinor, String currency,
+                                     String protocolVersion, String paymentFingerprint, String idempotencyKey) {
+        if (customerId == null) throw new SecurityException("customer identity is required");
+        validateRequest(participantId, sourceParticipantId, transferId, sourceAccountId,
+                amountMinor, currency, protocolVersion, paymentFingerprint, idempotencyKey);
         lockTransfer(transferId);
-        String tokenHash = JdbcPublicAccountService.hashToken(customerToken);
-        CustomerAccount account = ownedAccount(participantId, tokenHash, sourceAccountId);
+        CustomerAccount account = ownedAccountByCustomer(participantId, customerId, sourceAccountId);
         if (!"USD".equalsIgnoreCase(currency) || !account.currency().equalsIgnoreCase(currency)) {
             throw new IllegalArgumentException("currency must match the customer source account");
         }
@@ -284,6 +300,17 @@ public class JdbcQrReservationService {
         return rows.get(0);
     }
 
+    private CustomerAccount ownedAccountByCustomer(String participantId, UUID customerId, UUID sourceAccountId) {
+        List<CustomerAccount> rows = jdbc.query(
+                "SELECT c.id, a.currency, a.posted_balance_minor, a.reserved_balance_minor "
+                        + "FROM ledger_account a JOIN public_customer c ON c.id = a.customer_id "
+                        + "WHERE a.id = ? AND a.participant_id = ? AND c.participant_id = ? AND c.id = ? FOR UPDATE OF a",
+                (rs, row) -> new CustomerAccount(rs.getObject(1, UUID.class), rs.getString(2),
+                        rs.getLong(3), rs.getLong(4)), sourceAccountId, participantId, participantId, customerId);
+        if (rows.isEmpty()) throw new JdbcPublicAccountService.AccountNotAccessibleException();
+        return rows.get(0);
+    }
+
     private CustomerAccount ownedAccount(String participantId, String tokenHash, UUID sourceAccountId) {
         List<CustomerAccount> rows = jdbc.query(
                 "SELECT c.id, a.currency, a.posted_balance_minor, a.reserved_balance_minor "
@@ -321,13 +348,12 @@ public class JdbcQrReservationService {
         });
     }
 
-    private void validateRequest(String participantId, UUID sourceParticipantId, String customerToken,
+    private void validateRequest(String participantId, UUID sourceParticipantId,
                                  UUID transferId, UUID sourceAccountId, long amountMinor, String currency,
                                  String protocolVersion, String paymentFingerprint, String idempotencyKey) {
         if (participantId == null || participantId.isBlank() || sourceParticipantId == null) {
             throw new IllegalStateException("participant configuration is missing");
         }
-        if (customerToken == null || customerToken.isBlank()) throw new SecurityException("customer bearer is required");
         if (transferId == null || transferId.equals(new UUID(0, 0)) || sourceAccountId == null || sourceAccountId.equals(new UUID(0, 0))) {
             throw new IllegalArgumentException("transfer_id and source_account_id are required");
         }

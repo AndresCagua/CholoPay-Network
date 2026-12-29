@@ -54,6 +54,20 @@ public class JdbcInternalTransferService {
                                    UUID correlationId, String paymentFingerprint) {
         if (participantId == null || participantId.isBlank() || customerToken == null || customerToken.isBlank())
             throw new SecurityException("la autorización del cliente no es válida");
+        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id = ? AND api_token_hash = ?",
+                (rs, row) -> rs.getObject("id", UUID.class), participantId,
+                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElse(null);
+        if (customerId == null) throw new SecurityException("la autorización del cliente no es válida");
+        return transferQrLocalForCustomer(participantId, customerId, sourceId, destinationId, amountMinor,
+                currency, idempotencyKey, correlationId, paymentFingerprint);
+    }
+
+    @Transactional
+    public Journal transferQrLocalForCustomer(String participantId, UUID customerId, UUID sourceId, UUID destinationId,
+                                   long amountMinor, String currency, String idempotencyKey,
+                                   UUID correlationId, String paymentFingerprint) {
+        if (participantId == null || participantId.isBlank() || customerId == null)
+            throw new SecurityException("la autorización del cliente no es válida");
         if (sourceId == null || destinationId == null) throw new IllegalArgumentException("las cuentas son obligatorias");
         if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
         if (amountMinor <= 0) throw new IllegalArgumentException("amount_minor debe ser positivo");
@@ -61,11 +75,10 @@ public class JdbcInternalTransferService {
         if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("se requiere la clave de idempotencia");
         if (paymentFingerprint == null || !paymentFingerprint.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("la huella de pago QR no es válida");
-
-        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id = ? AND api_token_hash = ?",
-                (rs, row) -> rs.getObject("id", UUID.class), participantId,
-                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElse(null);
-        if (customerId == null) throw new SecurityException("la autorización del cliente no es válida");
+        Integer ownedSource = jdbc.queryForObject("SELECT COUNT(*) FROM ledger_account a JOIN public_customer c ON c.id=a.customer_id "
+                + "WHERE a.id=? AND c.id=? AND c.participant_id=? AND a.participant_id=?", Integer.class,
+                sourceId, customerId, participantId, participantId);
+        if (ownedSource == null || ownedSource != 1) throw new SecurityException("la autorización del cliente no es válida");
 
         String requestHash = hash("qr-local-v1:" + participantId + ":" + sourceId + ":" + destinationId
                 + ":" + amountMinor + ":" + currency + ":" + paymentFingerprint);

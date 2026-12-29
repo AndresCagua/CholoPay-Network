@@ -309,6 +309,21 @@ paths:
         '409': {description: QR no disponible, expirado, utilizado o conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '422': {description: Fondos disponibles insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
         '503': {description: Configuración, directorio o almacenamiento no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/wallet/qr/payments:
+    post:
+      summary: Pagar un QR desde una cuenta de la sesión OIDC
+      description: Requiere access token OIDC verificado e Idempotency-Key. La identidad y la propiedad de la cuenta se determinan en el banco. Un replay conserva su identidad con un access token renovado y con el bearer legacy del mismo cliente. PENDING no demuestra liquidación.
+      security: [{oidcCustomerBearer: []}]
+      parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentInput'}}}}
+      responses:
+        '200': {description: Pago local completado, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
+        '202': {description: Pago pendiente o pendiente de recuperación; no confirma liquidación, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentResult'}}}}
+        '400': {description: Solicitud inválida, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '401': {description: Access token inválido o cuenta ajena, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '409': {description: QR no disponible o conflicto de idempotencia, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '422': {description: Fondos insuficientes, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+        '503': {description: Configuración o servicio no disponible, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
   /internal/v1/sandbox/funding:
     post:
       summary: Fondear una cuenta de cliente con el pool sintético del banco

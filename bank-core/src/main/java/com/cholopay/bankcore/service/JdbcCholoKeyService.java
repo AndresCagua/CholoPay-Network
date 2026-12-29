@@ -59,6 +59,23 @@ public class JdbcCholoKeyService implements CholoKeyService {
             throw new IllegalArgumentException("la configuración bancaria no está disponible");
         if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("se requiere la clave de idempotencia");
         own(participant, customerToken, sourceAccountId);
+        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id=? AND api_token_hash=?",
+                (rs, row) -> rs.getObject(1, UUID.class), participant,
+                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElseThrow(SecurityException::new);
+        return payQrForCustomer(participant, participantUuid, sourceNetwork, customerId, sourceAccountId, payload, requestedAmount, idempotencyKey);
+    }
+
+    @Override @Transactional public PaymentResult payQrForCustomer(String participant, UUID participantUuid, UUID sourceNetwork,
+                                                       UUID customerId, UUID sourceAccountId, String payload,
+                                                       Long requestedAmount, String idempotencyKey) {
+        if (participant == null || participant.isBlank() || participantUuid == null || sourceNetwork == null)
+            throw new IllegalArgumentException("la configuración bancaria no está disponible");
+        if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("se requiere la clave de idempotencia");
+        if (customerId == null) throw new SecurityException();
+        String legacyNamespace = jdbc.query("SELECT c.api_token_hash FROM public_customer c JOIN ledger_account a ON a.customer_id=c.id "
+                        + "WHERE c.participant_id=? AND c.id=? AND a.id=? AND a.participant_id=?",
+                (rs, row) -> rs.getString(1), participant, customerId, sourceAccountId, participant)
+                .stream().findFirst().orElseThrow(SecurityException::new);
         ParsedQr qr = parsePaymentQr(payload);
         CholoKeyDirectoryClient.DirectoryEntry receiver;
         try { receiver = directory.get(qr.keyId()); }
@@ -72,7 +89,9 @@ public class JdbcCholoKeyService implements CholoKeyService {
         if (sourceAccountId.equals(destinationAccount))
             throw new PaymentException(400, "invalid_request", "la cuenta de origen y destino deben ser distintas");
         boolean localOwner = participantUuid.equals(receiver.participantId());
-        String internalKey = "public-qr:" + hash(participant + ":" + JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
+        // Preserve the historical namespace, including replays created before OIDC.
+        // This is the stored legacy token hash, never the current OIDC access token.
+        String internalKey = "public-qr:" + hash(participant + ":" + legacyNamespace + ":" + idempotencyKey);
         UUID transferId = stableUuid("cholokey-qr-transfer:" + internalKey);
         if (localOwner && !sourceNetwork.equals(receiver.networkId()))
             throw new PaymentException(409, "qr_unavailable", "la clave receptora no corresponde al banco propietario");
@@ -130,14 +149,14 @@ public class JdbcCholoKeyService implements CholoKeyService {
                 Integer remoteOperation = jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE'", Integer.class, remoteTransferId);
                 if (remoteOperation != null && remoteOperation > 0)
                     throw new PaymentException(409, "idempotency_conflict", "la clave de idempotencia ya pertenece a un pago interbancario");
-                var journal = localTransfers.transferQrLocal(participant, customerToken, sourceAccountId,
+                var journal = localTransfers.transferQrLocalForCustomer(participant, customerId, sourceAccountId,
                         destinationAccount, amount, "USD", internalKey, correlation, paymentFingerprint);
                 return new PaymentResult(journal.transactionId(), journal.id(), null, "COMPLETED", amount, "USD", reference);
             }
             Integer localJournal = jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key=?", Integer.class, internalKey);
             if (localJournal != null && localJournal > 0)
                 throw new PaymentException(409, "idempotency_conflict", "la clave de idempotencia ya pertenece a un pago local");
-            qrReservations.reserve(participant, participantUuid, customerToken, transferId, sourceAccountId,
+            qrReservations.reserveForCustomer(participant, participantUuid, customerId, transferId, sourceAccountId,
                     amount, "USD", JdbcQrReservationService.PROTOCOL_VERSION, paymentFingerprint, internalKey);
             JdbcQrInterbankWorkRepository.Work work = interbankWork.enqueue(
                     new JdbcQrInterbankWorkRepository.WorkRequest(transferId, internalKey, participantUuid, sourceAccountId,

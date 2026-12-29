@@ -15,6 +15,8 @@ public interface CholoKeyService {
                              String reference, String idempotencyKey);
     PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
                         UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey);
+    PaymentResult payQrForCustomer(String participant, UUID participantUuid, UUID sourceNetwork, UUID customerId,
+                                   UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey);
     record Key(UUID keyId, String keyType, String keyValue, UUID accountId, String accountKind, String status, long version) {}
     record Verification(boolean accepted, String reason, UUID keyId, long amountMinor, String reference, Instant expiresAt) {}
     record OwnerClaim(UUID transferId, String idempotencyKey, UUID destinationParticipantId, UUID destinationAccountId, UUID keyId, String kind, String payloadHash, UUID payloadId, Instant expiresAt, long amountMinor, String currency, String reference, boolean replayed, String status, UUID decisionId, String authorizationReference) {
