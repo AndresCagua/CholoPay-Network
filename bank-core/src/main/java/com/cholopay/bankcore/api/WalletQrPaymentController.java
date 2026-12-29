@@ -39,7 +39,7 @@ public class WalletQrPaymentController {
     public ResponseEntity<?> pay(@RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody(required = false) CholoKeyController.PaymentRequest request) {
-        if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7)
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7) || authorization.length() <= 7)
             return problem(401, "unauthorized");
         OidcCustomerIdentity identity = identities.getIfAvailable();
         if (identity == null || participant == null || participant.isBlank() || participantUuid == null || network == null)

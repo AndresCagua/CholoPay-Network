@@ -32,6 +32,22 @@ class WalletAccountControllerTest {
 
     @SuppressWarnings("unchecked")
     @Test
+    void acceptsCaseInsensitiveBearerScheme() throws Exception {
+        var provider = mock(ObjectProvider.class);
+        var identity = mock(OidcCustomerIdentity.class);
+        var accounts = mock(WalletAccountService.class);
+        when(provider.getIfAvailable()).thenReturn(identity);
+        UUID customer = UUID.randomUUID();
+        when(identity.resolve("verified-token", "bank-a")).thenReturn(customer);
+        when(accounts.accounts("bank-a", customer)).thenReturn(List.of());
+        var mvc = MockMvcBuilders.standaloneSetup(new WalletAccountController(provider, accounts, "bank-a")).build();
+        mvc.perform(get("/v1/wallet/accounts").header("Authorization", "bearer verified-token"))
+                .andExpect(status().isOk());
+        verify(identity).resolve("verified-token", "bank-a");
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
     void unavailableIdentityConfigurationFailsClosed() throws Exception {
         var provider = mock(ObjectProvider.class);
         var accounts = mock(WalletAccountService.class);

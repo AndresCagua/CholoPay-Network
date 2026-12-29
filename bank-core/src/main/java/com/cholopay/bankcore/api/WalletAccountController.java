@@ -26,7 +26,7 @@ public class WalletAccountController {
 
     @GetMapping("/v1/wallet/accounts")
     public ResponseEntity<?> accounts(@RequestHeader(value = "Authorization", required = false) String authorization) {
-        if (authorization == null || !authorization.startsWith("Bearer ") || authorization.length() <= 7) {
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7) || authorization.length() <= 7) {
             return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
         }
         OidcCustomerIdentity identity = identities.getIfAvailable();
