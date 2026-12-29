@@ -22,7 +22,7 @@ Para ejecutar el servicio con la base de datos de Costa completamente dentro de 
 docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d network-db costa-db bank-core
 ```
 
-El servicio solo es accesible para otros servicios Compose en `http://bank-core:8080`; de forma predeterminada no se publica ningún puerto al host. Si más adelante se añade un proxy de desarrollo local, debe comprobarse su puerto del host antes de enlazarlo.
+Costa es accesible para otros servicios Compose en `http://bank-core:8080`; los bancos no publican puertos al host por defecto.
 
 `POST /internal/v1/inter-network/transfers` es una interfaz entre servicios, no para clientes. Requiere `Idempotency-Key`, `X-CholoPay-Request-Timestamp` (segundos Unix), `X-CholoPay-Request-Id` (UUID) y `X-CholoPay-Signature`. La firma es HMAC-SHA256 en Base64 con `NETWORK_ADAPTER_SECRET` sobre `timestamp.requestId.canonical`. La cadena canónica une con `:` los valores codificados individualmente en Base64 UTF-8, en este orden: `sourceAccountId`, `destinationAccountId`, `sourceParticipantId`, `destinationParticipantId`, `sourceNetworkId`, `destinationNetworkId`, `amountMinor`, `currency`, clave de idempotencia, `correlationId`, `causationId`, `traceId`, `occurredAt`; un valor nulo se representa por `-`. La firma del outbox hacia la red usa otro contrato y no cambia con esta interfaz.
 
@@ -46,6 +46,29 @@ El gate `QR_PROTOCOL_RESERVATIONS_ENABLED` vale `false` por defecto. Al activarl
 - Una transferencia interna exitosa no es una liquidación interbancaria.
 
 Las migraciones de PostgreSQL están en `src/main/resources/db/migration`. El adaptador receptor interno se expone en `POST /internal/v1/receiver-credits`; aplica un abono sintético de compensación de red a una cuenta de cliente en una transacción local y reproduce la misma entrega sin un segundo diario. No demuestra la liquidación central ni sustituye el protocolo de confirmación de la red.
+
+## Fondeo de sandbox para pruebas de wallet
+
+`POST /internal/v1/sandbox/funding` permite acreditar cuentas de cliente USD con un pool sintético finito de `$10,000`. Cada operación debita el pool y acredita la cuenta en una única transacción con un journal de dos asientos; no modifica el saldo del cliente sin movimiento contable. El máximo por solicitud es `$1,000` y los reintentos exactos requieren reutilizar `Idempotency-Key`.
+
+La función está deshabilitada por defecto. En el entorno local, configura `SANDBOX_FUNDING_ENABLED=true` y establece un valor local secreto para `SANDBOX_OPERATOR_TOKEN` en el archivo de entorno usado por Compose. Recrea solo el servicio bancario para cargar la configuración:
+
+```bash
+docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d --build --force-recreate bank-core
+```
+
+El ejemplo ejecuta `curl` en un contenedor temporal conectado a la red privada de Compose y acredita `$10.00` (1000 centavos) a la cuenta indicada. Sustituye el token por el valor configurado; no reutilices el token del cliente ni `BANK_API_TOKEN`:
+
+```bash
+docker run --rm --network cholopay_phase1_default curlimages/curl:8.12.1 \\
+  --fail-with-body --request POST http://bank-core:8080/internal/v1/sandbox/funding \\
+  --header 'Authorization: Bearer <SANDBOX_OPERATOR_TOKEN>' \\
+  --header 'Idempotency-Key: wallet-demo-85c6aef8-10usd-v1' \\
+  --header 'Content-Type: application/json' \\
+  --data '{"account_id":"85c6aef8-2ea4-4f0c-b4fc-f11d145a5f75","amount_minor":1000}'
+```
+
+La primera aplicación devuelve `201`; el mismo body con la misma clave devuelve `200` y los IDs originales. Reutilizar la clave con otro importe o cuenta devuelve `409`. No habilites esta ruta ni uses tokens locales en producción; el fondo de pruebas es limitado y pertenece al participante configurado.
 
 ## Pago persistente de electricidad desde el banco
 

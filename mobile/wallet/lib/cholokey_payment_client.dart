@@ -1,6 +1,12 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 
 import 'obligations_client.dart';
+
+const _logHttpBodies = bool.fromEnvironment(
+  'CHOLONET_WALLET_LOG_HTTP_BODIES',
+  defaultValue: false,
+);
 
 class WalletPaymentAccount {
   const WalletPaymentAccount({
@@ -45,7 +51,8 @@ class QrPaymentResult {
 
   bool get isLocalCompleted => state == 'COMPLETED' && journalId != null;
   bool get isInterbankPending => state == 'PENDING';
-  bool get isUnknownPendingReconciliation => state == 'UNKNOWN_PENDING_RECONCILIATION';
+  bool get isUnknownPendingReconciliation =>
+      state == 'UNKNOWN_PENDING_RECONCILIATION';
   bool get isRejected => state == 'REJECTED';
 
   factory QrPaymentResult.fromJson(Map<String, dynamic> json) {
@@ -59,35 +66,50 @@ class QrPaymentResult {
 
     final state = requiredString('state');
     const validStates = {
-      'CREATED', 'VALIDATING', 'FUNDS_RESERVED', 'READY_FOR_SETTLEMENT',
-      'SETTLED', 'CREDIT_PENDING', 'COMPLETED', 'REJECTED',
-      'UNKNOWN_PENDING_RECONCILIATION', 'PENDING',
+      'CREATED',
+      'VALIDATING',
+      'FUNDS_RESERVED',
+      'READY_FOR_SETTLEMENT',
+      'SETTLED',
+      'CREDIT_PENDING',
+      'COMPLETED',
+      'REJECTED',
+      'UNKNOWN_PENDING_RECONCILIATION',
+      'PENDING',
     };
     if (!validStates.contains(state)) {
-      throw FormatException('La respuesta QR incluye un estado desconocido.');
+      throw const FormatException(
+          'La respuesta QR incluye un estado desconocido.');
     }
     final amount = json['amount_minor'];
     if (amount is! int || amount <= 0) {
-      throw const FormatException('La respuesta QR incluye un importe inválido.');
+      throw const FormatException(
+          'La respuesta QR incluye un importe inválido.');
     }
     final currency = requiredString('currency');
     if (currency != 'USD') {
-      throw const FormatException('La respuesta QR incluye una moneda no soportada.');
+      throw const FormatException(
+          'La respuesta QR incluye una moneda no soportada.');
     }
     final journal = json['journal_id'];
     if (journal != null && (journal is! String || journal.trim().isEmpty)) {
-      throw const FormatException('La respuesta QR incluye un journal inválido.');
+      throw const FormatException(
+          'La respuesta QR incluye un journal inválido.');
     }
     if (state == 'COMPLETED' && journal == null) {
-      throw const FormatException('Un pago local completado debe incluir evidencia de journal.');
+      throw const FormatException(
+          'Un pago local completado debe incluir evidencia de journal.');
     }
     final event = json['event_id'];
     if (event != null && (event is! String || event.trim().isEmpty)) {
-      throw const FormatException('La respuesta QR incluye un event_id inválido.');
+      throw const FormatException(
+          'La respuesta QR incluye un event_id inválido.');
     }
     final reference = json['reference'];
-    if (reference != null && (reference is! String || reference.trim().isEmpty)) {
-      throw const FormatException('La respuesta QR incluye una referencia inválida.');
+    if (reference != null &&
+        (reference is! String || reference.trim().isEmpty)) {
+      throw const FormatException(
+          'La respuesta QR incluye una referencia inválida.');
     }
     return QrPaymentResult(
       transferId: requiredString('transfer_id'),
@@ -136,15 +158,74 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
   }) async {
     final token = customerToken.trim();
     if (token.isEmpty) {
-      throw ArgumentError.value(customerToken, 'customerToken', 'must not be empty');
+      throw ArgumentError.value(
+          customerToken, 'customerToken', 'must not be empty');
     }
     final headers = <String, String>{'Authorization': 'Bearer $token'};
     if (idempotencyKey != null) headers['Idempotency-Key'] = idempotencyKey;
-    final response = await _transport.send(method, uri, headers: headers, body: body);
+    final requestTimer = Stopwatch()..start();
+    final correlation =
+        idempotencyKey == null ? '' : ' idempotencyKey=$idempotencyKey';
+    developer.log(
+      'event=request_started method=$method path=${uri.path}$correlation',
+      name: 'CholoPayWallet.http',
+    );
+    if (_logHttpBodies && body != null) {
+      developer.log(
+        'event=request_body method=$method path=${uri.path}$correlation body=$body',
+        name: 'CholoPayWallet.http',
+      );
+    }
+
+    late final WalletHttpResponse response;
+    try {
+      response =
+          await _transport.send(method, uri, headers: headers, body: body);
+    } catch (error, stackTrace) {
+      requestTimer.stop();
+      developer.log(
+        'event=transport_error method=$method path=${uri.path}$correlation '
+        'errorType=${error.runtimeType} error=$error '
+        'durationMs=${requestTimer.elapsedMilliseconds}',
+        name: 'CholoPayWallet.http',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      rethrow;
+    }
+    requestTimer.stop();
+    developer.log(
+      'event=response_received method=$method path=${uri.path}$correlation '
+      'status=${response.statusCode} responseBytes=${utf8.encode(response.body).length} '
+      'durationMs=${requestTimer.elapsedMilliseconds}',
+      name: 'CholoPayWallet.http',
+    );
+    if (_logHttpBodies) {
+      developer.log(
+        'event=response_body method=$method path=${uri.path}$correlation '
+        'body=${response.body}',
+        name: 'CholoPayWallet.http',
+      );
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      developer.log(
+        'event=http_error method=$method path=${uri.path}$correlation '
+        'status=${response.statusCode}',
+        name: 'CholoPayWallet.http',
+      );
       throw WalletHttpException(response.statusCode, response.body);
     }
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    try {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (error, stackTrace) {
+      developer.log(
+        'event=response_decode_error method=$method path=${uri.path}$correlation '
+        'errorType=${error.runtimeType}',
+        name: 'CholoPayWallet.http',
+        stackTrace: stackTrace,
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -157,7 +238,8 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
       customerToken: customerToken,
     );
     return (json['accounts'] as List<dynamic>)
-        .map((account) => WalletPaymentAccount.fromJson(account as Map<String, dynamic>))
+        .map((account) =>
+            WalletPaymentAccount.fromJson(account as Map<String, dynamic>))
         .toList(growable: false);
   }
 
@@ -170,10 +252,12 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
     required String idempotencyKey,
   }) async {
     if (idempotencyKey.trim().isEmpty) {
-      throw ArgumentError.value(idempotencyKey, 'idempotencyKey', 'must not be empty');
+      throw ArgumentError.value(
+          idempotencyKey, 'idempotencyKey', 'must not be empty');
     }
     if (amountMinor != null && amountMinor <= 0) {
-      throw ArgumentError.value(amountMinor, 'amountMinor', 'must be greater than zero');
+      throw ArgumentError.value(
+          amountMinor, 'amountMinor', 'must be greater than zero');
     }
     final request = <String, dynamic>{
       'source_account_id': sourceAccountId,

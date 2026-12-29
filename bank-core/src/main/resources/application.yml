@@ -13,6 +13,9 @@ server:
   port: ${SERVER_PORT:8081}
 cholopay:
   participant-id: ${PARTICIPANT_ID:COSTA}
+  sandbox-funding:
+    enabled: ${SANDBOX_FUNDING_ENABLED:false}
+    operator-token: ${SANDBOX_OPERATOR_TOKEN:}
   qr-reservations-enabled: ${QR_PROTOCOL_RESERVATIONS_ENABLED:false}
   qr-reservations:
     interbank-clearing-account-id: ${BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID:}

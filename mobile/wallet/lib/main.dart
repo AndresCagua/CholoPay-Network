@@ -1,3 +1,5 @@
+import 'dart:developer' as developer;
+
 import 'package:flutter/material.dart';
 import 'cholokey_payment_client.dart';
 import 'obligations_client.dart';
@@ -72,7 +74,8 @@ class WalletShell extends StatefulWidget {
 }
 
 class _WalletShellState extends State<WalletShell> {
-  final TextEditingController _customerTokenController = TextEditingController();
+  final TextEditingController _customerTokenController =
+      TextEditingController();
   final TextEditingController _qrPayloadController = TextEditingController();
   final TextEditingController _amountController = TextEditingController();
   List<WalletPaymentAccount> sourceAccounts = const [];
@@ -133,11 +136,13 @@ class _WalletShellState extends State<WalletShell> {
     final token = _customerTokenController.text.trim();
     final requestGeneration = ++_accountsRequestGeneration;
     if (client == null) {
-      setState(() => accountsError = 'Configura CHOLONET_WALLET_API_BASE_URL para usar el pago QR.');
+      setState(() => accountsError =
+          'Configura CHOLONET_WALLET_API_BASE_URL para usar el pago QR.');
       return;
     }
     if (token.isEmpty) {
-      setState(() => accountsError = 'Ingresa el token de cliente para cargar tus cuentas.');
+      setState(() => accountsError =
+          'Ingresa el token de cliente para cargar tus cuentas.');
       return;
     }
     setState(() {
@@ -189,7 +194,8 @@ class _WalletShellState extends State<WalletShell> {
     late final String accountId;
     late final String payload;
     late final int? amountMinor;
-    if (pendingIdempotencyKey != null) {
+    final isRetry = pendingIdempotencyKey != null;
+    if (isRetry) {
       token = _retryToken!;
       accountId = _retryAccountId!;
       payload = _retryPayload!;
@@ -205,17 +211,24 @@ class _WalletShellState extends State<WalletShell> {
         return;
       }
       if (token.isEmpty || accountId.isEmpty || payload.isEmpty) {
-        setState(() => paymentError = 'Carga el token, una cuenta propia y el payload del QR.');
+        setState(() => paymentError =
+            'Carga el token, una cuenta propia y el payload del QR.');
         return;
       }
       _retryToken = token;
       _retryAccountId = accountId;
       _retryPayload = payload;
       _retryAmountMinor = amountMinor;
-      pendingIdempotencyKey = 'wallet-qr-${DateTime.now().toUtc().microsecondsSinceEpoch}';
+      pendingIdempotencyKey =
+          'wallet-qr-${DateTime.now().toUtc().microsecondsSinceEpoch}';
     }
 
     final idempotencyKey = pendingIdempotencyKey!;
+    developer.log(
+      'event=attempt_started retry=$isRetry amountMinor=${amountMinor ?? 'omitted'} '
+      'qrPayloadLength=${payload.length} idempotencyKey=$idempotencyKey',
+      name: 'CholoPayWallet.payment',
+    );
     setState(() {
       paymentLoading = true;
       paymentError = null;
@@ -228,6 +241,12 @@ class _WalletShellState extends State<WalletShell> {
         amountMinor: amountMinor,
         idempotencyKey: idempotencyKey,
       );
+      developer.log(
+        'event=attempt_result state=${result.state} amountMinor=${result.amountMinor} '
+        'currency=${result.currency} transferIdPresent=${result.transferId.isNotEmpty} '
+        'journalIdPresent=${result.journalId != null}',
+        name: 'CholoPayWallet.payment',
+      );
       if (!mounted) return;
       setState(() {
         paymentResult = result;
@@ -237,9 +256,19 @@ class _WalletShellState extends State<WalletShell> {
         _clearRetryDraft();
       });
     } catch (error) {
+      final httpStatus = error is WalletHttpException ? error.statusCode : null;
+      final definitiveRejection =
+          httpStatus != null && httpStatus >= 400 && httpStatus < 500;
+      final keyWillBeRetained =
+          !definitiveRejection || _uncertainPaymentAttempt;
+      developer.log(
+        'event=attempt_error errorType=${error.runtimeType} '
+        'httpStatus=${httpStatus ?? 'none'} definitiveRejection=$definitiveRejection '
+        'previouslyUncertain=$_uncertainPaymentAttempt keyRetainedForRetry=$keyWillBeRetained '
+        'idempotencyKey=$idempotencyKey',
+        name: 'CholoPayWallet.payment',
+      );
       if (!mounted) return;
-      final definitiveRejection = error is WalletHttpException &&
-          error.statusCode >= 400 && error.statusCode < 500;
       setState(() {
         paymentError = error;
         paymentLoading = false;
@@ -257,13 +286,17 @@ class _WalletShellState extends State<WalletShell> {
     final value = input.trim();
     if (value.isEmpty) return null;
     if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) {
-      throw const FormatException('Usa un importe en USD con hasta dos decimales.');
+      throw const FormatException(
+          'Usa un importe en USD con hasta dos decimales.');
     }
     final parts = value.split('.');
     final whole = int.parse(parts.first);
-    final cents = parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0'));
+    final cents =
+        parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0'));
     final amount = whole * 100 + cents;
-    if (amount <= 0) throw const FormatException('El importe debe ser mayor a cero.');
+    if (amount <= 0) {
+      throw const FormatException('El importe debe ser mayor a cero.');
+    }
     return amount;
   }
 
@@ -307,11 +340,15 @@ class _WalletShellState extends State<WalletShell> {
 
   @override
   Widget build(BuildContext context) {
-    final paymentLocked = paymentLoading || pendingIdempotencyKey != null || paymentResult != null;
+    final paymentLocked = paymentLoading ||
+        pendingIdempotencyKey != null ||
+        paymentResult != null;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Billetera CholoPay'),
-        actions: const [Padding(padding: EdgeInsets.all(16), child: Icon(Icons.lock_outline))],
+        actions: const [
+          Padding(padding: EdgeInsets.all(16), child: Icon(Icons.lock_outline))
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -335,7 +372,8 @@ class _WalletShellState extends State<WalletShell> {
             retrying: pendingIdempotencyKey != null,
             onTokenChanged: _customerTokenChanged,
             onLoadAccounts: _loadAccounts,
-            onAccountChanged: (account) => setState(() => selectedAccount = account),
+            onAccountChanged: (account) =>
+                setState(() => selectedAccount = account),
             onPay: _payQr,
             onNewPayment: _startNewPayment,
           ),
@@ -393,7 +431,8 @@ class _ObligationsCard extends StatelessWidget {
         child: ListTile(
           leading: Icon(Icons.receipt_long_outlined),
           title: Text('No hay obligaciones abiertas'),
-          subtitle: Text('La consulta participant-scoped no devolvió obligaciones.'),
+          subtitle:
+              Text('La consulta participant-scoped no devolvió obligaciones.'),
         ),
       );
     }
@@ -403,7 +442,8 @@ class _ObligationsCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Obligaciones sintéticas', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Text('Obligaciones sintéticas',
+                style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             for (final obligation in obligations)
               ListTile(
@@ -419,7 +459,8 @@ class _ObligationsCard extends StatelessWidget {
                         onPressed: () => onStartPayment(obligation),
                         child: const Text('Iniciar pago'),
                       )
-                    : Text('Pago iniciado: ${paymentIntents[obligation.id]!.state}'),
+                    : Text(
+                        'Pago iniciado: ${paymentIntents[obligation.id]!.state}'),
               ),
           ],
         ),
@@ -489,6 +530,22 @@ class _QrPaymentCard extends StatelessWidget {
   final Future<void> Function() onPay;
   final VoidCallback onNewPayment;
 
+  String _paymentErrorMessage() {
+    final error = paymentError!;
+    if (retrying &&
+        error is WalletHttpException &&
+        error.statusCode >= 400 &&
+        error.statusCode < 500) {
+      return 'El servidor rechazó este reintento (HTTP ${error.statusCode}): '
+          '${error.body}. Se conserva la clave de idempotencia porque el '
+          'intento anterior quedó incierto; no cambies los datos ni inicies '
+          'otro pago hasta reconciliar el estado.';
+    }
+    return retrying
+        ? 'No se confirmó el resultado. Reintenta con la misma clave de idempotencia.'
+        : error.toString().replaceFirst('Exception: ', '');
+  }
+
   @override
   Widget build(BuildContext context) => Card(
         child: Padding(
@@ -496,7 +553,8 @@ class _QrPaymentCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Enviar pago con QR', style: Theme.of(context).textTheme.titleMedium),
+              Text('Enviar pago con QR',
+                  style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 8),
               TextField(
                 key: const Key('customer-token'),
@@ -515,9 +573,14 @@ class _QrPaymentCard extends StatelessWidget {
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 key: const Key('load-customer-accounts'),
-                onPressed: !hasClient || accountsLoading || paymentLocked ? null : onLoadAccounts,
+                onPressed: !hasClient || accountsLoading || paymentLocked
+                    ? null
+                    : onLoadAccounts,
                 icon: accountsLoading
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.account_balance_wallet_outlined),
                 label: const Text('Cargar mis cuentas'),
               ),
@@ -527,14 +590,15 @@ class _QrPaymentCard extends StatelessWidget {
                   child: Text(
                     accountsError.toString().replaceFirst('Exception: ', ''),
                     key: const Key('accounts-error'),
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 ),
               if (accounts.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 DropdownButtonFormField<WalletPaymentAccount>(
                   key: const Key('account-selector'),
-                  value: selectedAccount,
+                  initialValue: selectedAccount,
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Cuenta de origen',
@@ -544,19 +608,24 @@ class _QrPaymentCard extends StatelessWidget {
                     for (final account in accounts)
                       DropdownMenuItem(
                         value: account,
-                        child: Text('${account.id} · ${account.currency}', overflow: TextOverflow.ellipsis),
+                        child: Text('${account.id} · ${account.currency}',
+                            overflow: TextOverflow.ellipsis),
                       ),
                   ],
                   onChanged: paymentLocked ? null : onAccountChanged,
                 ),
                 if (selectedAccount != null) ...[
                   const SizedBox(height: 4),
-                  Text('Disponible: \$${(selectedAccount!.availableBalanceMinor / 100).toStringAsFixed(2)} ${selectedAccount!.currency}'),
+                  Text(
+                      'Disponible: \$${(selectedAccount!.availableBalanceMinor / 100).toStringAsFixed(2)} ${selectedAccount!.currency}'),
                 ],
-              ] else if (accountsLoaded && accounts.isEmpty && accountsError == null)
+              ] else if (accountsLoaded &&
+                  accounts.isEmpty &&
+                  accountsError == null)
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
-                  child: Text('No hay cuentas disponibles para este token de cliente.'),
+                  child: Text(
+                      'No hay cuentas disponibles para este token de cliente.'),
                 ),
               const SizedBox(height: 12),
               TextField(
@@ -567,7 +636,8 @@ class _QrPaymentCard extends StatelessWidget {
                 maxLines: 4,
                 decoration: const InputDecoration(
                   labelText: 'Payload del QR CholoKey',
-                  helperText: 'Pega el payload del QR. Este prototipo no abre la cámara.',
+                  helperText:
+                      'Pega el payload del QR. Este prototipo no abre la cámara.',
                   border: OutlineInputBorder(),
                   alignLabelWithHint: true,
                 ),
@@ -577,36 +647,44 @@ class _QrPaymentCard extends StatelessWidget {
                 key: const Key('qr-amount'),
                 controller: amountController,
                 readOnly: paymentLocked,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(
                   labelText: 'Importe en USD (solo QR estático)',
-                  helperText: 'Déjalo vacío si el QR dinámico ya incluye el importe.',
+                  helperText:
+                      'Déjalo vacío si el QR dinámico ya incluye el importe.',
                   border: OutlineInputBorder(),
                 ),
               ),
               if (paymentError != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  retrying
-                      ? 'No se confirmó el resultado. Reintenta con la misma clave de idempotencia.'
-                      : paymentError.toString().replaceFirst('Exception: ', ''),
+                  _paymentErrorMessage(),
                   key: const Key('payment-error'),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
               const SizedBox(height: 12),
               if (paymentResult != null)
-                _QrPaymentResultCard(result: paymentResult!, onNewPayment: onNewPayment)
+                _QrPaymentResultCard(
+                    result: paymentResult!, onNewPayment: onNewPayment)
               else
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
                     key: const Key('submit-qr-payment'),
-                    onPressed: !hasClient || accounts.isEmpty || paymentLoading ? null : () => onPay(),
+                    onPressed: !hasClient || accounts.isEmpty || paymentLoading
+                        ? null
+                        : () => onPay(),
                     icon: paymentLoading
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.send),
-                    label: Text(retrying ? 'Reintentar con la misma clave' : 'Pagar QR'),
+                    label: Text(retrying
+                        ? 'Reintentar con la misma clave'
+                        : 'Pagar QR'),
                   ),
                 ),
             ],
@@ -616,7 +694,8 @@ class _QrPaymentCard extends StatelessWidget {
 }
 
 class _QrPaymentResultCard extends StatelessWidget {
-  const _QrPaymentResultCard({required this.result, required this.onNewPayment});
+  const _QrPaymentResultCard(
+      {required this.result, required this.onNewPayment});
 
   final QrPaymentResult result;
   final VoidCallback onNewPayment;
@@ -632,9 +711,11 @@ class _QrPaymentResultCard extends StatelessWidget {
             children: [
               Text(
                 switch (result.state) {
-                  'COMPLETED' when result.isLocalCompleted => 'Pago local completado',
+                  'COMPLETED' when result.isLocalCompleted =>
+                    'Pago local completado',
                   'PENDING' => 'Pago interbancario pendiente',
-                  'UNKNOWN_PENDING_RECONCILIATION' => 'Pago interbancario pendiente de conciliación',
+                  'UNKNOWN_PENDING_RECONCILIATION' =>
+                    'Pago interbancario pendiente de conciliación',
                   'REJECTED' => 'Pago rechazado',
                   'CREATED' => 'Pago creado',
                   'VALIDATING' => 'Pago en validación',
@@ -647,22 +728,28 @@ class _QrPaymentResultCard extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text('Estado informado por el banco: ${result.state}'),
-              Text('Importe: \$${(result.amountMinor / 100).toStringAsFixed(2)} ${result.currency}'),
+              Text(
+                  'Importe: \$${(result.amountMinor / 100).toStringAsFixed(2)} ${result.currency}'),
               Text('Transferencia: ${result.transferId}'),
-              if (result.journalId != null) Text('Journal local: ${result.journalId}'),
-              if (result.reference != null) Text('Referencia: ${result.reference}'),
+              if (result.journalId != null)
+                Text('Journal local: ${result.journalId}'),
+              if (result.reference != null)
+                Text('Referencia: ${result.reference}'),
               Text(
                 switch (result.state) {
                   'COMPLETED' when result.isLocalCompleted =>
                     'El banco confirmó el registro local. Esta respuesta HTTP no prueba liquidación interbancaria.',
                   'UNKNOWN_PENDING_RECONCILIATION' =>
                     'No se conoce el resultado final. No vuelvas a pagar: conserva la misma clave para reconciliar.',
-                  'REJECTED' => 'El banco rechazó el pago. Puedes iniciar una nueva solicitud.',
+                  'REJECTED' =>
+                    'El banco rechazó el pago. Puedes iniciar una nueva solicitud.',
                   'SETTLED' =>
                     'El banco informó SETTLED; esta respuesta HTTP por sí sola no constituye evidencia de liquidación.',
-                  'PENDING' || 'CREDIT_PENDING' =>
+                  'PENDING' ||
+                  'CREDIT_PENDING' =>
                     'El pago interbancario sigue pendiente. Esta respuesta HTTP no confirma liquidación.',
-                  _ => 'Estado informado por el banco; no se interpreta como liquidación por HTTP.',
+                  _ =>
+                    'Estado informado por el banco; no se interpreta como liquidación por HTTP.',
                 },
               ),
               const SizedBox(height: 8),

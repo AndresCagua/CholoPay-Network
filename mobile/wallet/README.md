@@ -23,6 +23,25 @@ El cliente pide un bearer de cliente en la UI, carga sus cuentas desde `GET /api
 
 La respuesta se valida antes de actualizar la pantalla: exige identificadores, un importe positivo, `USD` y un estado conocido. Un `COMPLETED` solo se considera pago local completado cuando incluye `journal_id`; `PENDING` y `CREDIT_PENDING` se muestran como pendientes, `UNKNOWN_PENDING_RECONCILIATION` como pendiente de conciliación y `REJECTED` como rechazo, nunca como pendiente. `SETTLED` se muestra como estado informado, sin convertirlo en una afirmación de liquidación. Ningún código HTTP se interpreta como prueba de liquidación. El cliente rechaza antes de enviar un importe suministrado no positivo. Si la respuesta es inválida o incierta, se conserva payload, cuenta, importe y la misma clave de idempotencia para reconciliar sin repetir efectos. Los QR y tokens de las pruebas son sintéticos; la billetera no accede a PostgreSQL ni incorpora un token administrativo.
 
+### Ejecutar el proxy local para Android Emulator
+
+El proxy de desarrollo está en `infra/wallet-proxy.py`. Requiere que bank-core esté activo y accesible desde el host en `http://localhost:8081`; escucha en el puerto `3000` y reenvía `/api/v1/...` a `/v1/...`.
+
+1. En una terminal, desde la raíz del repositorio `CholoPay_Network`, inicia el proxy:
+
+   ```sh
+   python3 infra/wallet-proxy.py
+   ```
+
+   Déjalo corriendo mientras uses la wallet. Si bank-core escucha en otra dirección, actualiza `BANK_CORE_URL` en `infra/wallet-proxy.py` antes de iniciarlo.
+2. En otra terminal, desde `mobile/wallet`, inicia la app en el emulador Android:
+
+   ```sh
+   flutter run -d emulator-5554 --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000
+   ```
+
+   `10.0.2.2` permite que Android Emulator llegue al host. Si tu emulador tiene otro ID, consúltalo con `flutter devices` y reemplaza `emulator-5554`. Para detener el proxy, presiona `Ctrl+C` en la primera terminal.
+
 ## Comprobaciones únicamente mediante Docker
 
 Ejecuta desde `mobile/wallet` (el equipo anfitrión no necesita un SDK de Flutter):
@@ -33,4 +52,100 @@ docker run --rm cholopay-wallet:test flutter test
 docker run --rm cholopay-wallet:test flutter analyze
 ```
 
-La imagen usa `ghcr.io/cirruslabs/flutter:3.24.5` y ejecuta todos los comandos de Flutter dentro de Docker.
+La imagen usa `ghcr.io/cirruslabs/flutter:3.24.5` y ejecuta todos de Flutter dentro de Docker.
+
+## Desarrollo Local con Emulador Android
+
+Para desarrollo con hot reload y cambios en tiempo real, necesitas Flutter SDK instalado en tu máquina.
+
+### Verificar instalación de Flutter
+
+```sh
+flutter --version
+flutter doctor
+```
+
+### Listar emuladores disponibles
+
+```sh
+flutter emulators
+```
+
+### Lanzar un emulador
+
+```sh
+# Lanzar emulador específico (ejemplo: Pixel 7)
+flutter emulators --launch Pixel_7
+
+# O lanzar Medium Phone API 36.1
+flutter emulators --launch Medium_Phone_API_36.1
+```
+
+### Ejecutar la app en modo debug con hot reload
+
+Una vez que el emulador esté corriendo:
+
+```sh
+cd mobile/wallet
+flutter run
+```
+
+Esto compilará la app en modo debug y la instalará en el emulador. La app quedará corriendo con el Dart VM Service activo.
+
+### Comandos de hot reload (mientras flutter run está activo)
+
+Cuando `flutter run` está corriendo, puedes usar estos comandos en la terminal:
+
+- `r` - **Hot reload** 🔥🔥🔥 - Actualiza la UI sin reiniciar la app (preserva el estado)
+- `R` - **Hot restart** - Reinicia la app completamente (pierde el estado)
+- `h` - Lista todos los comandos disponibles
+- `d` - Desconecta pero deja la app corriendo
+- `c` - Limpia la pantalla
+- `q` - Quit (cierra la app en el emulador)
+
+### DevTools
+
+Cuando la app corre en modo debug, Flutter DevTools está disponible en la URL que se muestra en la terminal (ejemplo: `http://127.0.0.1:42169/.../devtools/`).
+
+Desde DevTools puedes:
+- Ver el widget tree
+- Depurar performance
+- Ver logs en tiempo real
+- Inspect de UI
+- Ver timeline de animaciones
+
+### Flujo de trabajo típico
+
+1. Lanzar el emulador: `flutter emulators --launch Pixel_7`
+2. Correr la app: `flutter run`
+3. Editar archivos en `mobile/wallet/lib/`
+4. Presionar `r` en la terminal para hot reload
+5. Los cambios aparecen instantáneamente en el emulador
+
+### Ejecutar en un solo comando
+
+```sh
+cd mobile/wallet && flutter emulators --launch Pixel_7 && flutter run
+```
+
+### Ejecutar en otras plataformas
+
+```sh
+# Linux desktop
+flutter run -d linux
+
+# Chrome (web)
+flutter run -d chrome
+
+# Especificar dispositivo después de listar
+flutter devices
+flutter run -d <device-id>
+```
+
+### Notas importantes
+
+- El emulador debe estar corriendo antes de ejecutar `flutter run`
+- Hot reload (`r`) preserva el estado de la app
+- Hot restart (`R`) reinicia completamente la app
+- Los warnings de "Skipped frames" son normales al cargar inicialmente
+- Para cambios en archivos nativos (Android/Kotlin), necesitas hot restart (`R`)

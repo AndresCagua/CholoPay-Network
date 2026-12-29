@@ -105,7 +105,9 @@ class DartIoWalletHttpTransport implements WalletHttpTransport {
     headers.forEach(request.headers.set);
     if (body != null) {
       request.headers.contentType = ContentType.json;
-      request.write(body);
+      final bodyBytes = utf8.encode(body);
+      request.contentLength = bodyBytes.length;
+      request.add(bodyBytes);
     }
     final response = await request.close();
     return WalletHttpResponse(response.statusCode, await response.transform(utf8.decoder).join());
@@ -178,7 +180,9 @@ class HttpObligationsClient implements ObligationsClient {
     String? currency,
   }) async {
     final headers = <String, String>{'Idempotency-Key': idempotencyKey};
-    if (authorizationToken != null && authorizationToken!.isNotEmpty) headers['Authorization'] = 'Bearer $authorizationToken';
+    if (authorizationToken != null && authorizationToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $authorizationToken';
+    }
     if (service == null || service.trim().isEmpty) {
       throw ArgumentError.value(service, 'service', 'must be provided by the obligation projection');
     }

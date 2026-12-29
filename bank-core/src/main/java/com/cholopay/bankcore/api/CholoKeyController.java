@@ -4,6 +4,8 @@ import com.cholopay.bankcore.service.CholoKeyService;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -16,6 +18,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/v1")
 public class CholoKeyController {
+    private static final Logger log = LoggerFactory.getLogger(CholoKeyController.class);
     private final CholoKeyService service; private final String participant; private final UUID participantUuid; private final UUID network; private final String bankToken; private final String qrOwnerClaimToken;
     public CholoKeyController(CholoKeyService service,@Value("${cholopay.participant-id:}") String participant,@Value("${PARTICIPANT_UUID:}") String participantUuid,@Value("${NETWORK_ID:}") String network,@Value("${BANK_API_TOKEN:}") String bankToken,@Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken){this.service=service;this.participant=participant;this.participantUuid=parse(participantUuid);this.network=parse(network);this.bankToken=bankToken;this.qrOwnerClaimToken=qrOwnerClaimToken;}
     private UUID parse(String value){try{return value==null||value.isBlank()?null:UUID.fromString(value);}catch(Exception e){return null;}}
@@ -59,7 +62,10 @@ public class CholoKeyController {
                       : problem(503,"directory_unavailable","el directorio CholoKey no está disponible");
           } catch (org.springframework.dao.DataAccessException unavailable) { return problem(503,"storage_unavailable","el pago QR no está disponible"); }
             catch (IllegalArgumentException invalid) { return problem(400,"invalid_request",invalid.getMessage()); }
-            catch (IllegalStateException unavailable) { return problem(503,"payment_unavailable","el pago QR no está disponible"); }
+            catch (IllegalStateException unavailable) {
+                log.error("QR payment failed with an unavailable state", unavailable);
+                return problem(503,"payment_unavailable","el pago QR no está disponible");
+            }
     }
     private boolean configured(){return participant!=null&&!participant.isBlank()&&participantUuid!=null&&network!=null&&bankToken!=null&&!bankToken.isBlank();}
     private String token(String auth){if(auth==null||!auth.startsWith("Bearer ")||auth.length()<8)throw new SecurityException();return auth.substring(7);}
