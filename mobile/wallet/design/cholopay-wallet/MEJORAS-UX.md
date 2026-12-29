@@ -28,7 +28,7 @@
 | [Libro de cuentas](02-libro-de-cuentas.html) | Lo más importante es ver vencimientos y cuánto queda por pagar. |
 | [QR directo](03-qr-directo.html) | Dirección elegida para P24: el pago QR tiene prioridad y la cuenta de origen queda visible. |
 
-En los tres HTML la sesión, el saldo, los vencimientos y los pagos son ficticios. Para probar el flujo: abre el pago QR, elige **Usar QR de ejemplo**, revisa y simulá el envío. Las maquetas no solicitan datos reales ni llaman al backend.
+En los tres HTML la sesión, el saldo, los vencimientos y los pagos son ficticios. Para probar el flujo: abre el pago QR, elige **Usar QR de ejemplo**, revisa y simula el envío. Las maquetas no solicitan datos reales ni llaman al backend.
 
 La especificación ejecutable está en [P24 — Wallet autenticada y QR directo](../../../../odd/tasks/p24-wallet-auth-qr-directo.md).
 
