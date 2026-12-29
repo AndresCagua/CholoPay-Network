@@ -65,6 +65,21 @@ h3 { font-size: 15px; margin: 30px 0 14px; }
 .movement-row time { color: var(--muted); font-size: 12px; }
 .movement-row > span { align-self: center; font-weight: 700; }
 .error { margin: 16px 0; color: #a32828; font-weight: 700; }
+.qr-form { display: grid; gap: 14px; margin-top: 18px; }
+.qr-form label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.qr-form input, .qr-form textarea { width: 100%; min-height: 44px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font: 16px Arial, Helvetica, sans-serif; }
+.qr-form textarea { min-height: 86px; resize: vertical; }
+.qr-form input:focus-visible, .qr-form textarea:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.qr-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.qr-actions button { border: 0; border-radius: 8px; padding: 11px 15px; background: var(--accent); color: white; font: inherit; font-weight: 700; cursor: pointer; }
+.qr-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.qr-actions .secondary-button { background: #e8eeeb; color: var(--ink); }
+.qr-status { margin-top: 18px; padding: 17px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 12px; background: white; }
+.qr-status strong { color: var(--accent); letter-spacing: .06em; }
+.qr-status p { color: var(--muted); font-size: 13px; margin: 7px 0 0; }
+.qr-status .label { margin-bottom: 5px; }
+.qr-status-unknown { border-left-color: #a32828; }
+.qr-status-unknown strong { color: #a32828; }
 @media (max-width: 640px) {
   .shell { padding-top: 32px; }
   .page-header, .amount-row, .participants { flex-direction: column; }

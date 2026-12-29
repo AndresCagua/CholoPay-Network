@@ -3,7 +3,11 @@
 import { useRef, useState, type FormEvent } from "react";
 import { createAccountClient, type BankAccount, type Movement } from "./account-client.mjs";
 import { createTransferApi, COSTA_PARTICIPANT_ID, stateLabels, TransferApiError } from "./transfers";
+import { classifyQrPaymentError, createQrPaymentApi, createQrPaymentIdempotencyKey } from "./qr-payment-client.mjs";
 import type { TransferInput, TransferReadModel } from "./transfers";
+
+type QrPaymentInput = { sourceAccountId: string; payload: string; amountMinor?: number };
+type QrPaymentResult = { transfer_id: string; state: string; amount_minor?: number; currency?: string; journal_id?: string | null; event_id?: string | null; reference?: string | null };
 
 function formatMinor(amount: number, currency: string) {
   return new Intl.NumberFormat("es-EC", { style: "currency", currency }).format(amount / 100);
@@ -34,6 +38,13 @@ export default function Home() {
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [transferLoading, setTransferLoading] = useState(false);
+  const [qrPayload, setQrPayload] = useState("");
+  const [qrAmount, setQrAmount] = useState("");
+  const [qrPayment, setQrPayment] = useState<QrPaymentResult | null>(null);
+  const [qrPending, setQrPending] = useState<QrPaymentInput | null>(null);
+  const [qrKey, setQrKey] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
   const [transferDestination, setTransferDestination] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
   const [pendingTransfer, setPendingTransfer] = useState<TransferInput | null>(null);
@@ -100,6 +111,12 @@ export default function Home() {
     setTransferNotice(null);
     setTransferDestination("");
     setTransferAmount("");
+    setQrPayload("");
+    setQrAmount("");
+    setQrPayment(null);
+    setQrPending(null);
+    setQrKey(null);
+    setQrError(null);
     setPendingTransfer(null);
     setPendingTransferKey(null);
     try {
@@ -133,8 +150,58 @@ export default function Home() {
     setTransferNotice(null);
     setTransferDestination("");
     setTransferAmount("");
+    setQrPayload("");
+    setQrAmount("");
+    setQrPayment(null);
+    setQrPending(null);
+    setQrKey(null);
+    setQrError(null);
     setPendingTransfer(null);
     setPendingTransferKey(null);
+  }
+
+  async function sendQrPayment(input: QrPaymentInput, key: string) {
+    setQrLoading(true);
+    setQrError(null);
+    try {
+      const result = await createQrPaymentApi("/api", activeToken).pay(input, key) as QrPaymentResult;
+      setQrPayment(result);
+      if (result.state === "PENDING" || result.state === "UNKNOWN_PENDING_RECONCILIATION") {
+        setQrPending(input);
+        setQrKey(key);
+      } else {
+        setQrPending(null);
+        setQrKey(null);
+        if (result.state === "COMPLETED" || result.state === "REJECTED") {
+          setQrPayload("");
+          setQrAmount("");
+        }
+      }
+      if (result.state === "COMPLETED" && result.journal_id) await loadAccount(input.sourceAccountId, activeToken);
+    } catch (reason) {
+      const unconfirmedState = classifyQrPaymentError(reason);
+      setQrPayment(unconfirmedState ? { transfer_id: "unknown", state: unconfirmedState } : null);
+      setQrPending(input);
+      setQrKey(key);
+      setQrError(reason instanceof Error ? reason.message : "No se pudo procesar el pago QR");
+    } finally { setQrLoading(false); }
+  }
+
+  async function submitQrPayment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const rawAmount = qrAmount.trim();
+    const amount = rawAmount === "" ? undefined : Number(rawAmount);
+    const amountMinor = amount === undefined ? undefined : Math.round(amount * 100);
+    if (!activeToken || !selectedAccountId || !qrPayload.trim() || (amount !== undefined && (amountMinor === undefined || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountMinor) || Math.abs(amount * 100 - amountMinor) > 1e-6))) {
+      setQrError("Ingresa un payload QR y un importe positivo con hasta dos decimales.");
+      return;
+    }
+    const input: QrPaymentInput = { sourceAccountId: selectedAccountId, payload: qrPayload.trim(), ...(amountMinor === undefined ? {} : { amountMinor }) };
+    await sendQrPayment(input, createQrPaymentIdempotencyKey());
+  }
+
+  async function retryQrPayment() {
+    if (qrPending && qrKey) await sendQrPayment(qrPending, qrKey);
   }
 
   async function sendTransfer(input: TransferInput, key: string) {
@@ -204,13 +271,31 @@ export default function Home() {
       <p className="notice">El token queda solo en memoria durante esta sesión. No ingreses tokens administrativos; se requiere el access token de un cliente sintético.</p>
       {accountError && <p className="error" role="alert">{accountError}</p>}
       {accounts.length > 0 && <label className="account-picker">Cuenta
-        <select aria-label="Cuenta" value={selectedAccountId} onChange={(event) => void loadAccount(event.target.value, activeToken)} disabled={pendingTransfer !== null || accountLoading || transferLoading}>
+        <select aria-label="Cuenta de origen" value={selectedAccountId} onChange={(event) => void loadAccount(event.target.value, activeToken)} disabled={pendingTransfer !== null || accountLoading || transferLoading}>
           {accounts.map((account) => <option key={account.account_id} value={account.account_id}>{account.account_id} · {account.currency}</option>)}
         </select>
       </label>}
       {accountLoading && <p role="status">Cargando saldo y movimientos…</p>}
       {selectedAccount && balance && <article className="balance-card"><div><p className="label">Saldo disponible</p><p className="amount">{formatMinor(balance.available_balance_minor, balance.currency)}</p></div><div><p className="label">Saldo contable</p><p className="amount">{formatMinor(balance.balance_minor, balance.currency)}</p></div><p className="account-id">Cuenta {selectedAccount.account_id}</p></article>}
       {selectedAccount && <div className="movements-panel"><h3>Movimientos</h3>{movements.length === 0 && !accountLoading ? <p>No hay movimientos para esta cuenta.</p> : movements.map((movement) => <article className="movement-row" key={movement.id}><div><strong>{movement.direction === "CREDIT" ? "Crédito" : "Débito"}</strong><span>{movement.created_at}</span></div><span>{formatMinor(movement.amount_minor, movement.currency)}</span></article>)}{nextCursor && <button type="button" disabled={moreLoading} onClick={() => void loadAccount(selectedAccountId, activeToken, true, nextCursor)}>{moreLoading ? "Cargando…" : "Ver más movimientos"}</button>}</div>}
+    </section>
+    <section aria-labelledby="qr-heading" className="qr-panel">
+      <div className="section-heading"><h2 id="qr-heading">Pagar con QR</h2><span>Solicitud protegida por tu sesión de cliente</span></div>
+      <p className="notice">Pegá el payload del QR CholoKey. El token permanece en memoria y no se muestra. Una respuesta HTTP no prueba liquidación interbancaria.</p>
+      <form className="qr-form" onSubmit={submitQrPayment}>
+        <label htmlFor="qr-payload">Payload del QR<textarea id="qr-payload" value={qrPayload} onChange={(event) => setQrPayload(event.target.value)} disabled={qrLoading || qrPending !== null} placeholder="Pegá el payload del QR" /></label>
+        <label htmlFor="qr-amount">Importe en USD (solo QR estático)<input id="qr-amount" inputMode="decimal" value={qrAmount} onChange={(event) => setQrAmount(event.target.value)} disabled={qrLoading || qrPending !== null} placeholder="Ej.: 12.50" /></label>
+        <div className="qr-actions"><button type="submit" disabled={qrLoading || qrPending !== null || !activeToken || !selectedAccountId}>{qrLoading ? "Enviando…" : "Pagar QR"}</button>{qrPayment?.state === "UNKNOWN_PENDING_RECONCILIATION" && qrPending && qrKey && <button type="button" className="secondary-button" onClick={() => void retryQrPayment()} disabled={qrLoading}>Reintentar con la misma clave</button>}</div>
+      </form>
+      {qrError && <p className="error" role="alert">{qrError}</p>}
+      {qrPayment && <div className={`qr-status ${qrPayment.state === "UNKNOWN_PENDING_RECONCILIATION" ? "qr-status-unknown" : ""}`} role="status" aria-live="polite">
+        <p className="label">Estado del pago QR</p><strong>{qrPayment.state}</strong>
+        {qrPayment.state === "PENDING" && <p>El pago sigue pendiente. Esta respuesta no confirma liquidación ni crédito al destinatario.</p>}
+        {qrPayment.state === "UNKNOWN_PENDING_RECONCILIATION" && <p>No vuelvas a pagar. Conservá la clave y reintentá la misma solicitud para reconciliar; un error de transporte tampoco es un rechazo.</p>}
+        {qrPayment.state === "REJECTED" && <p>El banco informó un rechazo terminal. Recién entonces podés iniciar otra solicitud.</p>}
+        {qrPayment.state === "COMPLETED" && <p>Pago local completado con journal durable: <span className="account-id">{qrPayment.journal_id}</span></p>}
+        {qrPayment.transfer_id !== "unknown" && <p className="account-id">Transferencia: {qrPayment.transfer_id}</p>}
+      </div>}
     </section>
     <section aria-labelledby="transfers-heading">
       <div className="section-heading"><h2 id="transfers-heading">Transferencias de esta cuenta</h2><span>{transfers?.length ?? 0} visibles</span></div>
