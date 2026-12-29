@@ -22,7 +22,7 @@ Para ejecutar el servicio con la base de datos de Costa completamente dentro de 
 docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d network-db costa-db bank-core
 ```
 
-El servicio solo es accesible para otros servicios Compose en `http://bank-core:8080`; de forma predeterminada no se publica ningún puerto al host. Si más adelante se añade un proxy de desarrollo local, debe comprobarse su puerto del host antes de enlazarlo.
+Costa es accesible para otros servicios Compose en `http://bank-core:8080`; los bancos no publican puertos al host por defecto.
 
 `POST /internal/v1/inter-network/transfers` es una interfaz entre servicios, no para clientes. Requiere `Idempotency-Key`, `X-CholoPay-Request-Timestamp` (segundos Unix), `X-CholoPay-Request-Id` (UUID) y `X-CholoPay-Signature`. La firma es HMAC-SHA256 en Base64 con `NETWORK_ADAPTER_SECRET` sobre `timestamp.requestId.canonical`. La cadena canónica une con `:` los valores codificados individualmente en Base64 UTF-8, en este orden: `sourceAccountId`, `destinationAccountId`, `sourceParticipantId`, `destinationParticipantId`, `sourceNetworkId`, `destinationNetworkId`, `amountMinor`, `currency`, clave de idempotencia, `correlationId`, `causationId`, `traceId`, `occurredAt`; un valor nulo se representa por `-`. La firma del outbox hacia la red usa otro contrato y no cambia con esta interfaz.
 
@@ -32,7 +32,9 @@ La reserva interna legacy `POST /internal/v1/inter-network/transfers/reserve` re
 
 `POST /v1/qr/reservations` y `GET /v1/qr/reservations/{transfer_id}` son recursos bank-locales separados de `/v1/transfers` y `/v1/qr/payments`. Si se habilita el corte de reserva, exige un bearer de cliente y comprueba que la cuenta origen pertenece al cliente del participante configurado. El participante UUID se deriva de `PARTICIPANT_UUID`; no se acepta una identidad de participante en el body ni se usa `BANK_API_TOKEN` o HMAC de adapter como autorización de titularidad.
 
-El gate `QR_PROTOCOL_RESERVATIONS_ENABLED` vale `false` por defecto. Al activarlo, el POST requiere `Idempotency-Key` y fija `protocol_version`, `transfer_id`, cuenta origen, importe, USD y un fingerprint SHA-256 opaco. Persiste una reserva local ACTIVE y un registro append-only de operación. Un replay exacto devuelve la reserva existente; una carga distinta entra en conflicto. La consulta GET no muta estado. Este corte no verifica ni consume el QR, no crea instrucción de transferencia, no emite outbox y no prueba liquidación ni entrega. No activar en un entorno con clientes hasta integrar evidencia central autenticada y APIs recuperables de captura/liberación; no liberar fondos por timeout.
+El gate `QR_PROTOCOL_RESERVATIONS_ENABLED` vale `false` por defecto. Al activarlo, el POST requiere `Idempotency-Key` y fija `protocol_version`, `transfer_id`, cuenta origen, importe, USD y un fingerprint SHA-256 opaco. Persiste una reserva local ACTIVE y un registro append-only de operación. Un replay exacto devuelve la reserva existente; una carga distinta entra en conflicto. La consulta GET no muta estado. Este corte no verifica ni consume el QR, no crea instrucción de transferencia, no emite outbox y no prueba liquidación ni entrega.
+
+`POST /v1/qr/reservations/{transfer_id}/capture` y `/release` aceptan exclusivamente solicitudes del adaptador autenticadas por HMAC. La firma incluye el `Idempotency-Key`, la operación y la identidad económica; el UUID de participante origen debe coincidir con `PARTICIPANT_UUID`. Capture exige `SETTLED_JOURNAL_COMMITTED`, referencia igual al journal central y un hash de evidencia; debita la reserva y registra un journal bancario equilibrado contra `BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID`. Release exige `REJECTED_TERMINAL_EVIDENCE`, una referencia de decisión y `central_journal_id: null`; solo libera la reserva, sin crear journal. Los replays exactos devuelven los IDs persistidos y los conflictos no aplican un segundo efecto. Estos endpoints no consultan ni despachan automáticamente la evidencia de CholoNet y el hash no constituye prueba criptográfica independiente del ledger bancario. Mantener el gate de nuevas reservas en `false` hasta integrar routing, prueba de titularidad y reconciliación recuperable extremo a extremo. Nunca liberar fondos por timeout o ausencia de evidencia.
 
 ## Comportamiento financiero
 
@@ -44,6 +46,29 @@ El gate `QR_PROTOCOL_RESERVATIONS_ENABLED` vale `false` por defecto. Al activarl
 - Una transferencia interna exitosa no es una liquidación interbancaria.
 
 Las migraciones de PostgreSQL están en `src/main/resources/db/migration`. El adaptador receptor interno se expone en `POST /internal/v1/receiver-credits`; aplica un abono sintético de compensación de red a una cuenta de cliente en una transacción local y reproduce la misma entrega sin un segundo diario. No demuestra la liquidación central ni sustituye el protocolo de confirmación de la red.
+
+## Fondeo de sandbox para pruebas de wallet
+
+`POST /internal/v1/sandbox/funding` permite acreditar cuentas de cliente USD con un pool sintético finito de `$10,000`. Cada operación debita el pool y acredita la cuenta en una única transacción con un journal de dos asientos; no modifica el saldo del cliente sin movimiento contable. El máximo por solicitud es `$1,000` y los reintentos exactos requieren reutilizar `Idempotency-Key`.
+
+La función está deshabilitada por defecto. En el entorno local, configura `SANDBOX_FUNDING_ENABLED=true` y establece un valor local secreto para `SANDBOX_OPERATOR_TOKEN` en el archivo de entorno usado por Compose. Recrea solo el servicio bancario para cargar la configuración:
+
+```bash
+docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d --build --force-recreate bank-core
+```
+
+El ejemplo ejecuta `curl` en un contenedor temporal conectado a la red privada de Compose y acredita `$10.00` (1000 centavos) a la cuenta indicada. Sustituye el token por el valor configurado; no reutilices el token del cliente ni `BANK_API_TOKEN`:
+
+```bash
+docker run --rm --network cholopay_phase1_default curlimages/curl:8.12.1 \\
+  --fail-with-body --request POST http://bank-core:8080/internal/v1/sandbox/funding \\
+  --header 'Authorization: Bearer <SANDBOX_OPERATOR_TOKEN>' \\
+  --header 'Idempotency-Key: wallet-demo-85c6aef8-10usd-v1' \\
+  --header 'Content-Type: application/json' \\
+  --data '{"account_id":"85c6aef8-2ea4-4f0c-b4fc-f11d145a5f75","amount_minor":1000}'
+```
+
+La primera aplicación devuelve `201`; el mismo body con la misma clave devuelve `200` y los IDs originales. Reutilizar la clave con otro importe o cuenta devuelve `409`. No habilites esta ruta ni uses tokens locales en producción; el fondo de pruebas es limitado y pertenece al participante configurado.
 
 ## Pago persistente de electricidad desde el banco
 

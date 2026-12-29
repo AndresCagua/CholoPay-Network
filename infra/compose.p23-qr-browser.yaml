@@ -1,0 +1,49 @@
+services:
+  bank-core:
+    environment:
+      CHOLOPAY_SANDBOX_FUNDING_ENABLED: "true"
+      CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN: ${P23_QR_TEST_FUNDING_TOKEN:-p23-qr-browser-funding-local-only}
+
+  bank-core-sierra:
+    environment:
+      CHOLOPAY_SANDBOX_FUNDING_ENABLED: "true"
+      CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN: ${P23_QR_TEST_FUNDING_TOKEN:-p23-qr-browser-funding-local-only}
+
+  bank-core-oriente:
+    environment:
+      CHOLOPAY_SANDBOX_FUNDING_ENABLED: "true"
+      CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN: ${P23_QR_TEST_FUNDING_TOKEN:-p23-qr-browser-funding-local-only}
+
+  bank-costa-web:
+    ports: !reset []
+
+  bank-sierra-web:
+    ports: !reset []
+
+  bank-oriente-web:
+    ports: !reset []
+
+  p23-qr-browser-acceptance:
+    profiles: [qr-ui-test]
+    build:
+      context: ./tests/p23-qr-browser
+      dockerfile: Dockerfile
+    environment:
+      NETWORK_API_URL: http://network:8080
+      OPERATOR_CONSOLE_TOKEN: ${OPERATOR_CONSOLE_TOKEN:-local-test-only}
+      COSTA_API_URL: http://bank-core:8080
+      SIERRA_API_URL: http://bank-core-sierra:8080
+      ORIENTE_API_URL: http://bank-core-oriente:8080
+      COSTA_UI_URL: http://bank-costa-web:3000
+      SIERRA_UI_URL: http://bank-sierra-web
+      ORIENTE_UI_URL: http://bank-oriente-web
+      COSTA_ADMIN_TOKEN: ${BANK_API_TOKEN:-bank-local-test-only}
+      SIERRA_ADMIN_TOKEN: ${SIERRA_BANK_API_TOKEN:-bank-sierra-local-test-only}
+      ORIENTE_ADMIN_TOKEN: ${ORIENTE_BANK_API_TOKEN:-bank-oriente-local-test-only}
+      QR_TEST_FUNDING_TOKEN: ${P23_QR_TEST_FUNDING_TOKEN:-p23-qr-browser-funding-local-only}
+    depends_on:
+      network: { condition: service_healthy }
+      bank-costa-web: { condition: service_healthy }
+      bank-sierra-web: { condition: service_healthy }
+      bank-oriente-web: { condition: service_healthy }
+    restart: "no"

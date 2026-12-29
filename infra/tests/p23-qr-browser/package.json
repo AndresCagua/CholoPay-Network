@@ -1,0 +1,11 @@
+{
+  "name": "p23-qr-browser-acceptance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node acceptance.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

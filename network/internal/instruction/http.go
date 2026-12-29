@@ -26,6 +26,13 @@ func NewHandler(store *Store, secret ...string) *Handler {
 	return &Handler{store: store, hmacSecret: configured}
 }
 
+// QRParticipantAuthorized exposes the same fail-closed participant-scoped
+// boundary to CholoNet-owned evidence handlers. It does not authorize another
+// participant or prove customer authorization.
+func QRParticipantAuthorized(r *http.Request, participant uuid.UUID) bool {
+	return qrParticipantAuthorized(r, participant)
+}
+
 type createRequest struct {
 	ProtocolVersion          json.RawMessage `json:"protocol_version"`
 	SourceAccountID          json.RawMessage `json:"source_account_id"`
@@ -39,6 +46,12 @@ type createRequest struct {
 	AmountMinor              int64           `json:"amount_minor"`
 	Currency                 string          `json:"currency"`
 	CorrelationID            uuid.UUID       `json:"correlation_id"`
+	QRKind                   string          `json:"qr_kind,omitempty"`
+	QRPayloadHash            string          `json:"qr_payload_hash,omitempty"`
+	QRPayloadID              *uuid.UUID      `json:"qr_payload_id,omitempty"`
+	QRKeyID                  *uuid.UUID      `json:"qr_key_id,omitempty"`
+	QRExpiresAt              *time.Time      `json:"qr_expires_at,omitempty"`
+	QRReference              string          `json:"qr_reference,omitempty"`
 }
 type transitionRequest struct {
 	State       transfer.State `json:"state"`
@@ -49,10 +62,15 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/transfers", h.create)
 	mux.HandleFunc("POST /internal/v1/qr-instructions", h.createQRBinding)
 	mux.HandleFunc("POST /internal/v1/qr-instruction-links", h.materializeQRInstructionLink)
+	mux.HandleFunc("POST /internal/v1/qr-instruction-terminals", h.recordQRTerminal)
+	mux.HandleFunc("POST /internal/v1/qr-instruction-terminals/owner", h.recordQROwnerTerminal)
 	mux.HandleFunc("GET /internal/v1/transfers/{id}", h.get)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/transitions", h.transition)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/funds-reserved", h.fundsReserved)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/ready-for-settlement", h.readyForSettlement)
+	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/validating", h.qrValidating)
+	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/funds-reserved", h.qrFundsReserved)
+	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/ready-for-settlement", h.qrReadyForSettlement)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +130,47 @@ func (h *Handler) fundsReserved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.MarkFundsReserved(r.Context(), id, req.CausationID); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) qrValidating(w http.ResponseWriter, r *http.Request) {
+	h.qrTransition(w, r, transfer.Validating)
+}
+
+func (h *Handler) qrFundsReserved(w http.ResponseWriter, r *http.Request) {
+	h.qrTransition(w, r, transfer.FundsReserved)
+}
+
+func (h *Handler) qrReadyForSettlement(w http.ResponseWriter, r *http.Request) {
+	h.qrTransition(w, r, transfer.ReadyForSettlement)
+}
+
+func (h *Handler) qrTransition(w http.ResponseWriter, r *http.Request, next transfer.State) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "identificador de transferencia no válido", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		CausationID uuid.UUID `json:"causation_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.CausationID == uuid.Nil {
+		http.Error(w, "causation_id inválido", http.StatusBadRequest)
+		return
+	}
+	instruction, err := h.store.Get(r.Context(), id)
+	if err != nil {
+		http.Error(w, "instrucción QR no encontrada", http.StatusNotFound)
+		return
+	}
+	if !QRParticipantAuthorized(r, instruction.SourceParticipantID) {
+		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
+		return
+	}
+	if err := h.store.AdvanceQR(r.Context(), id, instruction.SourceParticipantID, next, req.CausationID); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}

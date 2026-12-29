@@ -1,0 +1,10 @@
+# Test-only controls for the real Costa-to-Sierra QR expiry acceptance scenario.
+services:
+  bank-core:
+    environment:
+      CHOLOPAY_QR_RECOVERY_POLL_DELAY_MS: ${P23_QR_EXPIRY_POLL_DELAY_MS:-1000}
+  bank-core-test:
+    environment:
+      QR_E2E_ENABLED: ${QR_E2E_ENABLED:-false}
+      P23_QR_EXPIRY_E2E: ${P23_QR_EXPIRY_E2E:-false}
+      P23_QR_EXPIRY_POLL_DELAY_MS: ${P23_QR_EXPIRY_POLL_DELAY_MS:-1000}

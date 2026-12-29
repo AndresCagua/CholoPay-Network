@@ -58,6 +58,66 @@ paths:
         '404': {description: Claim QR no encontrado}
         '409': {description: Conflicto de identidad, vínculo o instrucción existente}
         '500': {description: No se pudo materializar la instrucción}
+  /internal/v1/qr-instructions/{id}/validating:
+    post:
+      summary: Iniciar de forma idempotente la validación de una instrucción QR
+      description: Exige el bearer del participante fuente enlazado a la instrucción. La causation_id fija el replay; si la instrucción ya alcanzó una etapa posterior no se retrocede ni se reemplaza la causación persistida.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrTransition'}}}}
+      responses: {'204': {description: Validación registrada, etapa posterior reconocida o replay idéntico}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
+  /internal/v1/qr-instructions/{id}/funds-reserved:
+    post:
+      summary: Registrar de forma idempotente la reserva de fondos QR
+      description: Exige el bearer del participante fuente enlazado a la instrucción. La causation_id fija el replay; no acepta otra identidad ni altera instrucciones legacy.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrTransition'}}}}
+      responses: {'204': {description: Reserva registrada o replay idéntico}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
+  /internal/v1/qr-instructions/{id}/ready-for-settlement:
+    post:
+      summary: Marcar QR listo para liquidación
+      description: Exige el bearer del participante fuente y deja la liquidación al worker existente SettleReadyOnce.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrTransition'}}}}
+      responses: {'204': {description: Estado listo o replay idéntico}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
+  /internal/v1/qr-instruction-terminals:
+    post:
+      summary: Registrar una decisión central de rechazo para un QR antes de la liquidación
+      description: Requiere bearer del participante origen y una referencia de autorización registrada por el banco pagador. Solo acepta REJECTED para una instrucción QR exacta que aún no esté READY_FOR_SETTLEMENT. Las decisiones EXPIRED no se aceptan desde este endpoint sin evidencia de expiración independiente y verificada por la red. La decisión y su evidencia inmutable se persisten bajo el bloqueo de la instrucción; no libera fondos, no prueba captura y no infiere expiración por tiempo o ausencia.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/QrTerminalDecision'}
+      responses:
+        '200': {description: Replay idéntico de la decisión ya persistida; response marks decision_source NETWORK_ON_REQUEST, customer_authorization NOT_VERIFIED, funds_release NOT_PERFORMED and payer_capture NOT_PROVEN}
+        '202': {description: Decisión de red persistida por solicitud autenticada; no representa aprobación del cliente, liberación bancaria ni captura}
+        '400': {description: Solicitud inválida}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
+        '404': {description: Instrucción o vínculo QR no encontrado}
+        '409': {description: Instrucción READY o posterior, o conflicto de identidad/idempotencia}
+        '500': {description: No se pudo persistir la decisión}
+  /internal/v1/qr-instruction-terminals/owner:
+    post:
+      summary: Persistir el rechazo del banco propietario por expiración de QR dinámico
+      description: Requiere bearer del participante propietario y una instrucción QR vinculada cuyo payload dinámico, key, digest e identidad estén persistidos. Solo acepta REJECTED cuando la expiración persistida ya pasó y la instrucción sigue en CREATED o VALIDATING. Persiste evidencia terminal inmutable con decision_source QR_OWNER_EXPIRY; no libera fondos ni prueba captura. Un error de transporte no autoriza liberación.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/QrOwnerTerminalDecision'}
+      responses:
+        '200': {description: Replay idéntico de evidencia QR_OWNER_EXPIRY ya persistida; no libera fondos ni prueba captura}
+        '202': {description: Rechazo del propietario y evidencia terminal persistidos; no libera fondos ni prueba captura}
+        '400': {description: Solicitud inválida}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante propietario}
+        '404': {description: Instrucción o vínculo QR no encontrado}
+        '409': {description: QR no dinámico, no expirado, identidad conflictiva o instrucción posterior a VALIDATING}
+        '500': {description: No se pudo persistir la decisión}
   /internal/v1/settlements:
     post:
       summary: Crear journal de liquidación para la instrucción lista
@@ -97,6 +157,22 @@ paths:
         '401': {description: Token ausente, inválido o correspondiente a otro participante}
         '404': {description: No existe journal que coincida con el vínculo autenticado}
         '503': {description: Evidencia no disponible}
+  /internal/v1/settlements/{transfer_id}/capture-evidence:
+    post:
+      summary: Registrar evidencia durable de captura del banco pagador
+      description: Requiere el bearer del participante fuente y un journal central SETTLED exacto. La red solo persiste la afirmación reportada por el participante junto con reservation_id y payer_bank_journal_id; no afirma atomicidad distribuida. Replays exactos devuelven la evidencia guardada y conflictos no tienen efectos.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: transfer_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/QrCaptureEvidenceRequest'}}}
+      responses:
+        '201': {description: Evidencia de captura persistida por CholoNet}
+        '200': {description: Replay exacto de evidencia persistida}
+        '400': {description: Identidad o campos inválidos}
+        '401': {description: Bearer ausente o no correspondiente al participante fuente}
+        '409': {description: Journal ausente/no exacto o conflicto de identidad}
+        '503': {description: Persistencia no disponible}
   /internal/v1/operator/overview:
     get:
       summary: Leer la proyección agregada del operador simulado
@@ -220,12 +296,39 @@ components:
     qrParticipantBearer: {type: http, scheme: bearer, description: Token sintético específico del participante fuente; configuración temporal de desarrollo, no una credencial productiva}
     serviceBearer: {type: http, scheme: bearer}
   schemas:
-    QrSettlementEvidence:
+    QrTransition:
       type: object
-      required: [transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, journal_id, request_hash, journal_created_at, payer_capture]
+      additionalProperties: false
+      required: [causation_id]
+      properties:
+        causation_id: {type: string, format: uuid}
+    QrTerminalDecision:
+      type: object
+      additionalProperties: false
+      required: [transfer_id, source_participant_id, decision, decision_id, authorization_reference]
       properties:
         transfer_id: {type: string, format: uuid}
-        state: {type: string, const: SETTLED_JOURNAL_COMMITTED}
+        source_participant_id: {type: string, format: uuid}
+        decision: {type: string, enum: [REJECTED]}
+        decision_id: {type: string, format: uuid}
+        authorization_reference: {type: string, minLength: 1, maxLength: 256}
+    QrOwnerTerminalDecision:
+      type: object
+      additionalProperties: false
+      required: [transfer_id, owner_participant_id, decision, decision_id, authorization_reference]
+      properties:
+        transfer_id: {type: string, format: uuid}
+        owner_participant_id: {type: string, format: uuid}
+        decision: {type: string, enum: [REJECTED]}
+        decision_id: {type: string, format: uuid}
+        authorization_reference: {type: string, minLength: 1, maxLength: 256}
+    QrCaptureEvidenceRequest:
+      type: object
+      additionalProperties: false
+      required: [transfer_id, protocol_version, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, claim_digest, instruction_request_hash, correlation_id, reservation_id, payer_bank_journal_id, capture_id]
+      properties:
+        transfer_id: {type: string, format: uuid}
+        protocol_version: {type: string, const: p22-qr-v1}
         source_participant_id: {type: string, format: uuid}
         source_account_id: {type: string, format: uuid}
         destination_participant_id: {type: string, format: uuid}
@@ -234,14 +337,48 @@ components:
         amount_minor: {type: integer, minimum: 1}
         currency: {type: string, const: USD}
         payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
-        journal_id: {type: string, format: uuid}
-        request_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
-        journal_created_at: {type: string, format: date-time}
+        claim_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        instruction_request_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        correlation_id: {type: string, format: uuid}
+        reservation_id: {type: string, format: uuid}
+        payer_bank_journal_id: {type: string, format: uuid}
+        capture_id: {type: string, format: uuid}
+    QrSettlementEvidence:
+      type: object
+      required: [protocol_version, transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, claim_digest, instruction_request_hash, correlation_id, evidence_hash, payer_capture, qr_kind, qr_payload_hash, qr_key_id]
+      properties:
+        protocol_version: {type: string, const: p22-qr-v1}
+        transfer_id: {type: string, format: uuid}
+        state: {type: string, enum: [SETTLED_JOURNAL_COMMITTED, REJECTED_TERMINAL_EVIDENCE]}
+        source_participant_id: {type: string, format: uuid}
+        source_account_id: {type: string, format: uuid}
+        destination_participant_id: {type: string, format: uuid}
+        destination_account_id: {type: string, format: uuid}
+        clearing_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, minimum: 1}
+        currency: {type: string, const: USD}
+        payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        claim_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        instruction_request_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        correlation_id: {type: string, format: uuid}
+        request_hash: {type: string, pattern: '^[0-9a-f]{64}$', nullable: true}
+        evidence_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the exact central evidence response fields, excluding this property}
+        journal_id: {type: string, format: uuid, nullable: true}
+        decision_id: {type: string, format: uuid, nullable: true}
+        decision_source: {type: string, nullable: true}
+        authorization_reference: {type: string, nullable: true}
+        journal_created_at: {type: string, format: date-time, nullable: true}
         payer_capture: {type: string, const: NOT_PROVEN}
+        qr_kind: {type: string, enum: [STATIC, DYNAMIC]}
+        qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        qr_key_id: {type: string, format: uuid}
+        qr_payload_id: {type: string, format: uuid}
+        qr_expires_at: {type: string, format: date-time}
+        qr_reference: {type: string}
     QrSourceBinding:
       type: object
       additionalProperties: false
-      required: [protocol_version, transfer_id, idempotency_key, source_participant_id, destination_participant_id, source_account_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, correlation_id]
+      required: [protocol_version, transfer_id, idempotency_key, source_participant_id, destination_participant_id, source_account_id, destination_account_id, amount_minor, currency, payment_fingerprint, correlation_id]
       properties:
         protocol_version: {type: string, const: p22-qr-v1}
         transfer_id: {type: string, format: uuid}
@@ -250,11 +387,17 @@ components:
         destination_participant_id: {type: string, format: uuid}
         source_account_id: {type: string, format: uuid}
         destination_account_id: {type: string, format: uuid}
-        clearing_account_id: {type: string, format: uuid}
+        clearing_account_id: {type: string, format: uuid, description: Opcional para compatibilidad; si se envía debe coincidir con la asignación del participante destino}
         amount_minor: {type: integer, minimum: 1}
         currency: {type: string, const: USD}
         payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         correlation_id: {type: string, format: uuid}
+        qr_kind: {type: string, enum: [STATIC, DYNAMIC]}
+        qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        qr_key_id: {type: string, format: uuid}
+        qr_payload_id: {type: string, format: uuid}
+        qr_expires_at: {type: string, format: date-time}
+        qr_reference: {type: string, maxLength: 160}
     DirectoryResolve:
       type: object
       required: [network_id, key_type, key_value, correlation_id, causation_id, idempotency_key]

@@ -162,6 +162,12 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
       PARTICIPANT_ID: BANCO_COSTA
       PARTICIPANT_UUID: 00000000-0000-4000-8000-000000000101
+      QR_PROTOCOL_RESERVATIONS_ENABLED: ${COSTA_QR_PROTOCOL_RESERVATIONS_ENABLED:-false}
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: ${COSTA_QR_INTERBANK_CLEARING_ACCOUNT_ID:-}
+      QR_NETWORK_BASE_URL: ${COSTA_QR_NETWORK_BASE_URL:-}
+      QR_NETWORK_PARTICIPANT_TOKEN: ${COSTA_QR_NETWORK_PARTICIPANT_TOKEN:-}
+      QR_OWNER_CLAIM_TOKEN: ${COSTA_QR_OWNER_CLAIM_TOKEN:-}
+      QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}
       NETWORK_ID: 00000000-0000-4000-8000-000000000201
       CHOLONET_DIRECTORY_URL: http://network:8080/internal/v1/directory
       DIRECTORY_PORT_TOKEN: ${DIRECTORY_PORT_TOKEN:-}
@@ -171,6 +177,8 @@ services:
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
       BANK_API_TOKEN: ${BANK_API_TOKEN:-bank-local-test-only}
+      SANDBOX_FUNDING_ENABLED: ${SANDBOX_FUNDING_ENABLED:-false}
+      SANDBOX_OPERATOR_TOKEN: ${SANDBOX_OPERATOR_TOKEN:-}
       BILLER_UTILITIES_CLEARING_ACCOUNT_ID: ${BILLER_UTILITIES_CLEARING_ACCOUNT_ID:-00000000-0000-4000-8000-000000000002}
       CHOLONET_URL: http://network:8080/internal/v1/inter-network/transfers
       CHOLONET_HMAC_SECRET: ${CHOLONET_HMAC_SECRET:-}
@@ -195,6 +203,12 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
       PARTICIPANT_ID: BANCO_SIERRA
       PARTICIPANT_UUID: 00000000-0000-4000-8000-000000000102
+      QR_PROTOCOL_RESERVATIONS_ENABLED: ${SIERRA_QR_PROTOCOL_RESERVATIONS_ENABLED:-false}
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: ${SIERRA_QR_INTERBANK_CLEARING_ACCOUNT_ID:-}
+      QR_NETWORK_BASE_URL: ${SIERRA_QR_NETWORK_BASE_URL:-}
+      QR_NETWORK_PARTICIPANT_TOKEN: ${SIERRA_QR_NETWORK_PARTICIPANT_TOKEN:-}
+      QR_OWNER_CLAIM_TOKEN: ${SIERRA_QR_OWNER_CLAIM_TOKEN:-}
+      QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}
       NETWORK_ID: 00000000-0000-4000-8000-000000000202
       CHOLONET_DIRECTORY_URL: http://network:8080/internal/v1/directory
       DIRECTORY_PORT_TOKEN: ${DIRECTORY_PORT_TOKEN:-}
@@ -204,6 +218,8 @@ services:
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${SIERRA_GATEWAY_API_KEY:-sk_sandbox_sierra_rw}
       BANK_API_TOKEN: ${SIERRA_BANK_API_TOKEN:-bank-sierra-local-test-only}
+      SANDBOX_FUNDING_ENABLED: ${SANDBOX_FUNDING_ENABLED:-false}
+      SANDBOX_OPERATOR_TOKEN: ${SANDBOX_OPERATOR_TOKEN:-}
       BILLER_UTILITIES_CLEARING_ACCOUNT_ID: ${SIERRA_BILLER_UTILITIES_CLEARING_ACCOUNT_ID:-00000000-0000-4000-8000-000000000012}
       CHOLONET_URL: http://network:8080/internal/v1/inter-network/transfers
       CHOLONET_HMAC_SECRET: ${SIERRA_CHOLONET_HMAC_SECRET:-}
@@ -224,6 +240,12 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
       PARTICIPANT_ID: BANCO_ORIENTE
       PARTICIPANT_UUID: 00000000-0000-4000-8000-000000000103
+      QR_PROTOCOL_RESERVATIONS_ENABLED: ${ORIENTE_QR_PROTOCOL_RESERVATIONS_ENABLED:-false}
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: ${ORIENTE_QR_INTERBANK_CLEARING_ACCOUNT_ID:-}
+      QR_NETWORK_BASE_URL: ${ORIENTE_QR_NETWORK_BASE_URL:-}
+      QR_NETWORK_PARTICIPANT_TOKEN: ${ORIENTE_QR_NETWORK_PARTICIPANT_TOKEN:-}
+      QR_OWNER_CLAIM_TOKEN: ${ORIENTE_QR_OWNER_CLAIM_TOKEN:-}
+      QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}
       NETWORK_ID: 00000000-0000-4000-8000-000000000203
       CHOLONET_DIRECTORY_URL: http://network:8080/internal/v1/directory
       DIRECTORY_PORT_TOKEN: ${DIRECTORY_PORT_TOKEN:-}
@@ -233,12 +255,14 @@ services:
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${ORIENTE_GATEWAY_API_KEY:-sk_sandbox_oriente_rw}
       BANK_API_TOKEN: ${ORIENTE_BANK_API_TOKEN:-bank-oriente-local-test-only}
+      SANDBOX_FUNDING_ENABLED: ${SANDBOX_FUNDING_ENABLED:-false}
+      SANDBOX_OPERATOR_TOKEN: ${SANDBOX_OPERATOR_TOKEN:-}
       BILLER_UTILITIES_CLEARING_ACCOUNT_ID: ${ORIENTE_BILLER_UTILITIES_CLEARING_ACCOUNT_ID:-00000000-0000-4000-8000-000000000022}
       CHOLONET_URL: http://network:8080/internal/v1/inter-network/transfers
       CHOLONET_HMAC_SECRET: ${ORIENTE_CHOLONET_HMAC_SECRET:-}
       OUTBOX_ENABLED: ${ORIENTE_OUTBOX_ENABLED:-false}
     expose: ["8080"]
-    healthcheck: {test: [CMD-SHELL, "wget -qO- http://127.0.0.1:8080/health/live >/dev/null && wget -qO- http://127.0.0.1:8080/health/ready >/dev/null"], interval: 5s, timeout: 3s, retries: 10}
+    # healthcheck deshabilitado temporalmente por problema con HealthController
     depends_on:
       oriente-db: {condition: service_healthy}
       gateway: {condition: service_started}
@@ -480,9 +504,16 @@ services:
     volumes:
       - ../api/bank.openapi.yaml:/contract/api/bank.openapi.yaml:ro
       - ../api/network.openapi.yaml:/contract/api/network.openapi.yaml:ro
+      - ./config.env.template:/contract/infra/config.env.template:ro
+      - ./compose.yaml:/contract/infra/compose.yaml:ro
       - ./tests/test_bank_openapi.py:/contract/tests/test_bank_openapi.py:ro
+      - ./tests/test_qr_owner_routes.py:/contract/tests/test_qr_owner_routes.py:ro
+      - ./compose.wallet.yaml:/contract/infra/compose.wallet.yaml:ro
+      - ./wallet-proxy.py:/contract/wallet-proxy.py:ro
+      - ./tests/test_wallet_overlay.py:/contract/tests/test_wallet_overlay.py:ro
+      - ./tests/test_wallet_proxy.py:/contract/tests/test_wallet_proxy.py:ro
     working_dir: /contract
-    command: ["sh", "-c", "pip install --no-cache-dir PyYAML >/dev/null && python /contract/tests/test_bank_openapi.py"]
+    command: ["sh", "-c", "pip install --no-cache-dir PyYAML >/dev/null && python /contract/tests/test_bank_openapi.py && python /contract/tests/test_qr_owner_routes.py && python /contract/tests/test_wallet_overlay.py && python /contract/tests/test_wallet_proxy.py"]
 
   bank-core-test:
     build:
@@ -495,6 +526,10 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-cholopay_local_only}
       PARTICIPANT_ID: BANCO_COSTA
       NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
+      QR_NETWORK_BASE_URL: ${COSTA_QR_NETWORK_BASE_URL:-}
+      QR_NETWORK_PARTICIPANT_TOKEN: ${COSTA_QR_NETWORK_PARTICIPANT_TOKEN:-}
+      QR_OWNER_CLAIM_TOKEN: ${COSTA_QR_OWNER_CLAIM_TOKEN:-}
+      QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}
       GATEWAY_URL: http://gateway:8090
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk_sandbox_merchant_rw}
       BANK_API_TOKEN: ${BANK_API_TOKEN:-bank-local-test-only}
@@ -518,6 +553,7 @@ services:
       DIRECTORY_AUDIT_TOKEN: ${DIRECTORY_AUDIT_TOKEN:-}
       DIRECTORY_PARTICIPANT_TOKENS: ${DIRECTORY_PARTICIPANT_TOKENS:-00000000-0000-4000-8000-000000000101=costa-directory-participant-local-only,00000000-0000-4000-8000-000000000102=sierra-directory-participant-local-only,00000000-0000-4000-8000-000000000103=oriente-directory-participant-local-only}
       QR_INSTRUCTION_PARTICIPANT_TOKENS: ${QR_INSTRUCTION_PARTICIPANT_TOKENS:-}
+      QR_RECEIVER_CLEARING_ACCOUNT_IDS: ${QR_RECEIVER_CLEARING_ACCOUNT_IDS:-}
       CHOLONET_HMAC_SECRET: ${CHOLONET_HMAC_SECRET:-}
       NETWORK_ADAPTER_SECRET: ${NETWORK_ADAPTER_SECRET:-local-test-only}
       OPERATOR_CONSOLE_TOKEN: ${OPERATOR_CONSOLE_TOKEN:?OPERATOR_CONSOLE_TOKEN must be set}

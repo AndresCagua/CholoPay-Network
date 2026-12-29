@@ -2,6 +2,7 @@ package com.cholopay.bankcore.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -9,19 +10,27 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import com.cholopay.bankcore.service.InterNetworkTransferService.OrderRequest;
 
 @Service
 public class JdbcCholoKeyService implements CholoKeyService {
     private final JdbcTemplate jdbc; private final CholoKeyDirectoryClient directory; private final ObjectMapper mapper;
-    private final InterNetworkTransferService transfers;
+    private final JdbcInternalTransferService localTransfers;
+    private final JdbcQrReservationService qrReservations;
+    private final JdbcQrInterbankWorkRepository interbankWork;
+    private final boolean qrReservationsEnabled; private final String qrOwnerClaimToken;
     public JdbcCholoKeyService(JdbcTemplate jdbc, CholoKeyDirectoryClient directory, ObjectMapper mapper,
-                               InterNetworkTransferService transfers) {
-        this.jdbc=jdbc; this.directory=directory; this.mapper=mapper; this.transfers=transfers;
+                               JdbcInternalTransferService localTransfers, JdbcQrReservationService qrReservations,
+                               JdbcQrInterbankWorkRepository interbankWork,
+                               @Value("${cholopay.qr-reservations-enabled:false}") boolean qrReservationsEnabled,
+                               @Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken) {
+        this.jdbc=jdbc; this.directory=directory; this.mapper=mapper; this.localTransfers=localTransfers;
+        this.qrReservations=qrReservations; this.interbankWork=interbankWork; this.qrReservationsEnabled=qrReservationsEnabled; this.qrOwnerClaimToken=qrOwnerClaimToken==null?"":qrOwnerClaimToken;
     }
     private void own(String participant, String token, UUID account) {
         if (token == null || token.isBlank()) throw new SecurityException();
@@ -42,7 +51,7 @@ public class JdbcCholoKeyService implements CholoKeyService {
     private Key key(CholoKeyDirectoryClient.DirectoryEntry k){ return new Key(k.keyId(),k.keyType(),k.keyValue(),UUID.fromString(k.accountRef()),k.accountKind(),k.status(),k.version()); }
     private String encode(Map<String,Object> payload) { try { return "cholokey.qr.v1."+Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(payload)); } catch(Exception e){throw new IllegalStateException(e);} }
     @Override @Transactional public String staticQr(String p, UUID pu, String t, UUID id) { var k=owned(p,pu,t,id); if (!"ACTIVE".equals(k.status())) throw new SecurityException(); String payload=encode(Map.of("version","1","kind","STATIC","synthetic",true,"key_id",k.keyId(),"key_type",k.keyType())); jdbc.update("INSERT INTO public_cholokey_qr_static(payload_hash,key_id) VALUES (?,?) ON CONFLICT (payload_hash) DO NOTHING",hash(payload),k.keyId()); return payload; }
-    @Override @Transactional public String dynamicQr(String p, UUID pu, String t, UUID id, long amount, String ref, Instant exp) { var k=owned(p,pu,t,id); if (!"ACTIVE".equals(k.status())) throw new SecurityException(); if(amount<=0||ref==null||ref.isBlank()||ref.length()>160||exp==null||!exp.isAfter(Instant.now())) throw new IllegalArgumentException("el importe, referencia y expiración del QR dinámico no son válidos"); UUID payload=UUID.randomUUID(); String encoded=encode(Map.of("version","1","kind","DYNAMIC","synthetic",true,"payload_id",payload,"key_id",k.keyId(),"amount_minor",amount,"reference",ref,"expires_at",exp.toString())); jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",payload,k.keyId(),hash(encoded),amount,ref,java.sql.Timestamp.from(exp)); return encoded; }
+    @Override @Transactional public String dynamicQr(String p, UUID pu, String t, UUID id, long amount, String ref, Instant exp) { var k=owned(p,pu,t,id); if (!"ACTIVE".equals(k.status())) throw new SecurityException(); Instant canonicalExpiry=exp==null?null:exp.truncatedTo(ChronoUnit.MICROS); if(amount<=0||ref==null||ref.isBlank()||ref.length()>160||canonicalExpiry==null||!canonicalExpiry.isAfter(Instant.now())) throw new IllegalArgumentException("el importe, referencia y expiración del QR dinámico no son válidos"); UUID payload=UUID.randomUUID(); String encoded=encode(Map.of("version","1","kind","DYNAMIC","synthetic",true,"payload_id",payload,"key_id",k.keyId(),"amount_minor",amount,"reference",ref,"expires_at",canonicalExpiry.toString())); jdbc.update("INSERT INTO public_cholokey_qr_dynamic(payload_id,key_id,payload_hash,amount_minor,reference,expires_at) VALUES (?,?,?,?,?,?)",payload,k.keyId(),hash(encoded),amount,ref,java.sql.Timestamp.from(canonicalExpiry)); return encoded; }
     @Override @Transactional public PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork,
                                                        String customerToken, UUID sourceAccountId, String payload,
                                                        Long requestedAmount, String idempotencyKey) {
@@ -62,8 +71,23 @@ public class JdbcCholoKeyService implements CholoKeyService {
         catch (IllegalArgumentException invalid) { throw new PaymentException(409, "qr_unavailable", "la cuenta receptora no está disponible"); }
         if (sourceAccountId.equals(destinationAccount))
             throw new PaymentException(400, "invalid_request", "la cuenta de origen y destino deben ser distintas");
-
+        boolean localOwner = participantUuid.equals(receiver.participantId());
         String internalKey = "public-qr:" + hash(participant + ":" + JdbcPublicAccountService.hashToken(customerToken) + ":" + idempotencyKey);
+        UUID transferId = stableUuid("cholokey-qr-transfer:" + internalKey);
+        if (localOwner && !sourceNetwork.equals(receiver.networkId()))
+            throw new PaymentException(409, "qr_unavailable", "la clave receptora no corresponde al banco propietario");
+        if (!localOwner) {
+            if (!qrReservationsEnabled)
+                throw new PaymentException(503, "interbank_qr_unavailable", "el pago interbancario QR no está disponible");
+            if ("DYNAMIC".equals(qr.kind()) && interbankWork.find(transferId) == null
+                    && !qr.expiresAt().isAfter(Instant.now()))
+                throw new PaymentException(409, "payload_expired", "el QR dinámico expiró");
+            try { qrReservations.requireInterbankClearingAccount(participant, sourceAccountId); }
+            catch (IllegalStateException unavailable) {
+                throw new PaymentException(503, "interbank_qr_unavailable", "el pago interbancario QR no está configurado");
+            }
+        }
+
         long amount;
         String reference;
         if ("STATIC".equals(qr.kind())) {
@@ -77,39 +101,55 @@ public class JdbcCholoKeyService implements CholoKeyService {
         } else {
             if (requestedAmount != null && requestedAmount.longValue() != qr.amountMinor())
                 throw new PaymentException(400, "amount_mismatch", "el importe no coincide con el QR dinámico");
-            DynamicQr stored = jdbc.query("SELECT key_id, amount_minor, reference, expires_at, consumed_at, consumed_by_idempotency_key "
-                            + "FROM public_cholokey_qr_dynamic WHERE payload_id=? AND key_id=? AND payload_hash=? FOR UPDATE",
-                    (rs, row) -> new DynamicQr(rs.getObject("key_id", UUID.class), rs.getLong("amount_minor"),
-                            rs.getString("reference"), rs.getTimestamp("expires_at").toInstant(),
-                            rs.getTimestamp("consumed_at"), rs.getString("consumed_by_idempotency_key")),
-                    qr.payloadId(), qr.keyId(), hash(payload)).stream().findFirst().orElse(null);
-            if (stored == null || stored.amountMinor() != qr.amountMinor() || !stored.reference().equals(qr.reference()))
-                throw invalidQr();
-            Instant now = Instant.now();
-            if (!qr.expiresAt().isAfter(now) || !stored.expiresAt().isAfter(now))
-                throw new PaymentException(409, "payload_expired", "el QR dinámico expiró");
-            if (stored.consumedAt() != null && !internalKey.equals(stored.consumedByIdempotencyKey()))
-                throw new PaymentException(409, "payload_repeated", "el QR dinámico ya fue utilizado");
-            if (stored.consumedAt() == null) {
-                int changed = jdbc.update("UPDATE public_cholokey_qr_dynamic SET consumed_at=CURRENT_TIMESTAMP, consumed_by_idempotency_key=? "
-                                + "WHERE payload_id=? AND consumed_at IS NULL AND expires_at>?",
-                        internalKey, qr.payloadId(), java.sql.Timestamp.from(now));
-                if (changed != 1) throw new PaymentException(409, "payload_repeated", "el QR dinámico ya fue utilizado");
+            if (!localOwner) {
+                // The owner bank is the sole QR authority. Do not read or consume a
+                // remote payload in the payer database before durable reservation/work.
+                amount = qr.amountMinor(); reference = qr.reference();
+            } else {
+                DynamicQr stored = jdbc.query("SELECT key_id, amount_minor, reference, expires_at, consumed_at, consumed_by_idempotency_key "
+                                + "FROM public_cholokey_qr_dynamic WHERE payload_id=? AND key_id=? AND payload_hash=? FOR UPDATE",
+                        (rs, row) -> new DynamicQr(rs.getObject("key_id", UUID.class), rs.getLong("amount_minor"), rs.getString("reference"), rs.getTimestamp("expires_at").toInstant(), rs.getTimestamp("consumed_at"), rs.getString("consumed_by_idempotency_key")), qr.payloadId(), qr.keyId(), hash(payload)).stream().findFirst().orElse(null);
+                if (stored == null || stored.amountMinor() != qr.amountMinor() || !stored.reference().equals(qr.reference())) throw invalidQr();
+                Instant now = Instant.now(); boolean replay = stored.consumedAt() != null;
+                if (replay && !internalKey.equals(stored.consumedByIdempotencyKey())) throw new PaymentException(409, "payload_repeated", "el QR dinámico ya fue utilizado");
+                if (!replay) {
+                    if (!qr.expiresAt().isAfter(now) || !stored.expiresAt().isAfter(now)) throw new PaymentException(409, "payload_expired", "el QR dinámico expiró");
+                    if (jdbc.update("UPDATE public_cholokey_qr_dynamic SET consumed_at=CURRENT_TIMESTAMP, consumed_by_idempotency_key=? WHERE payload_id=? AND consumed_at IS NULL AND expires_at>?", internalKey, qr.payloadId(), java.sql.Timestamp.from(now)) != 1) throw new PaymentException(409, "payload_repeated", "el QR dinámico ya fue utilizado");
+                }
+                amount = stored.amountMinor(); reference = stored.reference();
             }
-            amount = stored.amountMinor();
-            reference = stored.reference();
         }
 
         UUID correlation = UUID.nameUUIDFromBytes(("cholokey-qr-correlation:" + internalKey).getBytes(StandardCharsets.UTF_8));
-        UUID causation = UUID.nameUUIDFromBytes(("cholokey-qr-causation:" + internalKey).getBytes(StandardCharsets.UTF_8));
-        String trace = "qr-" + hash(internalKey);
+        String paymentFingerprint = hash(JdbcQrReservationService.PROTOCOL_VERSION + "|" + sourceAccountId + "|"
+                + receiver.participantId() + "|" + receiver.networkId() + "|" + qr.keyId() + "|" + hash(payload)
+                + "|" + destinationAccount + "|" + amount + "|USD|" + String.valueOf(reference) + "|" + String.valueOf(qr.expiresAt()));
         try {
-            var result = transfers.order(new OrderRequest(sourceAccountId, destinationAccount, participantUuid,
-                    receiver.participantId(), sourceNetwork, receiver.networkId(), amount, "USD", internalKey,
-                    correlation, causation, trace, Instant.now()));
-            return new PaymentResult(result.transferId(), result.eventId(), result.state(), amount, "USD", reference);
-        } catch (InternalTransferService.IdempotencyConflictException conflict) {
+            if (localOwner) {
+                UUID remoteTransferId = stableUuid("cholokey-qr-transfer:" + internalKey);
+                Integer remoteOperation = jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RESERVE'", Integer.class, remoteTransferId);
+                if (remoteOperation != null && remoteOperation > 0)
+                    throw new PaymentException(409, "idempotency_conflict", "la clave de idempotencia ya pertenece a un pago interbancario");
+                var journal = localTransfers.transferQrLocal(participant, customerToken, sourceAccountId,
+                        destinationAccount, amount, "USD", internalKey, correlation, paymentFingerprint);
+                return new PaymentResult(journal.transactionId(), journal.id(), null, "COMPLETED", amount, "USD", reference);
+            }
+            Integer localJournal = jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE idempotency_key=?", Integer.class, internalKey);
+            if (localJournal != null && localJournal > 0)
+                throw new PaymentException(409, "idempotency_conflict", "la clave de idempotencia ya pertenece a un pago local");
+            qrReservations.reserve(participant, participantUuid, customerToken, transferId, sourceAccountId,
+                    amount, "USD", JdbcQrReservationService.PROTOCOL_VERSION, paymentFingerprint, internalKey);
+            JdbcQrInterbankWorkRepository.Work work = interbankWork.enqueue(
+                    new JdbcQrInterbankWorkRepository.WorkRequest(transferId, internalKey, participantUuid, sourceAccountId,
+                            receiver.participantId(), destinationAccount, amount, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                            paymentFingerprint, correlation, reference, qr.kind(), hash(payload), qr.keyId(), qr.payloadId(), qr.expiresAt(), qr.reference()));
+            return new PaymentResult(transferId, work.bankJournalId(), work.eventId(), paymentState(work), amount, "USD", reference);
+        } catch (InternalTransferService.IdempotencyConflictException | JdbcQrReservationService.IdempotencyConflictException conflict) {
             throw new PaymentException(409, "idempotency_conflict", conflict.getMessage());
+        } catch (JdbcQrReservationService.InsufficientFundsException insufficient) {
+            throw new PaymentException(422, "insufficient_funds", insufficient.getMessage());
+        } catch (JdbcInternalTransferService.QrDestinationUnavailableException unavailable) {
+            throw new PaymentException(409, "qr_unavailable", unavailable.getMessage());
         } catch (IllegalStateException failure) {
             if (failure.getMessage() != null && failure.getMessage().contains("fondos disponibles insuficientes"))
                 throw new PaymentException(422, "insufficient_funds", failure.getMessage());
@@ -142,6 +182,106 @@ public class JdbcCholoKeyService implements CholoKeyService {
     private PaymentException invalidQr() {
         return new PaymentException(409, "qr_invalid", "el QR no es válido o ya no está disponible");
     }
+
+    private UUID stableUuid(String value) {
+        return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String paymentState(JdbcQrInterbankWorkRepository.Work work) {
+        return switch (work.status()) {
+            case "CAPTURED" -> "COMPLETED";
+            case "RELEASED" -> "REJECTED";
+            case "RECONCILIATION_REQUIRED" -> "UNKNOWN_PENDING_RECONCILIATION";
+            default -> "PENDING";
+        };
+    }
+
+    @Override @Transactional public CholoKeyService.OwnerClaim claimOwnerQr(String ownerToken, UUID transferId, UUID destinationParticipantId, UUID destinationAccountId, UUID requestedKeyId, long amountMinor,
+                                                                               String currency, String kind, String payloadHash, UUID payloadId, Instant expiresAt,
+                                                                               String reference, String idempotencyKey) {
+        if (!ownerCredentialMatches(ownerToken)) throw new SecurityException("la autenticación del propietario QR no es válida");
+        if (transferId == null || transferId.equals(new UUID(0,0)) || destinationParticipantId == null || destinationAccountId == null || amountMinor <= 0 || !"USD".equals(currency)
+                || requestedKeyId == null || payloadHash == null || !payloadHash.matches("[0-9a-f]{64}") || idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 160)
+            throw new IllegalArgumentException("identidad de claim QR inválida");
+        if (!"STATIC".equals(kind) && !"DYNAMIC".equals(kind)) throw new IllegalArgumentException("tipo de QR inválido");
+        jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            try (var statement=connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+                statement.setString(1,"qr-owner-claim:"+transferId); try (var ignored=statement.executeQuery()) { }
+                statement.setString(1,"qr-owner-idempotency:"+idempotencyKey); try (var ignored=statement.executeQuery()) { }
+                if ("DYNAMIC".equals(kind)) { statement.setString(1,"qr-owner-payload:"+payloadHash); try (var ignored=statement.executeQuery()) { } }
+            } return null;
+        });
+        var existing=jdbc.query("SELECT transfer_id,idempotency_key,destination_participant_id,destination_account_id,key_id,kind,payload_hash,payload_id,expires_at,amount_minor,currency,reference FROM qr_owner_claim WHERE transfer_id=? OR idempotency_key=? ORDER BY transfer_id FOR UPDATE",
+                (rs,row)->new OwnerClaimRow(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class),rs.getString(6),rs.getString(7),rs.getObject(8,UUID.class),rs.getTimestamp(9)==null?null:rs.getTimestamp(9).toInstant(),rs.getLong(10),rs.getString(11),rs.getString(12)),transferId,idempotencyKey);
+        if (!existing.isEmpty()) {
+            OwnerClaimRow row=existing.get(0);
+            if (!row.matches(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,requestedKeyId,kind,payloadHash,payloadId,expiresAt,amountMinor,currency,reference)) throw new OwnerClaimConflictException();
+            return row.result(true);
+        }
+        var rejected=ownerClaimRejections(transferId,idempotencyKey);
+        if (!rejected.isEmpty()) {
+            OwnerClaimRejectionRow row=rejected.get(0);
+            if (!row.matches(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,requestedKeyId,kind,payloadHash,payloadId,expiresAt,amountMinor,currency,reference)) throw new OwnerClaimConflictException();
+            return row.result(true);
+        }
+        UUID keyId; long storedAmount; String storedReference; Instant storedExpiry; boolean expiredDynamic=false;
+        if ("STATIC".equals(kind)) {
+            var rows=jdbc.query("SELECT key_id FROM public_cholokey_qr_static WHERE payload_hash=? FOR SHARE",(rs,row)->rs.getObject(1,UUID.class),payloadHash);
+            if (rows.isEmpty()) throw new IllegalArgumentException("QR propietario no encontrado");
+            keyId=rows.get(0); storedAmount=amountMinor; storedReference=null; storedExpiry=null;
+        } else {
+            if (payloadId == null || expiresAt == null || reference == null || reference.isBlank()) throw new IllegalArgumentException("identidad QR dinámica incompleta");
+            var rows=jdbc.query("SELECT key_id,amount_minor,reference,expires_at,consumed_by_idempotency_key FROM public_cholokey_qr_dynamic WHERE payload_id=? AND payload_hash=? FOR UPDATE",
+                    (rs,row)->new Object[]{rs.getObject(1,UUID.class),rs.getLong(2),rs.getString(3),rs.getTimestamp(4).toInstant(),rs.getString(5)},payloadId,payloadHash);
+            if (rows.isEmpty()) throw new IllegalArgumentException("QR propietario no encontrado");
+            Object[] row=rows.get(0); keyId=(UUID)row[0]; storedAmount=(Long)row[1]; storedReference=(String)row[2]; storedExpiry=(Instant)row[3];
+            if (row[4] != null) throw new OwnerClaimConflictException();
+            if (!storedExpiry.equals(expiresAt)) throw new OwnerClaimConflictException();
+            expiredDynamic=!storedExpiry.isAfter(Instant.now());
+        }
+        var key=directory.get(keyId);
+        if (key == null || !requestedKeyId.equals(keyId) || (!expiredDynamic && !"ACTIVE".equals(key.status())) || !destinationParticipantId.equals(key.participantId()) || !destinationAccountId.toString().equals(key.accountRef())
+                || storedAmount != amountMinor || !java.util.Objects.equals(storedReference,reference) || (storedExpiry == null ? expiresAt != null : !storedExpiry.equals(expiresAt)))
+            throw new SecurityException("claim QR no pertenece al banco propietario");
+        if (expiredDynamic) {
+            UUID decisionId=stableUuid("qr-owner-expiry:"+transferId+":"+idempotencyKey+":"+payloadHash);
+            String authorizationReference="qr-owner-expired:"+decisionId;
+            int inserted=jdbc.update("INSERT INTO qr_owner_claim_rejection(transfer_id,idempotency_key,destination_participant_id,destination_account_id,key_id,kind,payload_hash,payload_id,expires_at,amount_minor,currency,reference,decision_id,authorization_reference) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,java.sql.Timestamp.from(storedExpiry),storedAmount,currency,storedReference,decisionId,authorizationReference);
+            if (inserted==0) {
+                var concurrent=ownerClaimRejections(transferId,idempotencyKey);
+                if (concurrent.isEmpty()) throw new OwnerClaimConflictException();
+                OwnerClaimRejectionRow row=concurrent.get(0);
+                if (!row.matches(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,requestedKeyId,kind,payloadHash,payloadId,expiresAt,amountMinor,currency,reference)) throw new OwnerClaimConflictException();
+                return row.result(true);
+            }
+            return new CholoKeyService.OwnerClaim(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,storedExpiry,storedAmount,currency,storedReference,false,"REJECTED_TERMINAL_EVIDENCE",decisionId,authorizationReference);
+        }
+        try {
+            jdbc.update("INSERT INTO qr_owner_claim(transfer_id,idempotency_key,destination_participant_id,destination_account_id,key_id,kind,payload_hash,payload_id,expires_at,amount_minor,currency,reference) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,storedExpiry==null?null:java.sql.Timestamp.from(storedExpiry),storedAmount,currency,storedReference);
+            if ("DYNAMIC".equals(kind) && jdbc.update("UPDATE public_cholokey_qr_dynamic SET consumed_at=CURRENT_TIMESTAMP, consumed_by_idempotency_key=? WHERE payload_id=? AND consumed_at IS NULL",idempotencyKey,payloadId) != 1) throw new OwnerClaimConflictException();
+        } catch (org.springframework.dao.DuplicateKeyException conflict) { throw new OwnerClaimConflictException(); }
+        return new CholoKeyService.OwnerClaim(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,storedExpiry,storedAmount,currency,storedReference,false);
+    }
+    private boolean ownerCredentialMatches(String provided) {
+        if (qrOwnerClaimToken.isBlank() || provided == null) return false;
+        return MessageDigest.isEqual(provided.getBytes(StandardCharsets.UTF_8), qrOwnerClaimToken.getBytes(StandardCharsets.UTF_8));
+    }
+    private List<OwnerClaimRejectionRow> ownerClaimRejections(UUID transferId,String idempotencyKey) {
+        return jdbc.query("SELECT transfer_id,idempotency_key,destination_participant_id,destination_account_id,key_id,kind,payload_hash,payload_id,expires_at,amount_minor,currency,reference,decision_id,authorization_reference FROM qr_owner_claim_rejection WHERE transfer_id=? OR idempotency_key=? ORDER BY transfer_id FOR UPDATE",
+                (rs,row)->new OwnerClaimRejectionRow(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,UUID.class),rs.getObject(4,UUID.class),rs.getObject(5,UUID.class),rs.getString(6),rs.getString(7),rs.getObject(8,UUID.class),rs.getTimestamp(9).toInstant(),rs.getLong(10),rs.getString(11),rs.getString(12),rs.getObject(13,UUID.class),rs.getString(14)),transferId,idempotencyKey);
+    }
+
+    private record OwnerClaimRow(UUID transferId,String idempotencyKey,UUID destinationParticipantId,UUID destinationAccountId,UUID keyId,String kind,String payloadHash,UUID payloadId,Instant expiresAt,long amountMinor,String currency,String reference) {
+        boolean matches(UUID t,String i,UUID dp,UUID da,UUID k,String qk,String ph,UUID pi,Instant ex,long a,String c,String r){return transferId.equals(t)&&idempotencyKey.equals(i)&&destinationParticipantId.equals(dp)&&destinationAccountId.equals(da)&&keyId.equals(k)&&kind.equals(qk)&&payloadHash.equals(ph)&&java.util.Objects.equals(payloadId,pi)&&java.util.Objects.equals(expiresAt,ex)&&amountMinor==a&&currency.equals(c)&&java.util.Objects.equals(reference,r);}
+        CholoKeyService.OwnerClaim result(boolean replay){return new CholoKeyService.OwnerClaim(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,expiresAt,amountMinor,currency,reference,replay);}
+    }
+    private record OwnerClaimRejectionRow(UUID transferId,String idempotencyKey,UUID destinationParticipantId,UUID destinationAccountId,UUID keyId,String kind,String payloadHash,UUID payloadId,Instant expiresAt,long amountMinor,String currency,String reference,UUID decisionId,String authorizationReference) {
+        boolean matches(UUID t,String i,UUID dp,UUID da,UUID k,String qk,String ph,UUID pi,Instant ex,long a,String c,String r){return transferId.equals(t)&&idempotencyKey.equals(i)&&destinationParticipantId.equals(dp)&&destinationAccountId.equals(da)&&keyId.equals(k)&&kind.equals(qk)&&payloadHash.equals(ph)&&java.util.Objects.equals(payloadId,pi)&&java.util.Objects.equals(expiresAt,ex)&&amountMinor==a&&currency.equals(c)&&java.util.Objects.equals(reference,r);}
+        CholoKeyService.OwnerClaim result(boolean replay){return new CholoKeyService.OwnerClaim(transferId,idempotencyKey,destinationParticipantId,destinationAccountId,keyId,kind,payloadHash,payloadId,expiresAt,amountMinor,currency,reference,replay,"REJECTED_TERMINAL_EVIDENCE",decisionId,authorizationReference);}
+    }
+    public static final class OwnerClaimConflictException extends IllegalStateException { }
 
     @Override @Transactional public Verification verifyQr(String payload) { try { if(payload==null||!payload.startsWith("cholokey.qr.v1.")) return new Verification(false,"payload_no_reconocido",null,0,null,null); JsonNode n=mapper.readTree(Base64.getUrlDecoder().decode(payload.substring(15))); UUID id=UUID.fromString(n.get("key_id").asText()); var key=directory.get(id); if(!"ACTIVE".equals(key.status())) return new Verification(false,"key_not_active",id,0,null,null); if(!"DYNAMIC".equals(n.get("kind").asText())) { Integer known=jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=? AND key_id=?",Integer.class,hash(payload),id); return known != null && known == 1 ? new Verification(true,"static_synthetic",id,0,null,null) : new Verification(false,"payload_no_reconocido",id,0,null,null); } UUID pid=UUID.fromString(n.get("payload_id").asText()); Instant exp=Instant.parse(n.get("expires_at").asText()); if(!exp.isAfter(Instant.now())) return new Verification(false,"payload_expirado",id,0,null,exp); Integer available=jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND payload_hash=? AND consumed_at IS NULL AND expires_at>CURRENT_TIMESTAMP",Integer.class,pid,hash(payload)); if(available==null||available!=1) return new Verification(false,"payload_repetido",id,0,null,exp); return new Verification(true,"dynamic_synthetic",id,n.get("amount_minor").asLong(),n.get("reference").asText(),exp); } catch(Exception e){ return new Verification(false,"payload_no_reconocido",null,0,null,null); } }
     private record ParsedQr(String kind, UUID payloadId, UUID keyId, long amountMinor, String reference, Instant expiresAt) {}

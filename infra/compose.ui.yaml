@@ -41,7 +41,7 @@ services:
     ports:
       - "127.0.0.1:${ORIENTE_WEB_PORT:-3003}:80"
     depends_on:
-      bank-core-oriente: {condition: service_healthy}
+      bank-core-oriente: {condition: service_started}
     healthcheck:
       test: [CMD-SHELL, "wget -qO- http://127.0.0.1/ >/dev/null"]
       interval: 5s

@@ -1,0 +1,5 @@
+# Optional local-wallet overlay. The base stack keeps all bank APIs private.
+services:
+  bank-core:
+    ports:
+      - "127.0.0.1:${COSTA_BANK_CORE_PORT:-8081}:8080"

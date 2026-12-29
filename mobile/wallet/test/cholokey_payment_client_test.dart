@@ -89,6 +89,106 @@ void main() {
     expect(result.reference, 'pedido-1');
   });
 
+  test('accepts local completion with journal evidence and no interbank event', () {
+    final result = QrPaymentResult.fromJson({
+      'transfer_id': '22222222-2222-4222-8222-222222222222',
+      'state': 'COMPLETED',
+      'journal_id': '44444444-4444-4444-8444-444444444444',
+      'amount_minor': 250,
+      'currency': 'USD',
+    });
+
+    expect(result.isLocalCompleted, isTrue);
+    expect(result.eventId, isNull);
+  });
+
+  test('does not classify interbank completion with an event as local', () {
+    final result = QrPaymentResult.fromJson({
+      'transfer_id': '22222222-2222-4222-8222-222222222222',
+      'event_id': '33333333-3333-4333-8333-333333333333',
+      'state': 'COMPLETED',
+      'journal_id': '44444444-4444-4444-8444-444444444444',
+      'amount_minor': 250,
+      'currency': 'USD',
+    });
+
+    expect(result.isLocalCompleted, isFalse);
+  });
+
+  test('rejects a completed response without local journal evidence', () async {
+    final transport = FakePaymentTransport(WalletHttpResponse(200, jsonEncode({
+      'transfer_id': '22222222-2222-4222-8222-222222222222',
+      'event_id': '33333333-3333-4333-8333-333333333333',
+      'state': 'COMPLETED',
+      'amount_minor': 250,
+      'currency': 'USD',
+    })));
+    final client = HttpCholoKeyPaymentsClient(
+      baseUri: Uri.parse('http://127.0.0.1:3001'),
+      transport: transport,
+    );
+
+    await expectLater(
+      client.payQr(
+        customerToken: 'customer-token',
+        sourceAccountId: '11111111-1111-4111-8111-111111111111',
+        payload: 'cholokey.qr.v1.payload',
+        idempotencyKey: 'wallet-qr-1',
+        amountMinor: 250,
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('rejects a nonpositive supplied amount before making the request', () async {
+    final transport = FakePaymentTransport(WalletHttpResponse(202, jsonEncode({
+      'transfer_id': 'transfer-1',
+      'event_id': 'event-1',
+      'state': 'PENDING',
+      'amount_minor': 250,
+      'currency': 'USD',
+    })));
+    final client = HttpCholoKeyPaymentsClient(
+      baseUri: Uri.parse('http://127.0.0.1:3001'),
+      transport: transport,
+    );
+
+    await expectLater(
+      client.payQr(
+        customerToken: 'customer-token',
+        sourceAccountId: '11111111-1111-4111-8111-111111111111',
+        payload: 'cholokey.qr.v1.payload',
+        idempotencyKey: 'wallet-qr-amount',
+        amountMinor: 0,
+      ),
+      throwsArgumentError,
+    );
+    expect(transport.method, isNull);
+  });
+
+  test('validates amount and currency in a pending response', () {
+    expect(
+      () => QrPaymentResult.fromJson({
+        'transfer_id': 'transfer-1',
+        'event_id': 'event-1',
+        'state': 'PENDING',
+        'amount_minor': 0,
+        'currency': 'USD',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => QrPaymentResult.fromJson({
+        'transfer_id': 'transfer-1',
+        'event_id': 'event-1',
+        'state': 'PENDING',
+        'amount_minor': 250,
+        'currency': 'EUR',
+      }),
+      throwsFormatException,
+    );
+  });
+
   test('rejects an empty customer token and preserves HTTP failures', () async {
     final transport = FakePaymentTransport(const WalletHttpResponse(503, 'proxy unavailable'));
     final client = HttpCholoKeyPaymentsClient(

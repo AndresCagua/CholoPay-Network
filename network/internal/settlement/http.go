@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/cholopay/network/internal/instruction"
 	"github.com/google/uuid"
 	"net/http"
 	"os"
@@ -55,6 +56,7 @@ type operatorAccountResponse struct {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/settlements", h.create)
 	mux.HandleFunc("GET /internal/v1/settlements/{transfer_id}/evidence", h.getQRSettlementEvidence)
+	mux.HandleFunc("POST /internal/v1/settlements/{transfer_id}/capture-evidence", h.recordQRCaptureEvidence)
 	mux.HandleFunc("POST /internal/v1/operator/settlement-accounts", h.createOperatorAccount)
 	mux.HandleFunc("GET /internal/v1/operator/settlement-accounts/{participant_id}", h.getOperatorAccount)
 	mux.HandleFunc("GET /internal/v1/operator/participants/{participant_id}/settlement-history", h.getSettlementHistory)
@@ -64,6 +66,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 type qrSettlementEvidence struct {
+	ProtocolVersion          string    `json:"protocol_version"`
 	TransferID               string    `json:"transfer_id"`
 	State                    string    `json:"state"`
 	SourceParticipantID      string    `json:"source_participant_id"`
@@ -74,10 +77,64 @@ type qrSettlementEvidence struct {
 	AmountMinor              int64     `json:"amount_minor"`
 	Currency                 string    `json:"currency"`
 	PaymentFingerprint       string    `json:"payment_fingerprint"`
-	JournalID                string    `json:"journal_id"`
-	RequestHash              string    `json:"request_hash"`
-	JournalCreatedAt         time.Time `json:"journal_created_at"`
+	ClaimDigest              string    `json:"claim_digest"`
+	InstructionRequestHash   string    `json:"instruction_request_hash"`
+	CorrelationID            string    `json:"correlation_id"`
+	RequestHash              string    `json:"request_hash,omitempty"`
+	EvidenceHash             string    `json:"evidence_hash"`
+	JournalID                string    `json:"journal_id,omitempty"`
+	DecisionID               string    `json:"decision_id,omitempty"`
+	DecisionSource           string    `json:"decision_source,omitempty"`
+	AuthorizationReference   string    `json:"authorization_reference,omitempty"`
+	JournalCreatedAt         time.Time `json:"journal_created_at,omitempty"`
 	PayerCapture             string    `json:"payer_capture"`
+	QRKind                   string    `json:"qr_kind,omitempty"`
+	QRPayloadHash            string    `json:"qr_payload_hash,omitempty"`
+	QRKeyID                  string    `json:"qr_key_id,omitempty"`
+	QRPayloadID              string    `json:"qr_payload_id,omitempty"`
+	QRExpiresAt              string    `json:"qr_expires_at,omitempty"`
+	QRReference              string    `json:"qr_reference,omitempty"`
+}
+
+func (h *Handler) recordQRCaptureEvidence(w http.ResponseWriter, r *http.Request) {
+	transferID, err := uuid.Parse(r.PathValue("transfer_id"))
+	if err != nil || transferID == uuid.Nil {
+		http.Error(w, "transfer_id inválido", http.StatusBadRequest)
+		return
+	}
+	var request qrCaptureEvidenceRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || request.TransferID != transferID || request.ProtocolVersion != "p22-qr-v1" || request.SourceParticipantID == uuid.Nil || request.SourceAccountID == uuid.Nil || request.DestinationParticipantID == uuid.Nil || request.DestinationAccountID == uuid.Nil || request.ClearingAccountID == uuid.Nil || request.AmountMinor <= 0 || request.Currency != "USD" || !qrFingerprintPattern.MatchString(request.PaymentFingerprint) || !qrFingerprintPattern.MatchString(request.ClaimDigest) || !qrFingerprintPattern.MatchString(request.InstructionRequestHash) || request.CorrelationID == uuid.Nil || request.ReservationID == uuid.Nil || request.PayerBankJournalID == uuid.Nil || request.CaptureID == uuid.Nil {
+		http.Error(w, "evidencia de captura inválida", http.StatusBadRequest)
+		return
+	}
+	if !instruction.QRParticipantAuthorized(r, request.SourceParticipantID) {
+		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
+		return
+	}
+	if h.store == nil || h.store.db == nil {
+		http.Error(w, "evidencia no disponible", http.StatusServiceUnavailable)
+		return
+	}
+	evidence, replay, err := h.store.RecordQRCapture(r.Context(), request)
+	if errors.Is(err, ErrQRCaptureNotEligible) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if errors.Is(err, ErrQRCaptureConflict) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, "no se pudo persistir la evidencia de captura", http.StatusServiceUnavailable)
+		return
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, evidence)
 }
 
 func (h *Handler) getQRSettlementEvidence(w http.ResponseWriter, r *http.Request) {
@@ -113,24 +170,13 @@ func authenticatedQRParticipant(r *http.Request) (uuid.UUID, bool) {
 	if json.Unmarshal([]byte(os.Getenv("QR_INSTRUCTION_PARTICIPANT_TOKENS")), &tokens) != nil || len(tokens) == 0 {
 		return uuid.Nil, false
 	}
-	header := r.Header.Get("Authorization")
-	if !strings.HasPrefix(header, "Bearer ") {
-		return uuid.Nil, false
-	}
-	provided := strings.TrimPrefix(header, "Bearer ")
 	matched := uuid.Nil
 	valid := 0
-	seen := make(map[string]bool, len(tokens))
-	for id, expected := range tokens {
+	for id := range tokens {
 		participant, err := uuid.Parse(id)
-		if err != nil || participant.String() != id || participant == uuid.Nil || len(expected) < 16 || seen[expected] {
-			return uuid.Nil, false
-		}
-		seen[expected] = true
-		comparison := subtle.ConstantTimeCompare([]byte(expected), []byte(provided))
-		valid |= comparison
-		if comparison == 1 {
+		if err == nil && participant != uuid.Nil && instruction.QRParticipantAuthorized(r, participant) {
 			matched = participant
+			valid++
 		}
 	}
 	return matched, valid == 1
