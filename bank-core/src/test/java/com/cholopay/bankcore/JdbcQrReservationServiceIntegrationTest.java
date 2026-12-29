@@ -189,6 +189,75 @@ class JdbcQrReservationServiceIntegrationTest {
     }
 
     @Test
+    void workerRecoveryReplaysConfirmedOperationWithDifferentKeyOnlyForExactEvidenceIdentity() {
+        UUID transferId = UUID.randomUUID();
+        String fingerprint = "f".repeat(64);
+        reserve(transferId, 125, fingerprint, "public-qr:durable-key");
+        UUID centralJournalId = UUID.randomUUID();
+        String evidenceHash = "c".repeat(64);
+
+        JdbcQrReservationService.LifecycleResult first = reservations.capture(PARTICIPANT, SOURCE_PARTICIPANT,
+                transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                fingerprint, "http-raw-key", "SETTLED_JOURNAL_COMMITTED", centralJournalId, centralJournalId, evidenceHash);
+        JdbcQrReservationService.LifecycleResult replay = reservations.captureWorkerRecovery(PARTICIPANT, SOURCE_PARTICIPANT,
+                transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                fingerprint, "worker-recovery-key", "SETTLED_JOURNAL_COMMITTED", centralJournalId, centralJournalId, evidenceHash);
+
+        assertFalse(first.replayed());
+        assertTrue(replay.replayed());
+        assertEquals(first.operationId(), replay.operationId());
+        assertEquals(first.reservationId(), replay.reservationId());
+        assertEquals(first.journalId(), replay.journalId());
+        assertEquals(375, postedBalance());
+        assertEquals(375, availableBalance());
+
+        assertThrows(JdbcQrReservationService.IdempotencyConflictException.class,
+                () -> reservations.capture(PARTICIPANT, SOURCE_PARTICIPANT,
+                        transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                        fingerprint, "different-http-key", "SETTLED_JOURNAL_COMMITTED", centralJournalId, centralJournalId, evidenceHash));
+        assertThrows(JdbcQrReservationService.IdempotencyConflictException.class,
+                () -> reservations.captureWorkerRecovery(PARTICIPANT, SOURCE_PARTICIPANT,
+                        transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                        fingerprint, "changed-evidence-key", "SETTLED_JOURNAL_COMMITTED", centralJournalId, centralJournalId, "d".repeat(64)));
+        assertEquals(375, postedBalance());
+        assertEquals(375, availableBalance());
+    }
+
+    @Test
+    void workerRecoveryReplaysReleaseWithDifferentKeyOnlyForExactEvidenceIdentity() {
+        UUID transferId = UUID.randomUUID();
+        String fingerprint = "9".repeat(64);
+        reserve(transferId, 125, fingerprint, "public-qr:release-key");
+        UUID terminalDecisionId = UUID.randomUUID();
+        String evidenceHash = "b".repeat(64);
+
+        JdbcQrReservationService.LifecycleResult first = reservations.release(PARTICIPANT, SOURCE_PARTICIPANT,
+                transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                fingerprint, "http-release-key", "REJECTED_TERMINAL_EVIDENCE", terminalDecisionId, null, evidenceHash);
+        JdbcQrReservationService.LifecycleResult replay = reservations.releaseWorkerRecovery(PARTICIPANT, SOURCE_PARTICIPANT,
+                transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                fingerprint, "worker-release-key", "REJECTED_TERMINAL_EVIDENCE", terminalDecisionId, null, evidenceHash);
+
+        assertFalse(first.replayed());
+        assertTrue(replay.replayed());
+        assertEquals(first.operationId(), replay.operationId());
+        assertEquals(first.reservationId(), replay.reservationId());
+        assertEquals(500, postedBalance());
+        assertEquals(500, availableBalance());
+
+        assertThrows(JdbcQrReservationService.IdempotencyConflictException.class,
+                () -> reservations.release(PARTICIPANT, SOURCE_PARTICIPANT,
+                        transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                        fingerprint, "different-http-release-key", "REJECTED_TERMINAL_EVIDENCE", terminalDecisionId, null, evidenceHash));
+        assertThrows(JdbcQrReservationService.IdempotencyConflictException.class,
+                () -> reservations.releaseWorkerRecovery(PARTICIPANT, SOURCE_PARTICIPANT,
+                        transferId, sourceAccountId, 125, "USD", JdbcQrReservationService.PROTOCOL_VERSION,
+                        fingerprint, "changed-decision-key", "REJECTED_TERMINAL_EVIDENCE", UUID.randomUUID(), null, evidenceHash));
+        assertEquals(500, postedBalance());
+        assertEquals(500, availableBalance());
+    }
+
+    @Test
     void releaseRequiresPersistedTerminalEvidenceAndCannotReleaseCapturedFunds() {
         UUID transferId = UUID.randomUUID();
         String fingerprint = "9".repeat(64);

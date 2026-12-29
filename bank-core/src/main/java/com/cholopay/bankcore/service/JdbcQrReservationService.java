@@ -54,7 +54,7 @@ public class JdbcQrReservationService {
                                    String evidenceHash) {
         return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
                 protocolVersion, paymentFingerprint, idempotencyKey, "CAPTURE", centralStatus,
-                evidenceReference, centralJournalId, evidenceHash);
+                evidenceReference, centralJournalId, evidenceHash, false);
     }
 
     /** Releases only an active reservation on authenticated terminal rejection evidence. */
@@ -66,14 +66,38 @@ public class JdbcQrReservationService {
                                    String evidenceHash) {
         return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
                 protocolVersion, paymentFingerprint, idempotencyKey, "RELEASE", centralStatus,
-                evidenceReference, centralJournalId, evidenceHash);
+                evidenceReference, centralJournalId, evidenceHash, false);
+    }
+
+    /** Worker-only terminal recovery. A different key is accepted only for an already-persisted operation
+     * whose complete economic and evidence request hash is identical. */
+    @Transactional
+    public LifecycleResult captureWorkerRecovery(String participantId, UUID sourceParticipantId, UUID transferId,
+                                   UUID sourceAccountId, long amountMinor, String currency,
+                                   String protocolVersion, String paymentFingerprint, String idempotencyKey,
+                                   String centralStatus, UUID evidenceReference, UUID centralJournalId,
+                                   String evidenceHash) {
+        return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
+                protocolVersion, paymentFingerprint, idempotencyKey, "CAPTURE", centralStatus,
+                evidenceReference, centralJournalId, evidenceHash, true);
+    }
+
+    @Transactional
+    public LifecycleResult releaseWorkerRecovery(String participantId, UUID sourceParticipantId, UUID transferId,
+                                   UUID sourceAccountId, long amountMinor, String currency,
+                                   String protocolVersion, String paymentFingerprint, String idempotencyKey,
+                                   String centralStatus, UUID evidenceReference, UUID centralJournalId,
+                                   String evidenceHash) {
+        return finish(participantId, sourceParticipantId, transferId, sourceAccountId, amountMinor, currency,
+                protocolVersion, paymentFingerprint, idempotencyKey, "RELEASE", centralStatus,
+                evidenceReference, centralJournalId, evidenceHash, true);
     }
 
     private LifecycleResult finish(String participantId, UUID sourceParticipantId, UUID transferId,
                                    UUID sourceAccountId, long amountMinor, String currency,
                                    String protocolVersion, String paymentFingerprint, String idempotencyKey,
                                    String operation, String centralStatus, UUID evidenceReference,
-                                   UUID centralJournalId, String evidenceHash) {
+                                   UUID centralJournalId, String evidenceHash, boolean workerRecovery) {
         validateRequest(participantId, sourceParticipantId, "authenticated-adapter", transferId, sourceAccountId, amountMinor,
                 currency, protocolVersion, paymentFingerprint, idempotencyKey);
         if (evidenceReference == null || evidenceHash == null || !evidenceHash.matches("[0-9a-f]{64}"))
@@ -84,17 +108,17 @@ public class JdbcQrReservationService {
         if ("RELEASE".equals(operation) && (!"REJECTED_TERMINAL_EVIDENCE".equals(centralStatus)
                 || centralJournalId != null))
             throw new IllegalArgumentException("release requires exact central terminal rejection evidence");
-        UUID clearingId = null;
-        if ("CAPTURE".equals(operation)) {
-            clearingId = requireInterbankClearingAccount(participantId, sourceAccountId);
-        }
         lockTransfer(transferId);
         StoredLifecycle existing = lifecycle(transferId, operation);
+        UUID clearingId = existing == null && "CAPTURE".equals(operation)
+                ? requireInterbankClearingAccount(participantId, sourceAccountId)
+                : existing == null ? null : existing.clearingAccountId();
         String requestHash = lifecycleHash(sourceParticipantId, transferId, sourceAccountId, amountMinor,
                 currency.toUpperCase(Locale.ROOT), protocolVersion, paymentFingerprint, operation,
                 centralStatus, evidenceReference, centralJournalId, evidenceHash, clearingId);
         if (existing != null) {
-            if (!existing.requestHash().equals(requestHash) || !existing.idempotencyKey().equals(idempotencyKey))
+            if (!existing.requestHash().equals(requestHash)
+                    || (!workerRecovery && !existing.idempotencyKey().equals(idempotencyKey)))
                 throw new IdempotencyConflictException();
             return new LifecycleResult(transferId, existing.reservationId(), operation, existing.operationId(), existing.journalId(), true);
         }
@@ -127,7 +151,7 @@ public class JdbcQrReservationService {
             if (debited != 1) throw new InsufficientFundsException();
             jdbc.update("UPDATE ledger_account SET posted_balance_minor = posted_balance_minor + ? WHERE id = ?", amountMinor, clearingId);
             jdbc.update("INSERT INTO journal(id,transaction_id,idempotency_key,correlation_id,request_hash) VALUES (?, ?, ?, ?, ?)",
-                    journalId, transferId, "qr-capture:" + idempotencyKey, UUID.randomUUID(), requestHash);
+                    journalId, transferId, "qr-capture:" + sha256(idempotencyKey), UUID.randomUUID(), requestHash);
             jdbc.update("INSERT INTO journal_entry(id,journal_id,account_id,amount_minor,direction,currency) VALUES (?, ?, ?, ?, 'DEBIT','USD'), (?, ?, ?, ?, 'CREDIT','USD')",
                     UUID.randomUUID(), journalId, sourceAccountId, amountMinor, UUID.randomUUID(), journalId, clearingId, amountMinor);
         } else {
@@ -148,8 +172,8 @@ public class JdbcQrReservationService {
     }
 
     private StoredLifecycle lifecycle(UUID transferId, String operation) {
-        List<StoredLifecycle> rows = jdbc.query("SELECT id, reservation_id, idempotency_key, request_hash, bank_journal_id FROM qr_reservation_operation WHERE transfer_id = ? AND operation_type = ?",
-                (rs, row) -> new StoredLifecycle(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class)), transferId, operation);
+        List<StoredLifecycle> rows = jdbc.query("SELECT id, reservation_id, idempotency_key, request_hash, bank_journal_id, clearing_account_id FROM qr_reservation_operation WHERE transfer_id = ? AND operation_type = ?",
+                (rs, row) -> new StoredLifecycle(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), rs.getObject(5, UUID.class), rs.getObject(6, UUID.class)), transferId, operation);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -166,7 +190,7 @@ public class JdbcQrReservationService {
         catch (Exception e) { throw new IllegalStateException("could not hash QR lifecycle identity", e); }
     }
 
-    private record StoredLifecycle(UUID operationId, UUID reservationId, String idempotencyKey, String requestHash, UUID journalId) { }
+    private record StoredLifecycle(UUID operationId, UUID reservationId, String idempotencyKey, String requestHash, UUID journalId, UUID clearingAccountId) { }
     public record LifecycleResult(UUID transferId, UUID reservationId, String operation, UUID operationId, UUID journalId, boolean replayed) { }
     public static final class LifecycleConflictException extends RuntimeException { }
 
@@ -178,6 +202,7 @@ public class JdbcQrReservationService {
         validateRequest(participantId, sourceParticipantId, customerToken, transferId, sourceAccountId,
                 amountMinor, currency, protocolVersion, paymentFingerprint, idempotencyKey);
 
+        lockTransfer(transferId);
         String tokenHash = JdbcPublicAccountService.hashToken(customerToken);
         CustomerAccount account = ownedAccount(participantId, tokenHash, sourceAccountId);
         if (!"USD".equalsIgnoreCase(currency) || !account.currency().equalsIgnoreCase(currency)) {
@@ -186,7 +211,6 @@ public class JdbcQrReservationService {
         String requestHash = requestHash(sourceParticipantId, transferId, sourceAccountId, amountMinor,
                 currency.toUpperCase(Locale.ROOT), protocolVersion, paymentFingerprint);
 
-        lockTransfer(transferId);
         StoredReservation existing = storedReservation(transferId);
         if (existing != null) {
             if (!existing.customerId().equals(account.customerId())) {
