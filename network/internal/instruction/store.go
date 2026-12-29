@@ -114,7 +114,30 @@ func (s *Store) AdvanceQR(ctx context.Context, id, source uuid.UUID, next transf
 	if !linked || storedSource != source {
 		return errors.New("participante QR no autorizado")
 	}
+	var current transfer.State
+	if err = tx.QueryRowContext(ctx, "SELECT state FROM transfer_instruction WHERE transfer_id=$1", id).Scan(&current); err != nil {
+		return err
+	}
+	if qrTransitionAlreadyPassed(current, next) {
+		if err := validateQRCausationReplay(ctx, tx, id, next, causation); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	return s.advanceTx(ctx, tx, id, next, causation)
+}
+
+func qrTransitionAlreadyPassed(current, requested transfer.State) bool {
+	switch requested {
+	case transfer.Validating:
+		return current == transfer.FundsReserved || current == transfer.ReadyForSettlement || current == transfer.Settled || current == transfer.CreditPending || current == transfer.Completed
+	case transfer.FundsReserved:
+		return current == transfer.ReadyForSettlement || current == transfer.Settled || current == transfer.CreditPending || current == transfer.Completed
+	case transfer.ReadyForSettlement:
+		return current == transfer.Settled || current == transfer.CreditPending || current == transfer.Completed
+	default:
+		return false
+	}
 }
 
 func (s *Store) Advance(ctx context.Context, id uuid.UUID, next transfer.State, causation uuid.UUID) error {
@@ -147,6 +170,12 @@ func (s *Store) advanceTx(ctx context.Context, tx *sql.Tx, id uuid.UUID, next tr
 		return ErrQRTerminalTooLate
 	}
 	if current == next {
+		if qrLinked {
+			if err := validateQRCausationReplay(ctx, tx, id, next, causation); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
 		var previous uuid.UUID
 		if err = tx.QueryRowContext(ctx, "SELECT causation_id FROM transfer_instruction WHERE transfer_id=$1", id).Scan(&previous); err != nil {
 			return err
@@ -162,8 +191,31 @@ func (s *Store) advanceTx(ctx context.Context, tx *sql.Tx, id uuid.UUID, next tr
 	if _, err = tx.ExecContext(ctx, "UPDATE transfer_instruction SET state=$1,causation_id=$2,updated_at=CURRENT_TIMESTAMP WHERE transfer_id=$3", next, causation, id); err != nil {
 		return err
 	}
+	if qrLinked {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO qr_transition_causation (transfer_id, state, causation_id) VALUES ($1,$2,$3)`, id, next, causation); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
+func validateQRCausationReplay(ctx context.Context, tx *sql.Tx, id uuid.UUID, next transfer.State, causation uuid.UUID) error {
+	var recorded uuid.UUID
+	err := tx.QueryRowContext(ctx, `SELECT causation_id FROM qr_transition_causation WHERE transfer_id=$1 AND state=$2`, id, next).Scan(&recorded)
+	if err == sql.ErrNoRows {
+		// Pre-V17 rows only retained the latest causation, so their older
+		// transition history cannot be reconstructed. Preserve their legacy
+		// no-op replay behavior rather than inventing an identity.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if recorded != causation {
+		return errors.New("la transición ya fue aplicada con otra causación")
+	}
+	return nil
+}
+
 func (s *Store) Get(ctx context.Context, id uuid.UUID) (Instruction, error) {
 	var result Instruction
 	err := s.db.QueryRowContext(ctx, "SELECT transfer_id,idempotency_key,request_hash,source_participant_id,destination_participant_id,destination_account_id,clearing_account_id,amount_minor,currency,state,schema_version,correlation_id,causation_id FROM transfer_instruction WHERE transfer_id=$1", id).Scan(&result.TransferID, &result.IdempotencyKey, &result.RequestHash, &result.SourceParticipantID, &result.DestinationParticipantID, &result.DestinationAccountID, &result.ClearingAccountID, &result.AmountMinor, &result.Currency, &result.State, &result.SchemaVersion, &result.CorrelationID, &result.CausationID)

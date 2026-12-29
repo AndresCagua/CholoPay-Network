@@ -38,6 +38,21 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("upgrade transfer_instruction: %w", err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS qr_transition_causation (
+		transfer_id UUID NOT NULL REFERENCES transfer_instruction(transfer_id),
+		state VARCHAR(40) NOT NULL,
+		causation_id UUID NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (transfer_id, state)
+	)`); err != nil {
+		return fmt.Errorf("create QR transition causation: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE OR REPLACE FUNCTION reject_qr_transition_causation_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'qr transition causation is append-only'; END $$`); err != nil {
+		return fmt.Errorf("create QR transition causation immutability function: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='qr_transition_causation_immutable' AND tgrelid='qr_transition_causation'::regclass AND NOT tgisinternal) THEN EXECUTE 'CREATE TRIGGER qr_transition_causation_immutable BEFORE UPDATE OR DELETE ON qr_transition_causation FOR EACH ROW EXECUTE FUNCTION reject_qr_transition_causation_mutation()'; END IF; END $$`); err != nil {
+		return fmt.Errorf("create QR transition causation immutability trigger: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS qr_source_binding (
 		transfer_id UUID PRIMARY KEY,
 		idempotency_key VARCHAR(160) NOT NULL UNIQUE,
