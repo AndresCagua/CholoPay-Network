@@ -27,6 +27,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.doThrow;
@@ -126,6 +127,85 @@ class QrInterbankRecoveryIntegrationTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'", Integer.class, f.transfer));
         verify(network, never()).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void durableOwnerExpiryDecisionReleasesOnlyAfterMatchingNetworkEvidence() throws Exception {
+        Instant expiry=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS).minusSeconds(1);
+        Fixture f=dynamicFixture(expiry);
+        UUID decision=UUID.randomUUID();
+        String authorizationReference="qr-owner-expired:"+decision;
+        doAnswer(invocation -> {
+            ObjectNode claim=(ObjectNode)ownerClaim(invocation.getArgument(0));
+            claim.put("status","REJECTED_TERMINAL_EVIDENCE");
+            claim.put("decisionId",decision.toString());
+            claim.put("authorizationReference",authorizationReference);
+            return claim;
+        }).when(owner).claim(any());
+        ObjectNode evidence=(ObjectNode)evidence(f,"REJECTED_TERMINAL_EVIDENCE",null,decision);
+        evidence.put("decision_source","QR_OWNER_EXPIRY");
+        evidence.put("authorization_reference",authorizationReference);
+        refreshEvidenceHash(evidence);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).validating(any());
+
+        recovery.recoverOnce();
+
+        assertEquals("RELEASED",status(f.transfer));
+        assertEquals(0L,balance(f.source,"reserved_balance_minor"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?",Integer.class,f.transfer));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'",Integer.class,f.transfer));
+        InOrder order=inOrder(network,owner);
+        order.verify(network).claim(any());
+        order.verify(network).link(any());
+        order.verify(network).validating(any());
+        order.verify(owner).claim(any());
+        order.verify(network).evidence(any());
+        verify(network,never()).fundsReserved(any());
+        verify(network,never()).ready(any());
+        verify(network,never()).captureEvidence(any(),any(),any(),any(),any());
+    }
+
+    @Test void ownerRejectionStatusAloneCannotReleaseWithoutMatchingNetworkEvidence() throws Exception {
+        Instant expiry=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS).minusSeconds(1);
+        Fixture f=dynamicFixture(expiry);
+        UUID decision=UUID.randomUUID();
+        String authorizationReference="qr-owner-expired:"+decision;
+        doAnswer(invocation -> {
+            ObjectNode claim=(ObjectNode)ownerClaim(invocation.getArgument(0));
+            claim.put("status","REJECTED_TERMINAL_EVIDENCE");
+            claim.put("decisionId",decision.toString());
+            claim.put("authorizationReference",authorizationReference);
+            return claim;
+        }).when(owner).claim(any());
+        ObjectNode evidence=(ObjectNode)evidence(f,"REJECTED_TERMINAL_EVIDENCE",null,decision);
+        evidence.put("decision_source","NETWORK_ON_REQUEST");
+        evidence.put("authorization_reference",authorizationReference);
+        refreshEvidenceHash(evidence);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).validating(any());
+
+        recovery.recoverOnce();
+
+        assertEquals("RECONCILIATION_REQUIRED",status(f.transfer));
+        assertEquals(250L,balance(f.source,"reserved_balance_minor"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'",Integer.class,f.transfer));
+    }
+
+    @Test void ownerClaimTransportFailureCannotReleaseReservation() {
+        Fixture f=fixture();
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).validating(any());
+        doThrow(new RuntimeException("owner connection timed out")).when(owner).claim(any());
+
+        recovery.recoverOnce();
+
+        assertEquals("PENDING",status(f.transfer));
+        assertEquals(250L,balance(f.source,"reserved_balance_minor"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='RELEASE'",Integer.class,f.transfer));
+        verify(network,never()).fundsReserved(any());
+        verify(network,never()).ready(any());
     }
 
     @Test void settledEvidenceAfterUncertainReadyStillCaptures() throws Exception {
@@ -252,6 +332,7 @@ class QrInterbankRecoveryIntegrationTest {
     }
     private JsonNode ownerClaim(JdbcQrInterbankWorkRepository.LeasedWork work) {
         ObjectNode claim = mapper.createObjectNode();
+        claim.put("status", "CLAIMED");
         claim.put("transferId", work.transferId().toString()); claim.put("idempotencyKey", work.idempotencyKey());
         claim.put("destinationParticipantId", work.destinationParticipantId().toString());
         claim.put("destinationAccountId", work.destinationAccountId().toString()); claim.put("keyId", work.qrKeyId().toString());
@@ -261,6 +342,11 @@ class QrInterbankRecoveryIntegrationTest {
         if (work.qrExpiresAt() != null) claim.put("expiresAt", work.qrExpiresAt().toString());
         claim.put("amountMinor", work.amountMinor()); claim.put("currency", work.currency());
         return claim;
+    }
+    private void refreshEvidenceHash(ObjectNode evidence) throws Exception {
+        evidence.remove("evidence_hash");
+        byte[] digest=MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(evidence));
+        evidence.put("evidence_hash",HexFormat.of().formatHex(digest));
     }
     private String digest(String value) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));

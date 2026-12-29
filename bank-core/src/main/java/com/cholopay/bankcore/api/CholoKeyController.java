@@ -1,6 +1,7 @@
 package com.cholopay.bankcore.api;
 
 import com.cholopay.bankcore.service.CholoKeyService;
+import com.cholopay.bankcore.service.QrInterbankNetworkClient;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -19,8 +20,8 @@ import java.util.UUID;
 @RequestMapping("/v1")
 public class CholoKeyController {
     private static final Logger log = LoggerFactory.getLogger(CholoKeyController.class);
-    private final CholoKeyService service; private final String participant; private final UUID participantUuid; private final UUID network; private final String bankToken; private final String qrOwnerClaimToken;
-    public CholoKeyController(CholoKeyService service,@Value("${cholopay.participant-id:}") String participant,@Value("${PARTICIPANT_UUID:}") String participantUuid,@Value("${NETWORK_ID:}") String network,@Value("${BANK_API_TOKEN:}") String bankToken,@Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken){this.service=service;this.participant=participant;this.participantUuid=parse(participantUuid);this.network=parse(network);this.bankToken=bankToken;this.qrOwnerClaimToken=qrOwnerClaimToken;}
+    private final CholoKeyService service; private final QrInterbankNetworkClient qrNetwork; private final String participant; private final UUID participantUuid; private final UUID network; private final String bankToken; private final String qrOwnerClaimToken;
+    public CholoKeyController(CholoKeyService service, QrInterbankNetworkClient qrNetwork,@Value("${cholopay.participant-id:}") String participant,@Value("${PARTICIPANT_UUID:}") String participantUuid,@Value("${NETWORK_ID:}") String network,@Value("${BANK_API_TOKEN:}") String bankToken,@Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken){this.service=service;this.qrNetwork=qrNetwork;this.participant=participant;this.participantUuid=parse(participantUuid);this.network=parse(network);this.bankToken=bankToken;this.qrOwnerClaimToken=qrOwnerClaimToken;}
     private UUID parse(String value){try{return value==null||value.isBlank()?null:UUID.fromString(value);}catch(Exception e){return null;}}
     @PostMapping("/keys") public ResponseEntity<?> create(@RequestHeader(value="Authorization",required=false) String auth,@RequestHeader(value="Idempotency-Key",required=false) String idem,@RequestBody CreateRequest r){if(!configured())return problem(503,"configuration_missing","la configuración bancaria no está disponible"); if(auth==null||!auth.startsWith("Bearer ")||auth.length()<8)return problem(401,"unauthorized","la autorización del cliente no es válida"); if(r==null||r.accountId()==null||r.keyType()==null||r.keyValue()==null||idem==null||idem.isBlank())return problem(400,"invalid_request","la cuenta, clave e idempotencia son obligatorias"); try{return ResponseEntity.status(201).body(service.create(participant,participantUuid,network,customerToken(auth),r.accountId(),r.keyType(),r.keyValue(),r.accountKind(),idem));}catch(SecurityException e){return problem(401,"unauthorized","la autorización del cliente no es válida");}catch(IllegalArgumentException e){return problem(400,"invalid_request",e.getMessage());}catch(Exception e){return problem(409,"key_unavailable","la clave no está disponible");}}
     @GetMapping("/keys/{keyId}") public ResponseEntity<?> get(@RequestHeader(value="Authorization",required=false) String auth,@PathVariable UUID keyId){try{return ResponseEntity.ok(service.get(participant,participantUuid,customerToken(auth),keyId));}catch(SecurityException e){return problem(404,"key_not_found","la clave no está disponible");}catch(com.cholopay.bankcore.service.CholoKeyDirectoryClient.DirectoryException e){return problem(e.status==404?404:503,e.status==404?"key_not_found":"directory_unavailable",e.status==404?"la clave no está disponible":"el directorio no está disponible");}catch(Exception e){return problem(503,"directory_unavailable","el directorio no está disponible");}}
@@ -32,7 +33,16 @@ public class CholoKeyController {
     public ResponseEntity<?> ownerClaim(@RequestHeader(value="Authorization",required=false) String auth,@RequestBody OwnerClaimRequest request) {
         if (qrOwnerClaimToken==null || qrOwnerClaimToken.isBlank() || auth==null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8),("Bearer "+qrOwnerClaimToken).getBytes(StandardCharsets.UTF_8))) return problem(401,"unauthorized","la autenticación del propietario QR no es válida");
         if (request==null) return problem(400,"invalid_request","el claim QR es obligatorio");
-        try { return ResponseEntity.accepted().body(service.claimOwnerQr(qrOwnerClaimToken,request.transferId(),request.destinationParticipantId(),request.destinationAccountId(),request.qrKeyId(),request.amountMinor(),request.currency(),request.qrKind(),request.qrPayloadHash(),request.qrPayloadId(),request.qrExpiresAt(),request.qrReference(),request.idempotencyKey())); }
+        try {
+            CholoKeyService.OwnerClaim claim=service.claimOwnerQr(qrOwnerClaimToken,request.transferId(),request.destinationParticipantId(),request.destinationAccountId(),request.qrKeyId(),request.amountMinor(),request.currency(),request.qrKind(),request.qrPayloadHash(),request.qrPayloadId(),request.qrExpiresAt(),request.qrReference(),request.idempotencyKey());
+            if ("REJECTED_TERMINAL_EVIDENCE".equals(claim.status())) {
+                if (participantUuid==null || !participantUuid.equals(claim.destinationParticipantId()) || claim.decisionId()==null || claim.authorizationReference()==null)
+                    return problem(503,"owner_rejection_unavailable","la decisión terminal del QR no está disponible");
+                qrNetwork.ownerRejected(claim.transferId(),participantUuid,claim.decisionId(),claim.authorizationReference());
+            }
+            return ResponseEntity.accepted().body(claim);
+        }
+        catch (QrInterbankNetworkClient.NetworkException e) { return problem(503,"owner_rejection_unavailable","la evidencia terminal del QR no está disponible"); }
         catch (SecurityException e) { return problem(403,"owner_mismatch","el QR no pertenece al banco propietario"); }
         catch (IllegalStateException e) { return problem(409,"qr_unavailable",e.getMessage()); }
         catch (Exception e) { return problem(400,"invalid_request","el claim QR no es válido"); }

@@ -58,6 +58,14 @@ paths:
         '404': {description: Claim QR no encontrado}
         '409': {description: Conflicto de identidad, vínculo o instrucción existente}
         '500': {description: No se pudo materializar la instrucción}
+  /internal/v1/qr-instructions/{id}/validating:
+    post:
+      summary: Iniciar de forma idempotente la validación de una instrucción QR
+      description: Exige el bearer del participante fuente enlazado a la instrucción. La causation_id fija el replay; si la instrucción ya alcanzó una etapa posterior no se retrocede ni se reemplaza la causación persistida.
+      security: [{qrParticipantBearer: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrTransition'}}}}
+      responses: {'204': {description: Validación registrada, etapa posterior reconocida o replay idéntico}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
   /internal/v1/qr-instructions/{id}/funds-reserved:
     post:
       summary: Registrar de forma idempotente la reserva de fondos QR
@@ -91,6 +99,24 @@ paths:
         '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
         '404': {description: Instrucción o vínculo QR no encontrado}
         '409': {description: Instrucción READY o posterior, o conflicto de identidad/idempotencia}
+        '500': {description: No se pudo persistir la decisión}
+  /internal/v1/qr-instruction-terminals/owner:
+    post:
+      summary: Persistir el rechazo del banco propietario por expiración de QR dinámico
+      description: Requiere bearer del participante propietario y una instrucción QR vinculada cuyo payload dinámico, key, digest e identidad estén persistidos. Solo acepta REJECTED cuando la expiración persistida ya pasó y la instrucción sigue en CREATED o VALIDATING. Persiste evidencia terminal inmutable con decision_source QR_OWNER_EXPIRY; no libera fondos ni prueba captura. Un error de transporte no autoriza liberación.
+      security: [{qrParticipantBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/QrOwnerTerminalDecision'}
+      responses:
+        '200': {description: Replay idéntico de evidencia QR_OWNER_EXPIRY ya persistida; no libera fondos ni prueba captura}
+        '202': {description: Rechazo del propietario y evidencia terminal persistidos; no libera fondos ni prueba captura}
+        '400': {description: Solicitud inválida}
+        '401': {description: Bearer ausente, inválido o no correspondiente al participante propietario}
+        '404': {description: Instrucción o vínculo QR no encontrado}
+        '409': {description: QR no dinámico, no expirado, identidad conflictiva o instrucción posterior a VALIDATING}
         '500': {description: No se pudo persistir la decisión}
   /internal/v1/settlements:
     post:
@@ -283,6 +309,16 @@ components:
       properties:
         transfer_id: {type: string, format: uuid}
         source_participant_id: {type: string, format: uuid}
+        decision: {type: string, enum: [REJECTED]}
+        decision_id: {type: string, format: uuid}
+        authorization_reference: {type: string, minLength: 1, maxLength: 256}
+    QrOwnerTerminalDecision:
+      type: object
+      additionalProperties: false
+      required: [transfer_id, owner_participant_id, decision, decision_id, authorization_reference]
+      properties:
+        transfer_id: {type: string, format: uuid}
+        owner_participant_id: {type: string, format: uuid}
         decision: {type: string, enum: [REJECTED]}
         decision_id: {type: string, format: uuid}
         authorization_reference: {type: string, minLength: 1, maxLength: 256}

@@ -22,7 +22,6 @@ public class QrInterbankRecoveryService {
     public void recoverOnce(){ if(!network.configured()) return; List<JdbcQrInterbankWorkRepository.LeasedWork> claimed=work.claimDue(Instant.now(),25,Duration.ofSeconds(30)); for(var item:claimed) process(item); }
     public void process(JdbcQrInterbankWorkRepository.LeasedWork item){
         try {
-            validateOwnerClaim(item, owner.claim(item));
             network.claim(item);
             network.link(item);
             try {
@@ -31,6 +30,12 @@ public class QrInterbankRecoveryService {
                 if (processEvidenceAfterTransitionFailure(item)) return;
                 throw transitionFailure;
             }
+            JsonNode ownerClaim=owner.claim(item);
+            if ("REJECTED_TERMINAL_EVIDENCE".equals(ownerClaim.path("status").asText())) {
+                processOwnerRejection(item,ownerClaim);
+                return;
+            }
+            validateOwnerClaim(item,ownerClaim);
             try {
                 network.fundsReserved(item);
             } catch (RuntimeException transitionFailure) {
@@ -48,8 +53,23 @@ public class QrInterbankRecoveryService {
           catch(IllegalArgumentException e){ work.retry(item,e.getMessage(),true); }
           catch(RuntimeException e){ work.retry(item,e.getMessage(),false); }
     }
+    private void processOwnerRejection(JdbcQrInterbankWorkRepository.LeasedWork item, JsonNode claim) {
+        UUID expectedDecision=uuid(claim,"decisionId");
+        String expectedReference=claim.path("authorizationReference").asText("");
+        if (expectedReference.isBlank()) throw new IllegalArgumentException("owner rejection reference is missing");
+        JsonNode evidence=network.evidence(item);
+        if (!"REJECTED_TERMINAL_EVIDENCE".equals(evidence.path("state").asText())
+                || !"QR_OWNER_EXPIRY".equals(evidence.path("decision_source").asText())
+                || !expectedDecision.toString().equals(evidence.path("decision_id").asText())
+                || !expectedReference.equals(evidence.path("authorization_reference").asText()))
+            throw new IllegalArgumentException("owner rejection evidence identity mismatch");
+        processEvidence(item,evidence);
+    }
     private void validateOwnerClaim(JdbcQrInterbankWorkRepository.LeasedWork w, JsonNode claim) {
-        if (claim == null || !w.transferId().toString().equals(claim.path("transferId").asText())
+        if (claim == null) throw new IllegalArgumentException("owner QR claim identity mismatch");
+        String status=claim.path("status").asText("");
+        if (status.isBlank()) status="CLAIMED";
+        if (!"CLAIMED".equals(status) || !w.transferId().toString().equals(claim.path("transferId").asText())
                 || !w.idempotencyKey().equals(claim.path("idempotencyKey").asText())
                 || !w.destinationParticipantId().toString().equals(claim.path("destinationParticipantId").asText())
                 || !w.destinationAccountId().toString().equals(claim.path("destinationAccountId").asText())
@@ -91,14 +111,14 @@ public class QrInterbankRecoveryService {
     private void settled(JdbcQrInterbankWorkRepository.LeasedWork item, JsonNode e){
         validateEvidence(item, e, false);
         UUID central=uuid(e,"journal_id"); UUID reservationId=reservationId(item.transferId());
-        var result=reservations.capture(participant,item.sourceParticipantId(),item.transferId(),item.sourceAccountId(),item.amountMinor(),item.currency(),item.protocolVersion(),item.paymentFingerprint(),"qr-capture:"+item.idempotencyKey(),"SETTLED_JOURNAL_COMMITTED",central,central,e.path("evidence_hash").asText());
+        var result=reservations.capture(participant,item.sourceParticipantId(),item.transferId(),item.sourceAccountId(),item.amountMinor(),item.currency(),item.protocolVersion(),item.paymentFingerprint(),item.idempotencyKey(),"SETTLED_JOURNAL_COMMITTED",central,central,e.path("evidence_hash").asText());
         network.captureEvidence(item,reservationId,result.journalId(),result.operationId(),e);
         work.complete(item,"CAPTURED",result.operationId(),result.journalId(),"SETTLED_JOURNAL_COMMITTED",central,central,e.path("evidence_hash").asText());
     }
     private void rejected(JdbcQrInterbankWorkRepository.LeasedWork item, JsonNode e){
         validateEvidence(item, e, true);
         UUID decision=uuid(e,"decision_id");
-        var result=reservations.release(participant,item.sourceParticipantId(),item.transferId(),item.sourceAccountId(),item.amountMinor(),item.currency(),item.protocolVersion(),item.paymentFingerprint(),"qr-release:"+item.idempotencyKey(),"REJECTED_TERMINAL_EVIDENCE",decision,null,e.path("evidence_hash").asText());
+        var result=reservations.release(participant,item.sourceParticipantId(),item.transferId(),item.sourceAccountId(),item.amountMinor(),item.currency(),item.protocolVersion(),item.paymentFingerprint(),item.idempotencyKey(),"REJECTED_TERMINAL_EVIDENCE",decision,null,e.path("evidence_hash").asText());
         work.complete(item,"RELEASED",result.operationId(),null,"REJECTED_TERMINAL_EVIDENCE",decision,null,e.path("evidence_hash").asText());
     }
     private boolean identityMatches(JdbcQrInterbankWorkRepository.LeasedWork w,JsonNode e){return w.transferId().toString().equals(e.path("transfer_id").asText())&&w.sourceParticipantId().toString().equals(e.path("source_participant_id").asText())&&w.sourceAccountId().toString().equals(e.path("source_account_id").asText())&&w.destinationParticipantId().toString().equals(e.path("destination_participant_id").asText())&&w.destinationAccountId().toString().equals(e.path("destination_account_id").asText())&&w.amountMinor()==e.path("amount_minor").asLong(-1)&&w.currency().equals(e.path("currency").asText())&&w.paymentFingerprint().equals(e.path("payment_fingerprint").asText())&&w.correlationId().toString().equals(e.path("correlation_id").asText());}

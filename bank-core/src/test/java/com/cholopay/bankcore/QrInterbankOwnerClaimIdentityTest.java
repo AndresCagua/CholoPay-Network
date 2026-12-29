@@ -23,6 +23,9 @@ class QrInterbankOwnerClaimIdentityTest {
         response.put("destinationAccountId",destinationAccount.toString()); response.put("keyId",key.toString()); response.put("amountMinor",250); response.put("currency","USD");
         response.put("kind","STATIC"); response.put("payloadHash","a".repeat(64));
         assertDoesNotThrow(() -> invoke(work,response));
+        response.put("status","UNKNOWN");
+        assertThrows(IllegalArgumentException.class, () -> invoke(work,response));
+        response.remove("status");
         response.put("payloadHash","c".repeat(64));
         assertThrows(IllegalArgumentException.class, () -> invoke(work,response));
     }

@@ -69,7 +69,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		claim_digest CHAR(64) NOT NULL CHECK (claim_digest ~ '^[0-9a-f]{64}$'),
 		instruction_request_hash CHAR(64) NOT NULL CHECK (instruction_request_hash ~ '^[0-9a-f]{64}$'),
 		decision VARCHAR(16) NOT NULL CHECK (decision = 'REJECTED'),
-		decision_source VARCHAR(32) NOT NULL DEFAULT 'NETWORK_ON_REQUEST' CHECK (decision_source = 'NETWORK_ON_REQUEST'),
+		decision_source VARCHAR(32) NOT NULL DEFAULT 'NETWORK_ON_REQUEST' CHECK (decision_source IN ('NETWORK_ON_REQUEST','QR_OWNER_EXPIRY')),
 		decision_id UUID NOT NULL UNIQUE,
 		authorization_reference VARCHAR(256) NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -88,7 +88,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `ALTER TABLE qr_terminal_evidence DROP CONSTRAINT IF EXISTS qr_terminal_evidence_decision_source_check`); err != nil {
 		return fmt.Errorf("drop QR terminal evidence source constraint: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE qr_terminal_evidence ADD CONSTRAINT qr_terminal_evidence_decision_source_check CHECK (decision_source = 'NETWORK_ON_REQUEST')`); err != nil {
+	if _, err := db.ExecContext(ctx, `ALTER TABLE qr_terminal_evidence ADD CONSTRAINT qr_terminal_evidence_decision_source_check CHECK (decision_source IN ('NETWORK_ON_REQUEST','QR_OWNER_EXPIRY'))`); err != nil {
 		return fmt.Errorf("add QR terminal evidence source constraint: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE OR REPLACE FUNCTION reject_qr_terminal_evidence_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'qr terminal evidence is immutable'; END $$`); err != nil {

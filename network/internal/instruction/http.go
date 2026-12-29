@@ -63,10 +63,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/qr-instructions", h.createQRBinding)
 	mux.HandleFunc("POST /internal/v1/qr-instruction-links", h.materializeQRInstructionLink)
 	mux.HandleFunc("POST /internal/v1/qr-instruction-terminals", h.recordQRTerminal)
+	mux.HandleFunc("POST /internal/v1/qr-instruction-terminals/owner", h.recordQROwnerTerminal)
 	mux.HandleFunc("GET /internal/v1/transfers/{id}", h.get)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/transitions", h.transition)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/funds-reserved", h.fundsReserved)
 	mux.HandleFunc("POST /internal/v1/transfers/{id}/ready-for-settlement", h.readyForSettlement)
+	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/validating", h.qrValidating)
 	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/funds-reserved", h.qrFundsReserved)
 	mux.HandleFunc("POST /internal/v1/qr-instructions/{id}/ready-for-settlement", h.qrReadyForSettlement)
 }
@@ -132,6 +134,10 @@ func (h *Handler) fundsReserved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) qrValidating(w http.ResponseWriter, r *http.Request) {
+	h.qrTransition(w, r, transfer.Validating)
 }
 
 func (h *Handler) qrFundsReserved(w http.ResponseWriter, r *http.Request) {

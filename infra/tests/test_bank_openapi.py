@@ -98,6 +98,15 @@ def main():
     assert_problem(bank["paths"]["/v1/keys/{keyId}/qr"]["get"], [404, 409])
     assert_problem(bank["paths"]["/v1/keys/{keyId}/qr/dynamic"]["post"], [400, 404])
     assert_problem(bank["paths"]["/v1/qr/verify"]["post"], [409])
+    qr_owner_claim = bank["components"]["schemas"]["QrOwnerClaimInput"]
+    assert "transfer_id" in qr_owner_claim["required"]
+    owner_claim = bank["paths"]["/v1/qr/owner-claims"]["post"]
+    assert_security(owner_claim, [{"qrOwnerBearer": []}])
+    assert ref(owner_claim, "QrOwnerClaimResult")
+    assert "503" in owner_claim["responses"]
+    owner_claim_result = bank["components"]["schemas"]["QrOwnerClaimResult"]
+    assert set(owner_claim_result["properties"]["status"]["enum"]) == {"CLAIMED", "REJECTED_TERMINAL_EVIDENCE"}
+    assert owner_claim_result["properties"]["decisionId"]["format"] == "uuid"
     qr_payment = bank["paths"]["/v1/qr/payments"]["post"]
     assert_problem(qr_payment, [400, 401, 409, 422, 503])
     assert qr_payment["parameters"][0]["name"] == "Idempotency-Key"
@@ -106,6 +115,14 @@ def main():
         "COMPLETED", "PENDING", "REJECTED", "UNKNOWN_PENDING_RECONCILIATION"
     }
     assert qr_result["properties"]["event_id"]["nullable"] is True
+    sandbox_funding = bank["paths"]["/internal/v1/sandbox/funding"]["post"]
+    assert_security(sandbox_funding, [{"sandboxOperatorBearer": []}])
+    assert sandbox_funding["parameters"][0]["name"] == "Idempotency-Key"
+    assert sandbox_funding["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("SandboxFundingInput")
+    assert ref(sandbox_funding, "SandboxFundingResult")
+    assert_problem(sandbox_funding, [400, 401, 404, 409, 422, 503])
+    assert "deshabilitada por defecto" in sandbox_funding["description"]
+    assert bank["components"]["schemas"]["SandboxFundingInput"]["properties"]["amount_minor"]["maximum"] == 100000
     qr_reservation = bank["paths"]["/v1/qr/reservations"]["post"]
     assert qr_reservation["parameters"][0]["name"] == "Idempotency-Key"
     assert_problem(qr_reservation, [400, 401, 404, 409, 422, 503])
@@ -118,6 +135,12 @@ def main():
     settlement = network["paths"]["/internal/v1/settlements"]["post"]
     assert_security(settlement, [{"qrParticipantBearer": []}])
     assert "401" in settlement["responses"]
+    owner_terminal = network["paths"]["/internal/v1/qr-instruction-terminals/owner"]["post"]
+    assert_security(owner_terminal, [{"qrParticipantBearer": []}])
+    assert owner_terminal["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("QrOwnerTerminalDecision")
+    assert "202" in owner_terminal["responses"] and "200" in owner_terminal["responses"]
+    owner_terminal_schema = network["components"]["schemas"]["QrOwnerTerminalDecision"]
+    assert set(owner_terminal_schema["required"]) == {"transfer_id", "owner_participant_id", "decision", "decision_id", "authorization_reference"}
 
     internal = {
         "/internal/v1/directory/keys": "post",
@@ -143,9 +166,9 @@ def main():
         assert "202" in operation["responses"]
     assert "/v1/keys/{keyId}" not in network["paths"]
 
-    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification", "QrPaymentInput", "QrPaymentResult", "QrReservationInput", "QrReservationResult"]:
+    for schema in ["ProblemDetails", "CholoKey", "CholoKeyCreate", "DynamicQrCreate", "QrResponse", "QrVerify", "QrVerification", "QrPaymentInput", "QrOwnerClaimResult", "QrPaymentResult", "QrReservationInput", "QrReservationResult", "SandboxFundingInput", "SandboxFundingResult"]:
         assert schema in bank["components"]["schemas"]
-    for schema in ["DirectoryKey", "DirectoryKeyCreate", "DirectoryLifecycle", "DirectoryResolve", "DirectoryResolution"]:
+    for schema in ["DirectoryKey", "DirectoryKeyCreate", "DirectoryLifecycle", "DirectoryResolve", "DirectoryResolution", "QrOwnerTerminalDecision"]:
         assert schema in network["components"]["schemas"]
     print("OpenAPI T4c contract validation passed")
 
