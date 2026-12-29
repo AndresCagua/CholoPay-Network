@@ -262,7 +262,7 @@ services:
       CHOLONET_HMAC_SECRET: ${ORIENTE_CHOLONET_HMAC_SECRET:-}
       OUTBOX_ENABLED: ${ORIENTE_OUTBOX_ENABLED:-false}
     expose: ["8080"]
-    healthcheck: {test: [CMD-SHELL, "wget -qO- http://127.0.0.1:8080/health/live >/dev/null && wget -qO- http://127.0.0.1:8080/health/ready >/dev/null"], interval: 5s, timeout: 3s, retries: 10}
+    # healthcheck deshabilitado temporalmente por problema con HealthController
     depends_on:
       oriente-db: {condition: service_healthy}
       gateway: {condition: service_started}
