@@ -2,11 +2,14 @@
 """Simple proxy for wallet API - rewrites /api/v1/* to bank-core endpoints."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import urllib.request
-import urllib.parse
 import json
+import os
+import urllib.parse
+import urllib.request
 
-BANK_CORE_URL = "http://localhost:8081"
+WALLET_PROXY_HOST = os.environ.get("WALLET_PROXY_HOST", "127.0.0.1")
+WALLET_PROXY_PORT = int(os.environ.get("WALLET_PROXY_PORT", "3000"))
+BANK_CORE_URL = os.environ.get("WALLET_BANK_CORE_URL", "http://127.0.0.1:8081").rstrip("/")
 
 class ProxyHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -64,6 +67,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
         print(f"[{self.address_string()}] {format % args}")
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("0.0.0.0", 3000), ProxyHandler)
-    print(f"Wallet proxy running on http://0.0.0.0:3000 -> {BANK_CORE_URL}")
+    server = ThreadingHTTPServer((WALLET_PROXY_HOST, WALLET_PROXY_PORT), ProxyHandler)
+    print(f"Wallet proxy running on http://{WALLET_PROXY_HOST}:{WALLET_PROXY_PORT} -> {BANK_CORE_URL}")
     server.serve_forever()

@@ -187,7 +187,6 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       KAFKA_TOPIC: ${KAFKA_TOPIC:-cholonet.inter-network.v1}
       KAFKA_CLIENT_ID: ${KAFKA_CLIENT_ID:-bank-core-outbox}
-    ports: ["127.0.0.1:8081:8080"]
     expose: ["8080"]
     healthcheck: {test: [CMD-SHELL, "wget -qO- http://127.0.0.1:8080/health/live >/dev/null && wget -qO- http://127.0.0.1:8080/health/ready >/dev/null"], interval: 5s, timeout: 3s, retries: 10}
     depends_on:
@@ -505,9 +504,16 @@ services:
     volumes:
       - ../api/bank.openapi.yaml:/contract/api/bank.openapi.yaml:ro
       - ../api/network.openapi.yaml:/contract/api/network.openapi.yaml:ro
+      - ./config.env.template:/contract/infra/config.env.template:ro
+      - ./compose.yaml:/contract/infra/compose.yaml:ro
       - ./tests/test_bank_openapi.py:/contract/tests/test_bank_openapi.py:ro
+      - ./tests/test_qr_owner_routes.py:/contract/tests/test_qr_owner_routes.py:ro
+      - ./compose.wallet.yaml:/contract/infra/compose.wallet.yaml:ro
+      - ./wallet-proxy.py:/contract/wallet-proxy.py:ro
+      - ./tests/test_wallet_overlay.py:/contract/tests/test_wallet_overlay.py:ro
+      - ./tests/test_wallet_proxy.py:/contract/tests/test_wallet_proxy.py:ro
     working_dir: /contract
-    command: ["sh", "-c", "pip install --no-cache-dir PyYAML >/dev/null && python /contract/tests/test_bank_openapi.py"]
+    command: ["sh", "-c", "pip install --no-cache-dir PyYAML >/dev/null && python /contract/tests/test_bank_openapi.py && python /contract/tests/test_qr_owner_routes.py && python /contract/tests/test_wallet_overlay.py && python /contract/tests/test_wallet_proxy.py"]
 
   bank-core-test:
     build:
