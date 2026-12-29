@@ -29,7 +29,7 @@ Alcance: ejecutar tres instancias autónomas de `bank-core` con PostgreSQL, iden
 
 ## Log
 
-- L1. Usuario: "Los 10 puntos que me marcaste me parecen importantes, anótalos en la parte donde documentas que esos son los puntos pendientes y vamos resolviendo uno por uno"
+- L1. Usuario: "Los 10 puntos que me marcó me parecen importantes, anótelos en la parte donde documenta que esos son los puntos pendientes y procedamos resolviendo uno por uno"
 - L2. Se selecciona P1 como primer slice: tres instancias independientes de `bank-core` con bases, identidades, secretos, fixtures y prueba de aislamiento.
 - L3. La exploración confirmó que `infra/compose.yaml` solo ejecuta `bank-core` para Costa aunque ya existen `costa-db`, `sierra-db` y `oriente-db`; la red todavía fija `BANK_RECEIVER_CREDIT_URL` a un único receptor. El routing completo por participante se mantiene para P2.
 - L4. Se añadieron `bank-core-sierra` y `bank-core-oriente` con PostgreSQL, participantes, tokens, secretos HMAC, URLs y clearing accounts independientes; se conservaron `bank-core` y los contratos existentes de Costa.

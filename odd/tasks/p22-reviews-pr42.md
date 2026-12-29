@@ -23,7 +23,7 @@ Leer hasta `## Log` antes de trabajar; conservar pruebas, documentación y ejecu
 - T5 S1-S5: Verificación independiente, aceptación integral, responder hallazgos y completar merge si no quedan bloqueos. Ruta: verificador. Commit: pendiente.
 
 ## Log
-- L1: «Listo compa ya estan las reviews de code rabbit en la PR, vamos con el flujo completo como ya lo sabes de memoria, solucionas las reviews, comitea, mergeas, cierras esa PR, creas una nueva issue GRANDE, solucionas la issue, creas la PR comiteas (los commits que sean necesarios y en el ultimo), disparas las reviews de codeRabbit de manera manual».
+- L1: «Listo compa ya estan las reviews de code rabbit en la PR, procedamos con el flujo completo como ya lo sabe de memoria, solucione las reviews, comitee, mergee, cierre esa PR, cree una nueva issue GRANDE, solucione la issue, cree la PR comitee (los commits que sean necesarios y en el ultimo), dispare las reviews de codeRabbit de manera manual».
 - L2: «dejo a tu mejor criterio que podria ejecutarse ahorita de todo lo que falta».
 - L3: Review `6510695963`, 15 comentarios inline `5057430782`–`5057430838`, más hallazgos de arquitectura: QR/receptor aislados entre bancos, replay, exposición proxy de ruta interna y consumo desde verify. La evaluación inicial es evidencia de investigación, no prueba funcional. No mergear hasta verificar los hallazgos aplicables.
 - L4: T4 RED: test OpenAPI falló al exigir tipo `[string, null]` y Compose config falló con `CHOLONET_HMAC_SECRET` vacío. GREEN: test OpenAPI en Docker pasó, `docker compose ... config --quiet` pasó con secreto sintético explícito y `git diff --check` pasó. Documentación actualizada en el runbook y tres README.

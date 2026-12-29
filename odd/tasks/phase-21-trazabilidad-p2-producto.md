@@ -24,7 +24,7 @@ Alcance: reconciliar evidencia documental reciente y avanzar P2 desde la fronter
 
 ## Log
 
-- L1. Usuario: "vamos con estos dos \" 1. Cerrar la trazabilidad documental de los últimos slices: la matriz todavía tiene algunas referencias históricas como Pendiente y menciona evidencia P9\n    anterior.\n 2. Completar P2 desde la perspectiva de producto, principalmente UI y consultas/exportación completa del ledger receptor.\""
+- L1. Usuario: "procedamos con estos dos \" 1. Cerrar la trazabilidad documental de los últimos slices: la matriz todavía tiene algunas referencias históricas como Pendiente y menciona evidencia P9\n    anterior.\n 2. Completar P2 desde la perspectiva de producto, principalmente UI y consultas/exportación completa del ledger receptor.\""
 - L2. T1 reconcilió la matriz y la documentación pendiente con `job-105` para la consulta pública receptora P2 y con `fe9da02`/`job-114` para los perfiles P9 baseline `1000/20` y 2k `2000/20`; el alcance sigue parcial y no afirma UI completa, exportación no expuesta, ordering global ni garantías productivas.
 - L3. T2-T3 implementó `GET /v1/accounts/{accountId}/journals/export` como CSV paginado y acotado a la página solicitada, reutilizando autorización y consulta PostgreSQL. `job-4` pasó el rebuild de `bank-core-sierra`, los tests Maven y Phase 20 E2E; la ruta rechaza el bearer bancario como token de cliente. UI autenticada completa y exportación completa del ledger permanecen fuera de alcance.
 - L4. Usuario: "porfa dale hasta terminar P2"
