@@ -26,6 +26,12 @@ public class QrInterbankRecoveryService {
             network.claim(item);
             network.link(item);
             try {
+                network.validating(item);
+            } catch (RuntimeException transitionFailure) {
+                if (processEvidenceAfterTransitionFailure(item)) return;
+                throw transitionFailure;
+            }
+            try {
                 network.fundsReserved(item);
             } catch (RuntimeException transitionFailure) {
                 if (processEvidenceAfterTransitionFailure(item)) return;
@@ -126,7 +132,18 @@ public class QrInterbankRecoveryService {
         try { String value=String.join(":",e.path("source_participant_id").asText(),e.path("destination_participant_id").asText(),e.path("destination_account_id").asText(),e.path("clearing_account_id").asText(),Long.toString(e.path("amount_minor").asLong()),e.path("currency").asText()); return sha256(value).equals(e.path("instruction_request_hash").asText()) && (!textPresent(e,"request_hash") || e.path("request_hash").asText().equals(e.path("instruction_request_hash").asText())); } catch(Exception x){ return false; }
     }
     private boolean canonicalClaimDigest(JdbcQrInterbankWorkRepository.LeasedWork w, JsonNode e){
-        try { String value=String.join("|",w.protocolVersion(),w.transferId().toString(),w.idempotencyKey(),w.sourceParticipantId().toString(),w.destinationParticipantId().toString(),w.sourceAccountId().toString(),w.destinationAccountId().toString(),e.path("clearing_account_id").asText(),Long.toString(w.amountMinor()),w.currency(),w.paymentFingerprint(),w.correlationId().toString(),w.qrKind(),w.qrPayloadHash(),w.qrPayloadId()==null?"":w.qrPayloadId().toString(),w.qrKeyId().toString(),(w.qrExpiresAt()==null?"":w.qrExpiresAt().toString())+"|"+(w.qrReference()==null?"":w.qrReference())); return sha256(value).equals(e.path("claim_digest").asText()); } catch(Exception x){ return false; }
+        try { String value=String.join("|",w.protocolVersion(),w.transferId().toString(),w.idempotencyKey(),w.sourceParticipantId().toString(),w.destinationParticipantId().toString(),w.sourceAccountId().toString(),w.destinationAccountId().toString(),e.path("clearing_account_id").asText(),Long.toString(w.amountMinor()),w.currency(),w.paymentFingerprint(),w.correlationId().toString(),w.qrKind(),w.qrPayloadHash(),w.qrPayloadId()==null?"":w.qrPayloadId().toString(),w.qrKeyId().toString(),(w.qrExpiresAt()==null?"":rfc3339Nano(w.qrExpiresAt()))+"|"+(w.qrReference()==null?"":w.qrReference())); return sha256(value).equals(e.path("claim_digest").asText()); } catch(Exception x){ return false; }
+    }
+    // Match Network's time.UTC().Format(time.RFC3339Nano) fractional-zero behavior.
+    private String rfc3339Nano(Instant value){
+        String text=value.toString();
+        int fraction=text.indexOf('.');
+        if(fraction<0) return text;
+        int zone=text.indexOf('Z',fraction);
+        if(zone<0) return text;
+        int end=zone;
+        while(end>fraction+1 && text.charAt(end-1)=='0') end--;
+        return text.substring(0,end)+text.substring(zone);
     }
     private String sha256(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){return "";}}
     private void put(ObjectNode n,String field,Object value){ if(value instanceof UUID) n.put(field,value.toString()); else if(value instanceof Instant) n.put(field,value.toString()); else n.put(field,String.valueOf(value)); }

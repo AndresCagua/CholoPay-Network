@@ -15,6 +15,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.mockito.InOrder;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,6 +28,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -72,7 +74,8 @@ class QrInterbankRecoveryIntegrationTest {
         JsonNode evidence = evidence(f, "SETTLED_JOURNAL_COMMITTED", UUID.randomUUID(), null);
         when(network.evidence(any())).thenReturn(evidence);
         doNothing().when(network).claim(any()); doNothing().when(network).link(any());
-        doNothing().when(network).fundsReserved(any()); doNothing().when(network).ready(any());
+        doNothing().when(network).validating(any()); doNothing().when(network).fundsReserved(any());
+        doNothing().when(network).ready(any());
         doNothing().when(network).captureEvidence(any(), any(), any(), any(), any());
         recovery.recoverOnce();
         assertEquals("CAPTURED", status(f.transfer));
@@ -80,6 +83,34 @@ class QrInterbankRecoveryIntegrationTest {
         assertEquals(750L, balance(f.source, "posted_balance_minor"));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_reservation_operation WHERE transfer_id=? AND operation_type='CAPTURE'", Integer.class, f.transfer));
+        InOrder order = inOrder(network);
+        order.verify(network).claim(any());
+        order.verify(network).link(any());
+        order.verify(network).validating(any());
+        order.verify(network).fundsReserved(any());
+        order.verify(network).ready(any());
+        order.verify(network).evidence(any());
+        order.verify(network).captureEvidence(any(), any(), any(), any(), any());
+    }
+
+    @Test void settledEvidenceAcceptsEquivalentQrExpiryFormats() throws Exception {
+        Instant expiry = Instant.parse("2035-01-01T00:00:00.123450Z");
+        String networkExpiryText = "2035-01-01T00:00:00.12345Z";
+        assertEquals(expiry, Instant.parse(networkExpiryText));
+        org.junit.jupiter.api.Assertions.assertNotEquals(expiry.toString(), networkExpiryText);
+        Fixture f = dynamicFixture(expiry);
+        JsonNode evidence = evidence(f, "SETTLED_JOURNAL_COMMITTED", UUID.randomUUID(), null, networkExpiryText);
+        when(network.evidence(any())).thenReturn(evidence);
+        doNothing().when(network).claim(any()); doNothing().when(network).link(any());
+        doNothing().when(network).validating(any()); doNothing().when(network).fundsReserved(any());
+        doNothing().when(network).ready(any()); doNothing().when(network).captureEvidence(any(), any(), any(), any(), any());
+
+        recovery.recoverOnce();
+
+        assertEquals("CAPTURED", status(f.transfer));
+        assertEquals(0L, balance(f.source, "reserved_balance_minor"));
+        assertEquals(750L, balance(f.source, "posted_balance_minor"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM journal WHERE transaction_id=?", Integer.class, f.transfer));
         verify(network).captureEvidence(any(), any(), any(), any(), any());
     }
 
@@ -170,28 +201,51 @@ class QrInterbankRecoveryIntegrationTest {
         UUID keyId = UUID.randomUUID();
         String qrPayloadHash = "d".repeat(64);
         jdbc.update("INSERT INTO qr_interbank_work(transfer_id,event_id,idempotency_key,source_participant_id,source_account_id,destination_participant_id,destination_account_id,amount_minor,currency,protocol_version,payment_fingerprint,correlation_id,reference,qr_kind,qr_payload_hash,qr_key_id) VALUES (?,?,?,?,?,?,?,250,'USD','p22-qr-v1',repeat('b',64),?,?,'STATIC',?,?)", transfer, UUID.randomUUID(), "work-" + transfer, SOURCE_PARTICIPANT, source, DESTINATION_PARTICIPANT, destination, correlation, "recovery", qrPayloadHash, keyId);
-        Fixture fixture = new Fixture(transfer, source, destination, correlation, keyId, qrPayloadHash);
+        Fixture fixture = new Fixture(transfer, source, destination, correlation, keyId, qrPayloadHash, null, null, null);
         when(owner.claim(any())).thenAnswer(invocation -> ownerClaim(invocation.getArgument(0)));
         return fixture;
     }
 
+    private Fixture dynamicFixture(Instant expiresAt) {
+        Fixture base = fixture();
+        UUID payloadId = UUID.randomUUID();
+        String qrReference = "dynamic-" + base.transfer;
+        int updated = jdbc.update("UPDATE qr_interbank_work SET qr_kind='DYNAMIC', qr_payload_id=?, qr_expires_at=?, qr_reference=? WHERE transfer_id=?",
+                payloadId, java.sql.Timestamp.from(expiresAt), qrReference, base.transfer);
+        assertEquals(1, updated);
+        return new Fixture(base.transfer, base.source, base.destination, base.correlation, base.keyId,
+                base.qrPayloadHash, payloadId, expiresAt, qrReference);
+    }
+
     private JsonNode evidence(Fixture f, String state, UUID journal, UUID decision) throws Exception {
+        return evidence(f, state, journal, decision, null);
+    }
+
+    private JsonNode evidence(Fixture f, String state, UUID journal, UUID decision, String evidenceExpiryText) throws Exception {
         ObjectNode n = mapper.createObjectNode();
         n.put("protocol_version", "p22-qr-v1"); n.put("transfer_id", f.transfer.toString()); n.put("state", state);
         n.put("source_participant_id", SOURCE_PARTICIPANT.toString()); n.put("source_account_id", f.source.toString());
         n.put("destination_participant_id", DESTINATION_PARTICIPANT.toString()); n.put("destination_account_id", f.destination.toString());
         n.put("clearing_account_id", RECEIVER_CLEARING.toString()); n.put("amount_minor", 250); n.put("currency", "USD");
         n.put("payment_fingerprint", "b".repeat(64));
+        String qrKind = f.qrPayloadId == null ? "STATIC" : "DYNAMIC";
+        String qrPayloadId = f.qrPayloadId == null ? "" : f.qrPayloadId.toString();
+        String expiryForClaim = f.qrExpiresAt == null ? ""
+                : evidenceExpiryText == null ? f.qrExpiresAt.toString() : evidenceExpiryText;
+        String expiryAndReference = expiryForClaim + "|" + (f.qrReference == null ? "" : f.qrReference);
         n.put("claim_digest", digest(String.join("|", "p22-qr-v1", f.transfer.toString(), "work-" + f.transfer,
                 SOURCE_PARTICIPANT.toString(), DESTINATION_PARTICIPANT.toString(), f.source.toString(), f.destination.toString(),
-                RECEIVER_CLEARING.toString(), "250", "USD", "b".repeat(64), f.correlation.toString(), "STATIC",
-                f.qrPayloadHash, "", f.keyId.toString(), "", "")));
+                RECEIVER_CLEARING.toString(), "250", "USD", "b".repeat(64), f.correlation.toString(), qrKind,
+                f.qrPayloadHash, qrPayloadId, f.keyId.toString(), expiryAndReference)));
         n.put("instruction_request_hash", digest(String.join(":", SOURCE_PARTICIPANT.toString(), DESTINATION_PARTICIPANT.toString(), f.destination.toString(), RECEIVER_CLEARING.toString(), "250", "USD")));
         n.put("correlation_id", f.correlation.toString());
         if (journal != null) { n.put("request_hash", n.path("instruction_request_hash").asText()); n.put("journal_id", journal.toString()); n.put("journal_created_at", Instant.now().toString()); }
         if (decision != null) { n.put("decision_id", decision.toString()); n.put("decision_source", "NETWORK_ON_REQUEST"); n.put("authorization_reference", "test"); n.put("journal_created_at", "0001-01-01T00:00:00Z"); }
         n.put("payer_capture", "NOT_PROVEN");
-        n.put("qr_kind", "STATIC"); n.put("qr_payload_hash", f.qrPayloadHash); n.put("qr_key_id", f.keyId.toString());
+        n.put("qr_kind", qrKind); n.put("qr_payload_hash", f.qrPayloadHash); n.put("qr_key_id", f.keyId.toString());
+        if (f.qrPayloadId != null) n.put("qr_payload_id", f.qrPayloadId.toString());
+        if (f.qrExpiresAt != null) n.put("qr_expires_at", evidenceExpiryText == null ? f.qrExpiresAt.toString() : evidenceExpiryText);
+        if (f.qrReference != null) n.put("qr_reference", f.qrReference);
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(n));
         n.put("evidence_hash", HexFormat.of().formatHex(digest));
         return n;
@@ -202,6 +256,9 @@ class QrInterbankRecoveryIntegrationTest {
         claim.put("destinationParticipantId", work.destinationParticipantId().toString());
         claim.put("destinationAccountId", work.destinationAccountId().toString()); claim.put("keyId", work.qrKeyId().toString());
         claim.put("kind", work.qrKind()); claim.put("payloadHash", work.qrPayloadHash());
+        if (work.qrPayloadId() != null) claim.put("payloadId", work.qrPayloadId().toString());
+        if (work.qrReference() != null) claim.put("reference", work.qrReference());
+        if (work.qrExpiresAt() != null) claim.put("expiresAt", work.qrExpiresAt().toString());
         claim.put("amountMinor", work.amountMinor()); claim.put("currency", work.currency());
         return claim;
     }
@@ -210,5 +267,6 @@ class QrInterbankRecoveryIntegrationTest {
     }
     private String status(UUID transfer) { return jdbc.queryForObject("SELECT status FROM qr_interbank_work WHERE transfer_id=?", String.class, transfer); }
     private long balance(UUID account, String field) { return jdbc.queryForObject("SELECT " + field + " FROM ledger_account WHERE id=?", Long.class, account); }
-    private record Fixture(UUID transfer, UUID source, UUID destination, UUID correlation, UUID keyId, String qrPayloadHash) {}
+    private record Fixture(UUID transfer, UUID source, UUID destination, UUID correlation, UUID keyId, String qrPayloadHash,
+                           UUID qrPayloadId, Instant qrExpiresAt, String qrReference) {}
 }
