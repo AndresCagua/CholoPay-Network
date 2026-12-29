@@ -57,3 +57,7 @@ La prueba crea matrícula y multa sintéticas por HTTP, exige las seis clases en
 ## Evidencia
 
 Cada runner documenta su alcance en el runbook o task ODD correspondiente. Una línea `PASS` de un runner es evidencia del escenario ejecutado, no una afirmación de producción, dinero real, SLO/SLI, RPO/RTO, HA, exactly-once u ordering global.
+
+## P23 — aceptación QR web en navegador
+
+Ejecutá `bash infra/tests/run_p23_qr_browser_acceptance.sh` para levantar un proyecto Compose efímero y único. El runner provisiona redes y participantes sintéticos por el API de operador, crea clientes y QR por las APIs reales, prueba los proxies de Costa, Sierra y Oriente en Chromium sin interceptar `/api/**`, y verifica los saldos publicados después de un pago local. El token de operador queda en el contenedor de aceptación y no se pasa al navegador. El funding sandbox queda habilitado solo dentro del overlay P23 de prueba. El wrapper configura además un token interno sintético para el directorio CholoKey; podés sobreescribirlo con `P23_QR_TEST_DIRECTORY_PORT_TOKEN`. Para no depender de los pools default agotados, usa `10.255.30.0/24` y `10.255.31.0/24` para sus redes; podés sobreescribirlas con `P23_QR_TEST_DEFAULT_SUBNET` y `P23_QR_TEST_INTERNAL_SUBNET` si se superponen en tu host. El wrapper no publica puertos y elimina únicamente su propio proyecto y volúmenes al terminar; no uses `docker system prune`.
