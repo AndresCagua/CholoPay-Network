@@ -25,13 +25,13 @@ La respuesta se valida antes de actualizar la pantalla: exige identificadores, u
 
 ### Ejecutar el proxy local para Android Emulator
 
-El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose mantiene bank-core privado. Para habilitar acceso local desde el host, desde la raíz del repositorio inicia Costa con el overlay opt-in:
+El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Desde la raíz del repositorio, inicia Costa:
 
 ```sh
-docker compose --env-file infra/config.env.template -f infra/compose.yaml -f infra/compose.wallet.yaml up -d bank-core
+docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d bank-core
 ```
 
-El overlay publica solo Costa en `127.0.0.1:8081`; no agrega puertos al stack base. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía `/api/v1/...` a `/v1/...`.
+El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loopback mediante `COSTA_BANK_CORE_PORT`; el puerto base `8081` sigue publicado. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía únicamente rutas explícitas de cliente desde `/api/v1/...` a `/v1/...`. La lista por método incluye cuentas y lecturas asociadas, verificación y pagos QR, transferencias y las rutas OIDC de cuentas y pago; rechaza rutas internas, administrativas, de propietario QR y de ciclo de reserva. No registra parámetros de consulta. Las credenciales y la autorización siguen siendo responsabilidad del banco.
 
 1. En otra terminal, desde la raíz del repositorio `CholoPay_Network`, inicia el proxy:
 
