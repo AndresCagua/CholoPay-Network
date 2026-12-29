@@ -1,0 +1,10 @@
+{
+  "title": "Pago QR en banca web",
+  "brief": "Interfaz de pago CholoKey QR para clientes de Costa, Sierra y Oriente. Reutiliza token de cliente y cuentas existentes, diferencia pago local/interbancario, conserva la clave ante resultado incierto y nunca presenta una respuesta HTTP como liquidación durable.",
+  "feature": "odd/tasks/p23-issue-43.md",
+  "artboards": [
+    { "file": "01-qr-costa.html", "title": "Flujo progresivo Costa", "tradeoff": "Pasos y consecuencias fáciles de revisar; ocupa más scroll.", "width": 1440, "height": 900 },
+    { "file": "02-qr-sierra.html", "title": "Formulario compacto Sierra", "tradeoff": "Menos pasos y mayor velocidad; ofrece menos señales de seguridad contextual.", "width": 1440, "height": 900 },
+    { "file": "03-qr-oriente.html", "title": "Panel de estado Oriente", "tradeoff": "Más claridad sobre conciliación y recuperación; mayor densidad visual.", "width": 1440, "height": 900 }
+  ]
+}

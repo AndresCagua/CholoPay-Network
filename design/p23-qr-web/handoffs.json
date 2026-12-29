@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-qr-costa.html",
+  "handoffs": {
+    "01-qr-costa.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-29T17:01:22.824Z",
+      "startedAt": "2026-12-29T17:09:16.054Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/p23-issue-43.md",
+      "note": "Implementation is starting in Costa, Sierra, and Oriente; this board is the shared interaction/state reference."
+    }
+  }
+}
