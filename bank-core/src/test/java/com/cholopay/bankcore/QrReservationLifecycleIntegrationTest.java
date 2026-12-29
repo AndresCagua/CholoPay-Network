@@ -2,16 +2,21 @@ package com.cholopay.bankcore;
 
 import com.cholopay.bankcore.api.QrReservationLifecycleController;
 import com.cholopay.bankcore.security.AdapterRequestAuthenticator;
+import com.cholopay.bankcore.service.JdbcQrReservationService;
+import com.cholopay.bankcore.service.QrReservationLifecycleService;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.beans.factory.annotation.Autowired;
 import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @Tag("integration")
@@ -26,6 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class QrReservationLifecycleIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired AdapterRequestAuthenticator authenticator;
+    @MockBean QrReservationLifecycleService lifecycle;
 
     @Test
     void rejectsUnauthenticatedCaptureAtThePublicBoundary() throws Exception {
@@ -53,6 +59,9 @@ class QrReservationLifecycleIntegrationTest {
         String requestId = UUID.randomUUID().toString();
         String signature = authenticator.sign(timestamp, requestId,
                 QrReservationLifecycleController.canonical("CAPTURE", transfer, key, request));
+        when(lifecycle.capture(anyString(), any(UUID.class), any(UUID.class), any(UUID.class), anyLong(),
+                anyString(), anyString(), anyString(), anyString(), anyString(), any(UUID.class),
+                any(UUID.class), anyString())).thenThrow(new JdbcQrReservationService.IdempotencyConflictException());
         String body = "{\"source_participant_id\":\"" + sourceParticipant + "\",\"source_account_id\":\"" + sourceAccount
                 + "\",\"amount_minor\":100,\"currency\":\"USD\",\"protocol_version\":\"p22-qr-v1\",\"payment_fingerprint\":\""
                 + "a".repeat(64) + "\",\"central_status\":\"SETTLED_JOURNAL_COMMITTED\",\"evidence_reference\":\""
@@ -64,7 +73,7 @@ class QrReservationLifecycleIntegrationTest {
                         .contentType("application/json").content(body))
                 .andExpect(status().isConflict());
         mvc.perform(post("/v1/qr/reservations/" + transfer + "/capture")
-                        .header("X-Adapter-Timestamp", timestamp).header("X-Adapter-Request-Id", UUID.randomUUID().toString())
+                        .header("X-Adapter-Timestamp", timestamp).header("X-Adapter-Request-Id", requestId)
                         .header("X-Adapter-Signature", signature).header("Idempotency-Key", "different-key")
                         .contentType("application/json").content(body))
                 .andExpect(status().isUnauthorized());

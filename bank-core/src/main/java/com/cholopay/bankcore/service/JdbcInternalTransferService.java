@@ -75,7 +75,8 @@ public class JdbcInternalTransferService {
                 (rs, row) -> new ExistingJournal(rs.getObject("transaction_id", UUID.class), rs.getString("request_hash")), idempotencyKey)
                 .stream().findFirst().orElse(null);
         if (existing != null) {
-            if (!requestHash.equals(existing.requestHash())) throw new InternalTransferService.IdempotencyConflictException();
+            if (!requestHash.equals(existing.requestHash()) && !legacyQrJournalMatches(existing.transactionId(), sourceId, destinationId, amountMinor))
+                throw new InternalTransferService.IdempotencyConflictException();
             return readJournal(existing.transactionId());
         }
 
@@ -116,6 +117,12 @@ public class JdbcInternalTransferService {
         return new Journal(journalId, transactionId, idempotencyKey, correlationId,
                 List.of(new LedgerEntry(sourceId, amountMinor, LedgerEntry.Direction.DEBIT, currency),
                         new LedgerEntry(destinationId, amountMinor, LedgerEntry.Direction.CREDIT, currency)), Instant.now());
+    }
+
+    private boolean legacyQrJournalMatches(UUID transactionId, UUID sourceId, UUID destinationId, long amountMinor) {
+        Integer debit = jdbc.queryForObject("SELECT COUNT(*) FROM journal_entry e JOIN journal j ON j.id=e.journal_id WHERE j.transaction_id=? AND e.account_id=? AND e.amount_minor=? AND e.direction='DEBIT'", Integer.class, transactionId, sourceId, amountMinor);
+        Integer credit = jdbc.queryForObject("SELECT COUNT(*) FROM journal_entry e JOIN journal j ON j.id=e.journal_id WHERE j.transaction_id=? AND e.account_id=? AND e.amount_minor=? AND e.direction='CREDIT'", Integer.class, transactionId, destinationId, amountMinor);
+        return debit != null && debit == 1 && credit != null && credit == 1;
     }
 
     public static final class QrDestinationUnavailableException extends RuntimeException {

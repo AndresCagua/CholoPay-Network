@@ -75,7 +75,12 @@ public class JdbcQrInterbankWorkRepository {
     }
     private static boolean sameInstant(java.time.Instant stored, java.time.Instant requested) {
         if (stored == null || requested == null) return stored == requested;
-        return stored.equals(requested) || stored.equals(requested.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        return stored.equals(databaseRounded(requested));
+    }
+    private static java.time.Instant databaseRounded(java.time.Instant value) {
+        long micros = (value.getNano() + 500L) / 1_000L;
+        if (micros == 1_000_000L) return Instant.ofEpochSecond(value.getEpochSecond() + 1);
+        return Instant.ofEpochSecond(value.getEpochSecond(), micros * 1_000L);
     }
     private static String trim(String s) { return s == null ? "" : s.substring(0, Math.min(240, s.length())); }
     private static int backoff(int attempt) { return Math.min(300, 1 << Math.min(8, Math.max(0, attempt-1))); }

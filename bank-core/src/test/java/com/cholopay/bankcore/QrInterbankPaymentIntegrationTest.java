@@ -17,6 +17,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -104,7 +105,8 @@ class QrInterbankPaymentIntegrationTest {
         accounts.add(destinationAccount);
         UUID keyId = UUID.randomUUID();
         UUID payloadId = UUID.randomUUID();
-        Instant expiresAt = Instant.now().plusSeconds(300);
+        // Test fixtures model the canonical expiry precision emitted by the QR issuer.
+        Instant expiresAt = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MICROS);
         String reference = "qr-interbank-" + UUID.randomUUID();
         String payload = dynamicPayload(payloadId, keyId, 250, reference, expiresAt);
         qrPayloads.add(payloadId);
@@ -152,6 +154,35 @@ class QrInterbankPaymentIntegrationTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_dynamic WHERE payload_id=? AND consumed_at IS NOT NULL", Integer.class, payloadId));
         mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.available_balance_minor").value(750));
+    }
+
+    @Test
+    void generatedDynamicQrPayloadUsesTheSameExpiryPrecisionAsDurableState() throws Exception {
+        JsonNode owner = onboard("qr-expiry-precision-" + UUID.randomUUID());
+        String ownerToken = owner.path("access_token").asText();
+        UUID ownerAccount = UUID.fromString(owner.path("accounts").get(0).path("account_id").asText());
+        UUID keyId = UUID.randomUUID();
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, UUID.fromString("00000000-0000-4000-8000-000000000201"),
+                UUID.fromString("00000000-0000-4000-8000-000000000101"), "random", "expiry-key",
+                ownerAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        Instant requestedExpiry = Instant.parse("2035-01-01T00:00:00.123456789Z");
+        String reference = "qr-expiry-precision-" + UUID.randomUUID();
+        String response = mvc.perform(post("/v1/keys/" + keyId + "/qr/dynamic")
+                        .header("Authorization", "Bearer " + ownerToken).contentType("application/json")
+                        .content(mapper.writeValueAsString(Map.of("amountMinor", 250, "reference", reference,
+                                "expiresAt", requestedExpiry.toString()))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String payload = mapper.readTree(response).path("payload").asText();
+        JsonNode qr = mapper.readTree(Base64.getUrlDecoder().decode(payload.substring("cholokey.qr.v1.".length())));
+        UUID payloadId = UUID.fromString(qr.path("payload_id").asText());
+        qrPayloads.add(payloadId);
+        Instant payloadExpiry = Instant.parse(qr.path("expires_at").asText());
+        Instant durableExpiry = jdbc.queryForObject("SELECT expires_at FROM public_cholokey_qr_dynamic WHERE payload_id=?",
+                (rs, row) -> rs.getTimestamp(1).toInstant(), payloadId);
+
+        assertEquals(durableExpiry, payloadExpiry, "QR payload expiry must exactly match its durable owner-bank value");
     }
 
     private org.springframework.test.web.servlet.ResultActions pay(String token, String key, UUID sourceAccount, String payload) throws Exception {
