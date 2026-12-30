@@ -12,6 +12,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class MemoryPaymentAttemptStore implements WalletPaymentAttemptStore {
   final Map<String, WalletPaymentAttempt> values = {};
   bool failSave = false;
+  bool failClear = false;
 
   @override
   Future<WalletPaymentAttempt?> load(String sessionId) async => values[sessionId];
@@ -21,7 +22,10 @@ class MemoryPaymentAttemptStore implements WalletPaymentAttemptStore {
     values[sessionId] = attempt;
   }
   @override
-  Future<void> clear(String sessionId) async => values.remove(sessionId);
+  Future<void> clear(String sessionId) async {
+    if (failClear) throw StateError('secure storage cleanup unavailable');
+    values.remove(sessionId);
+  }
 }
 
 class FakeCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
@@ -466,6 +470,51 @@ void main() {
     expect(find.text('Reintentar con la misma clave'), findsNothing);
     expect(otherClient.paymentCalls, isEmpty);
   });
+
+  for (final terminalResult in <QrPaymentResult>[
+    const QrPaymentResult(
+      transferId: 'completed-transfer', eventId: null, state: 'COMPLETED',
+      journalId: 'journal-1', amountMinor: 250, currency: 'USD',
+    ),
+    const QrPaymentResult(
+      transferId: 'rejected-transfer', eventId: null, state: 'REJECTED',
+      amountMinor: 250, currency: 'USD',
+    ),
+  ]) {
+    testWidgets('keeps ${terminalResult.state} visible when secure cleanup fails', (tester) async {
+      final store = MemoryPaymentAttemptStore()..failClear = true;
+      final client = FakeCholoKeyPaymentsClient(paymentResult: terminalResult);
+      await tester.pumpWidget(CholoPayWalletApp(
+        walletAuthClient: FakeWalletAuthClient(),
+        choloKeyPaymentsClient: client, paymentAttemptStore: store,
+      ));
+      await tester.pumpAndSettle();
+      await signInWallet(tester);
+      await tester.enterText(find.byKey(const Key('qr-payload')), 'terminal-qr');
+      await tester.drag(find.byType(ListView), const Offset(0, -350));
+      await tester.pumpAndSettle();
+      await reviewQr(tester);
+      await tester.tap(find.byKey(const Key('submit-qr-payment')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Estado informado por el banco: ${terminalResult.state}'), findsOneWidget);
+      expect(find.byKey(const Key('payment-cleanup-warning')), findsOneWidget);
+      expect(find.textContaining('No se confirmó el resultado'), findsNothing);
+      expect(find.byKey(const Key('retry-payment-cleanup')), findsOneWidget);
+      expect(store.values['bank-session-a']?.idempotencyKey, client.paymentCalls.single.idempotencyKey);
+      expect(find.byKey(const Key('new-qr-payment')), findsNothing);
+
+      store.failClear = false;
+      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('retry-payment-cleanup')));
+      await tester.pumpAndSettle();
+      expect(store.values, isEmpty);
+      expect(find.text('Estado informado por el banco: ${terminalResult.state}'), findsOneWidget);
+      expect(find.byKey(const Key('payment-cleanup-warning')), findsNothing);
+      expect(find.byKey(const Key('new-qr-payment')), findsOneWidget);
+    });
+  }
 
   testWidgets('failure to persist blocks payment before send', (tester) async {
     final store = MemoryPaymentAttemptStore()..failSave = true;

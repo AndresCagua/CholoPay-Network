@@ -126,6 +126,7 @@ class _WalletShellState extends State<WalletShell> {
   String? reviewedAccountId;
   String? pendingIdempotencyKey;
   bool _uncertainPaymentAttempt = false;
+  bool paymentCleanupPending = false;
   int _accountsRequestGeneration = 0;
   String? _retryToken;
   String? _retryAccountId;
@@ -344,6 +345,29 @@ class _WalletShellState extends State<WalletShell> {
     setState(() { qrPreview = null; reviewedPayload = null; reviewedAccountId = null; });
   }
 
+  Future<void> _retryPaymentCleanup() async {
+    final sessionId = _bankSessionId;
+    if (!paymentCleanupPending || sessionId == null || paymentLoading) return;
+    setState(() { paymentLoading = true; paymentError = null; });
+    try {
+      await _attemptStore.clear(sessionId);
+      if (!mounted) return;
+      setState(() {
+        paymentCleanupPending = false;
+        paymentLoading = false;
+        pendingIdempotencyKey = null;
+        _uncertainPaymentAttempt = false;
+        _clearRetryDraft();
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        paymentLoading = false;
+        paymentError = 'No se pudo limpiar el intento guardado. El resultado confirmado se mantiene; vuelve a intentar la limpieza antes de iniciar otro pago.';
+      });
+    }
+  }
+
   Future<void> _payQr() async {
     final client = widget.choloKeyPaymentsClient;
     if (client == null || paymentLoading || paymentResult != null) return;
@@ -444,17 +468,26 @@ class _WalletShellState extends State<WalletShell> {
       );
       if (!mounted) return;
       final terminal = result.isRejected || result.isLocalCompleted;
+      var cleanupPending = false;
       if (terminal && _bankSessionId != null) {
-        await _attemptStore.clear(_bankSessionId!);
+        try {
+          await _attemptStore.clear(_bankSessionId!);
+        } catch (_) {
+          cleanupPending = true;
+        }
       }
-      final uncertainResult = !terminal;
+      final retainAttempt = !terminal || cleanupPending;
       setState(() {
         paymentResult = result;
         paymentLoading = false;
-        if (uncertainResult) {
-          // Keep the original identity and request draft available for
-          // reconciliation. UNKNOWN is not a terminal settlement result.
-          _uncertainPaymentAttempt = true;
+        paymentCleanupPending = cleanupPending;
+        if (cleanupPending) {
+          paymentError = 'El banco confirmó el resultado, pero no se pudo limpiar el intento guardado. Reintenta la limpieza antes de iniciar otro pago.';
+        }
+        if (retainAttempt) {
+          // Keep a failed cleanup durable without misclassifying its confirmed
+          // bank result as uncertain. Nonterminal outcomes remain uncertain.
+          _uncertainPaymentAttempt = !terminal;
         } else {
           pendingIdempotencyKey = null;
           _uncertainPaymentAttempt = false;
@@ -528,6 +561,7 @@ class _WalletShellState extends State<WalletShell> {
   }
 
   void _startNewPayment() {
+    if (paymentCleanupPending) return;
     setState(() {
       paymentResult = null;
       paymentError = null;
@@ -596,6 +630,8 @@ class _WalletShellState extends State<WalletShell> {
             paymentLocked: paymentLocked,
             paymentError: paymentError,
             paymentResult: paymentResult,
+            paymentCleanupPending: paymentCleanupPending,
+            onRetryPaymentCleanup: _retryPaymentCleanup,
             hasClient: widget.choloKeyPaymentsClient != null,
             retrying: pendingIdempotencyKey != null,
             onAccountChanged: (account) => setState(() {
@@ -745,6 +781,8 @@ class _QrPaymentCard extends StatelessWidget {
     required this.paymentLocked,
     required this.paymentError,
     required this.paymentResult,
+    required this.paymentCleanupPending,
+    required this.onRetryPaymentCleanup,
     required this.hasClient,
     required this.retrying,
     required this.onAccountChanged,
@@ -774,6 +812,8 @@ class _QrPaymentCard extends StatelessWidget {
   final bool paymentLocked;
   final Object? paymentError;
   final QrPaymentResult? paymentResult;
+  final bool paymentCleanupPending;
+  final Future<void> Function() onRetryPaymentCleanup;
   final bool hasClient;
   final bool retrying;
   final ValueChanged<WalletPaymentAccount?> onAccountChanged;
@@ -786,6 +826,9 @@ class _QrPaymentCard extends StatelessWidget {
   final VoidCallback onNewPayment;
 
   String _paymentErrorMessage() {
+    if (paymentCleanupPending) {
+      return paymentError.toString().replaceFirst('Exception: ', '');
+    }
     final error = paymentError!;
     if (retrying &&
         error is WalletHttpException &&
@@ -953,6 +996,8 @@ class _QrPaymentCard extends StatelessWidget {
               if (paymentResult != null)
                 _QrPaymentResultCard(
                   result: paymentResult!,
+                  cleanupPending: paymentCleanupPending,
+                  onRetryCleanup: onRetryPaymentCleanup,
                   onNewPayment: onNewPayment,
                   onRetry: paymentResult!.isUnknownPendingReconciliation
                       ? onRetry
@@ -997,11 +1042,15 @@ class _QrPaymentResultCard extends StatelessWidget {
   const _QrPaymentResultCard({
     required this.result,
     required this.onNewPayment,
+    required this.cleanupPending,
+    required this.onRetryCleanup,
     this.onRetry,
   });
 
   final QrPaymentResult result;
   final VoidCallback onNewPayment;
+  final bool cleanupPending;
+  final Future<void> Function() onRetryCleanup;
   final VoidCallback? onRetry;
 
   @override
@@ -1056,6 +1105,18 @@ class _QrPaymentResultCard extends StatelessWidget {
                     'Estado informado por el banco; no se interpreta como liquidación por HTTP.',
                 },
               ),
+              if (cleanupPending) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'El estado informado por el banco se conserva. No inicies otro pago hasta limpiar el intento guardado.',
+                  key: Key('payment-cleanup-warning'),
+                ),
+                OutlinedButton(
+                  key: const Key('retry-payment-cleanup'),
+                  onPressed: onRetryCleanup,
+                  child: const Text('Reintentar limpieza segura'),
+                ),
+              ],
               const SizedBox(height: 8),
               if (onRetry != null)
                 OutlinedButton(
@@ -1063,7 +1124,7 @@ class _QrPaymentResultCard extends StatelessWidget {
                   onPressed: onRetry,
                   child: const Text('Reintentar con la misma clave'),
                 )
-              else
+              else if (!cleanupPending)
                 OutlinedButton(
                   key: const Key('new-qr-payment'),
                   onPressed: onNewPayment,
