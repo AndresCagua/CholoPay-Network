@@ -151,14 +151,15 @@ def summarize_keycloak_input_state(xml,username,password):
     username_values=[n.attrib.get('text','') for n in form_nodes if 'username' in n.attrib.get('resource-id','').lower()]
     password_values=[n.attrib.get('text','') for n in form_nodes if 'password' in n.attrib.get('resource-id','').lower()]
     masks=set('•●*·')
-    placeholders={'username','user name','email','password','enter username','enter your username','enter password','enter your password'}
-    def state(values,expected,masked=False):
+    placeholders={'username','user name','email','password','username or email','email or username','enter username','enter your username','enter password','enter your password'}
+    def state(values,expected,masked=False,hidden=False):
         values=[value for value in values if normalized(value) not in placeholders]
         if expected in values:return 'match'
         if masked and any(len(value)==len(expected) and value and all(char in masks for char in value) for value in values):
             return 'masked-length-match'
+        if hidden:return 'unavailable'
         return 'mismatch' if any(values) else 'unavailable'
-    return f'username={state(username_values,username)};password={state(password_values,password,masked=True)}'
+    return f'username={state(username_values,username)};password={state(password_values,password,masked=True,hidden=True)}'
 def summarize_login_events(raw):
     try: events=json.loads(raw)
     except (TypeError,ValueError): return 'unavailable'
@@ -265,9 +266,9 @@ def main():
         if summary!='username=match;password=masked-length-match':
             fail('sanitized Keycloak input state did not recognize matching username and masked password length')
         mismatch='<hierarchy><node resource-id="username" text="someone"/><node resource-id="password" text="***"/></hierarchy>'
-        if summarize_keycloak_input_state(mismatch,username,password)!='username=mismatch;password=mismatch':
-            fail('sanitized Keycloak input state did not identify mismatched fields')
-        placeholders='<hierarchy><node resource-id="username" text="Username"/><node resource-id="password" text="Password"/></hierarchy>'
+        if summarize_keycloak_input_state(mismatch,username,password)!='username=mismatch;password=unavailable':
+            fail('sanitized Keycloak input state did not distinguish username mismatch from hidden password text')
+        placeholders='<hierarchy><node resource-id="username" text="Username or email"/><node resource-id="password" text="Password"/></hierarchy>'
         if summarize_keycloak_input_state(placeholders,username,password)!='username=unavailable;password=unavailable':
             fail('Keycloak placeholders were incorrectly treated as entered credential mismatches')
         empty='<hierarchy><node resource-id="username" text=""/><node resource-id="password" text=""/></hierarchy>'
