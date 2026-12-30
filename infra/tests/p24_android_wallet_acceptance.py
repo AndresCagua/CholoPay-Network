@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ISSUER=os.environ['P24_TEST_ISSUER'].rstrip('/')
@@ -34,6 +35,32 @@ def post_json(url,obj,bearer=None):
 def synthetic_login_credentials():
     suffix=secrets.token_hex(5)
     return suffix,'androidwallet'+suffix,secrets.token_hex(18)
+def bank_fixture_request(path, *, bearer, expected, body=None, key=None):
+    headers={'Authorization':'Bearer '+bearer}
+    if key:headers['Idempotency-Key']=key
+    if body is not None:headers['Content-Type']='application/json'
+    status,_,raw=call(BANK+path,json.dumps(body).encode() if body is not None else None,headers)
+    if status!=expected:fail(f'Android QR fixture request returned HTTP {status}, expected {expected}')
+    return json.loads(raw)
+def prepare_local_qr(suffix,payer_account):
+    owner=bank_fixture_request('/v1/customers',bearer=BANK_ADMIN,expected=201,
+        body={'synthetic_reference':'p24-android-owner-'+suffix})
+    owner_account=owner['accounts'][0]['account_id'];owner_token=owner['access_token']
+    REDACT_VALUES.extend((owner_token,owner_account,payer_account))
+    funded=bank_fixture_request('/internal/v1/sandbox/funding',bearer=BANK_ADMIN,expected=201,
+        body={'account_id':payer_account,'amount_minor':1000},key='fund-'+suffix)
+    if funded.get('state')!='APPLIED':fail('Android QR sandbox funding was not applied')
+    key=bank_fixture_request('/v1/keys',bearer=owner_token,expected=201,key='key-'+suffix,
+        body={'accountId':owner_account,'keyType':'RANDOM','keyValue':'p24-android-'+suffix,'accountKind':'PERSONAL'})
+    key_id=key.get('keyId') or key.get('key_id')
+    if not key_id:fail('Android QR fixture did not receive a key ID')
+    qr=bank_fixture_request(f'/v1/keys/{key_id}/qr/dynamic',bearer=owner_token,expected=201,
+        body={'amountMinor':250,'reference':'Android acceptance','expiresAt':(datetime.now(timezone.utc)+timedelta(minutes=20)).isoformat()})
+    payload=qr.get('payload','')
+    if qr.get('environment')!='synthetic' or not re.fullmatch(r'cholokey\.qr\.v1\.[A-Za-z0-9_-]+',payload):
+        fail('Android QR fixture did not receive a shell-safe synthetic payload')
+    REDACT_VALUES.append(payload)
+    return {'qr_payload':payload,'owner_account':owner_account,'owner_token':owner_token}
 def create_keycloak_user(admin,username):
     admin('create','users','-r','cholopay-local','-s','username='+username,
           '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid',
@@ -56,24 +83,34 @@ def setup():
     expected_events={'LOGIN','LOGIN_ERROR','CODE_TO_TOKEN','CODE_TO_TOKEN_ERROR'}
     if event_config.get('eventsEnabled') is not True or not expected_events.issubset(set(event_config.get('enabledEventTypes') or [])):
         fail('isolated Keycloak user-event storage did not enable required event types')
-    create_keycloak_user(kcadm,username)
-    try:
+    def bind_identity(suffix,username,password):
+        REDACT_VALUES.extend((username,password))
+        create_keycloak_user(kcadm,username)
         matches=json.loads(kcadm('get','users','-r','cholopay-local','-q','username='+username))
-        subject=matches[0]['id']
-    except (ValueError,IndexError,KeyError):
-        fail('Keycloak admin API did not return created user id')
-    kcadm('set-password','-r','cholopay-local','--username',username,'--new-password',password)
-    status,_,raw=post_json(BANK+'/v1/customers',{'synthetic_reference':'p24-android-'+suffix},BANK_ADMIN)
-    if status!=201: fail(f'Costa synthetic customer creation HTTP {status}')
-    customer=json.loads(raw); accounts=customer.get('accounts',[])
-    if not accounts: fail('Costa synthetic customer has no account')
-    status,_,_=post_json(BANK+'/internal/v1/customer-identity-bindings',
-       {'issuer':ISSUER,'subject':subject,'customer_id':customer['customer_id']},BANK_ADMIN)
-    if status!=201: fail(f'Costa identity binding HTTP {status}')
-    account=accounts[0]
-    EVIDENCE.write_text(json.dumps({'username':username,'password':password,
-       'account_suffix':account['account_id'][-4:],'currency':account['currency']}))
-    print('SYNTHETIC_FIXTURE: one local Keycloak identity bound through Costa admin interface to one generated Costa customer')
+        subjects=[entry['id'] for entry in matches if entry.get('username')==username and entry.get('id')]
+        if len(subjects)!=1:fail('Keycloak admin API did not uniquely identify the created user')
+        kcadm('set-password','-r','cholopay-local','--username',username,'--new-password',password)
+        status,_,raw=post_json(BANK+'/v1/customers',{'synthetic_reference':'p24-android-'+suffix},BANK_ADMIN)
+        if status!=201:fail(f'Costa synthetic customer creation HTTP {status}')
+        customer=json.loads(raw); accounts=customer.get('accounts',[])
+        if len(accounts)!=1:fail('Costa synthetic customer must have exactly one account')
+        status,_,_=post_json(BANK+'/internal/v1/customer-identity-bindings',
+            {'issuer':ISSUER,'subject':subjects[0],'customer_id':customer['customer_id']},BANK_ADMIN)
+        if status!=201:fail(f'Costa identity binding HTTP {status}')
+        account=accounts[0]
+        return {'username':username,'password':password,'account_suffix':account['account_id'][-4:],
+                'currency':account['currency']}, account, customer
+    evidence,account,customer=bind_identity(suffix,username,password)
+    if os.environ.get('P24_ANDROID_LOCAL_QR')=='1':
+        evidence.update(prepare_local_qr(suffix,account['account_id']))
+        evidence.update(payer_account=account['account_id'],payer_token=customer['access_token'])
+    if os.environ.get('P24_ANDROID_QR_FAULT_STATUS'):
+        other,_,_=bind_identity(*synthetic_login_credentials())
+        if other['account_suffix']==evidence['account_suffix']:
+            fail('Synthetic account display suffixes must be distinct for the isolation check')
+        evidence['other_identity']=other
+    EVIDENCE.write_text(json.dumps(evidence))
+    print('SYNTHETIC_FIXTURE: isolated Keycloak identities bound to generated Costa accounts')
 REDACT_VALUES=[]
 def adb(*args,timeout=15):
     result=subprocess.run([ADB,'-P',ADB_PORT,'-s',SERIAL,*args],capture_output=True,text=True,timeout=timeout)
@@ -256,6 +293,177 @@ def submit_keycloak_form(screen):
             adb('shell','input','keyevent','KEYCODE_TAB')
             screen=ui()
     fail('Keycloak sign-in button did not receive keyboard focus')
+def find_wallet_node(label, *, resource_id=False):
+    def matches(attrs):
+        if resource_id:
+            return attrs.get('resource-id','').rsplit('/',1)[-1]==label
+        return any(normalized(label) in normalized(attrs.get(key)) for key in ('text','content-desc'))
+    for step in range(9):
+        screen=ui()
+        if any(matches(node.attrib) for node in nodes(screen)):
+            return locate(screen,matches,label)
+        if step==8:break
+        viewport=next(iter(nodes(screen)),None)
+        bounds=[] if viewport is None else list(map(int,re.findall(r'\d+',viewport.attrib.get('bounds',''))))
+        if len(bounds)!=4:fail('Android wallet viewport unavailable')
+        left,top,right,bottom=bounds
+        x=(left+right)//2;height=bottom-top
+        low,high=top+height*3//4,top+height*2//5
+        start,end=(low,high) if step<4 else (high,low)
+        adb('shell','input','swipe',str(x),str(start),str(end),'450')
+    fail('Android wallet node not visible: '+label)
+def activate_qr_preview_from_input():
+    def preview_focused(xml):
+        def is_preview(node):return node.get('resource-id','').rsplit('/',1)[-1]=='wallet-qr-preview'
+        return any(node.get('focused')=='true' and node.get('enabled')=='true'
+                   for control in nodes(xml) if is_preview(control) for node in control.iter('node'))
+    for _ in range(4):
+        adb('shell','input','keyevent','KEYCODE_TAB')
+        if preview_focused(ui()):
+            adb('shell','input','keyevent','KEYCODE_ENTER')
+            return
+    fail('QR preview button did not receive keyboard focus from the payload input')
+
+def assert_local_qr_balances(evidence,expected):
+    observed=[]
+    for party in ('payer','owner'):
+        balance=bank_fixture_request(f'/v1/accounts/{evidence[party+"_account"]}/balance',
+            bearer=evidence[party+'_token'],expected=200)
+        observed.append(balance.get('balance_minor'))
+    if tuple(observed)!=expected:fail('Synthetic payer and recipient balances did not match the expected QR stage')
+def qr_payload_values(xml):
+    return [node.get('text','') for node in nodes(xml)
+            if node.get('focused')=='true' and node.get('class')=='android.widget.EditText']
+def qr_payload_visible(xml, expected=None):
+    values=qr_payload_values(xml)
+    return bool(values) if expected is None else expected in values
+def enter_qr_payload(payload):
+    initial=wait(qr_payload_visible,'QR payload field focus',10,include_visible_text=False)
+    if any(value.startswith('cholokey.qr.') for value in qr_payload_values(initial)):
+        fail('QR payload field was not empty before entering the synthetic fixture')
+    # Keep key-event bursts short so the focused Flutter field can consume them.
+    for offset in range(0,len(payload),48):
+        adb('shell','input','text',payload[offset:offset+48])
+        time.sleep(.2)
+    def matches(xml):
+        return qr_payload_visible(xml,payload)
+    try:
+        wait(matches,'exact synthetic QR payload in the focused input',10,include_visible_text=False)
+    except RuntimeError:
+        values=qr_payload_values(ui())
+        longest=max((len(value) for value in values),default=0)
+        prefix_ok=any(value.startswith('cholokey.qr.v1.') for value in values)
+        print(f'ANDROID_QR_INPUT_METADATA=focused_nodes:{len(values)};length:{longest};expected_length:{len(payload)};prefix:{prefix_ok}',
+              file=sys.stderr)
+        raise
+def pay_local_qr(evidence):
+    assert_local_qr_balances(evidence,(1000,0))
+    payload_field=find_wallet_node('wallet-qr-payload',resource_id=True)
+    tap(payload_field)
+    enter_qr_payload(evidence['qr_payload'])
+    print('ANDROID LOCAL QR INPUT PASS: exact payload verified without logging its value')
+    activate_qr_preview_from_input()
+    fault_path=os.environ.get('P24_ANDROID_QR_FAULT_STATUS')
+    if fault_path:
+        marker=Path(fault_path)
+        try:
+            preview_status=await_qr_marker(marker.with_suffix('.preview'), 'QR preview did not reach the disposable bank')
+        except RuntimeError:
+            print_qr_preview_diagnostics()
+            raise
+        if preview_status!='200':
+            status=preview_status if re.fullmatch(r'[1-5][0-9]{2}',preview_status) else 'unavailable'
+            fail('Disposable bank QR preview status: '+status)
+        print('ANDROID LOCAL QR PREVIEW API PASS: upstream returned HTTP 200')
+    find_wallet_node('Destinatario verificado:')
+    find_wallet_node('Importe: 2.50 USD')
+    assert_local_qr_balances(evidence,(1000,0))
+    tap(find_wallet_node('wallet-qr-confirm',resource_id=True))
+    if fault_path:
+        if await_qr_marker(marker, 'Disposable bank did not commit a local payment with a hidden response')!='committed_response_hidden':
+            fail('Disposable QR fault did not hide the first committed payment response')
+        find_wallet_node('Reintentar con la misma clave')
+        assert_local_qr_balances(evidence,(750,250))
+        restart_wallet_for_qr_replay(evidence)
+        find_wallet_node('Reintentar con la misma clave')
+        other=evidence['other_identity']
+        switch_wallet_identity(other)
+        find_wallet_node('wallet-qr-preview',resource_id=True)
+        assert_local_qr_balances(evidence,(750,250))
+        switch_wallet_identity(evidence)
+        tap(find_wallet_node('Reintentar con la misma clave'))
+    find_wallet_node('Estado informado por el banco: COMPLETED')
+    assert_local_qr_balances(evidence,(750,250))
+    if fault_path:
+        if not marker.exists() or marker.read_text().strip()!='same_payment_replayed':
+            fail('Synthetic QR response was not replayed with the original payment identity')
+        print('ANDROID LOCAL QR ISOLATION PASS: second identity showed its own account and a fresh QR preview action')
+        print('ANDROID LOCAL QR REPLAY PASS: same request and payment identity after process restart')
+    print('ANDROID LOCAL QR PASS: preview preserved balances; one confirmed local debit and credit')
+def summarize_qr_preview_diagnostics(raw):
+    pattern=re.compile(r'P24_ANDROID_DIAG (qr_preview=(?:invoked client=(?:true|false) token_present=(?:true|false) '
+                       r'payload_present=(?:true|false) busy=(?:true|false)|response_parsed|render_state_ready|'
+                       r'failed status=(?:[1-5][0-9]{2}|none))|qr_preview_button_pressed=true|qr_payload_tap=true)$')
+    events=[]
+    for line in raw.splitlines():
+        match=pattern.search(line.rstrip())
+        if match and match[1] not in events:events.append(match[1])
+    return ';'.join(events) or 'none'
+
+def summarize_qr_focus_diagnostics(raw):
+    pattern=re.compile(r'P24_ANDROID_DIAG (qr_payload_focus=(?:true|false)|qr_payload_tap=true|'
+                       r'qr_preview_button_pressed=true)$')
+    states=[]
+    for line in raw.splitlines():
+        match=pattern.search(line.rstrip())
+        if match and (not states or states[-1]!=match[1]):states.append(match[1])
+    return ','.join(states[-4:]) or 'none'
+
+def print_qr_preview_diagnostics():
+    raw=adb('logcat','-d','-s','flutter:I',timeout=20)
+    print('ANDROID_QR_PREVIEW_APP='+summarize_qr_preview_diagnostics(raw),file=sys.stderr)
+    print('ANDROID_QR_PAYLOAD_FOCUS='+summarize_qr_focus_diagnostics(raw),file=sys.stderr)
+
+def await_qr_marker(marker, missing):
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        if marker.exists():
+            status=marker.read_text().strip()
+            if status:return status
+        time.sleep(.25)
+    fail(missing)
+def wallet_account_visible(xml,evidence):
+    return f"•••• {evidence['account_suffix']} · {evidence['currency']}" in xml and 'Cuenta de origen' in xml
+
+def wallet_sign_in_visible(xml):
+    return any(is_sign_in_action(node.attrib) for node in nodes(xml))
+
+def sign_in_again(screen,evidence,*,require_form):
+    tap(locate(screen,is_sign_in_action,'wallet sign-in'))
+    def own_account(xml):return wallet_account_visible(xml,evidence)
+    def form_visible(xml):
+        return any(is_keycloak_input_action(node.attrib,'username') for node in nodes(xml))
+    screen=wait(lambda xml:form_visible(xml) or (not require_form and own_account(xml)),
+                'expected Keycloak form or own account',75,include_visible_text=False)
+    if form_visible(screen):
+        enter_keycloak_credentials(screen,evidence['username'],evidence['password'])
+        inputs=summarize_keycloak_input_state(ui(),evidence['username'],evidence['password'])
+        if 'mismatch' in inputs:fail('Keycloak reauthentication form inputs did not match')
+        submit_keycloak_form(ui())
+        wait(own_account,'expected own account after reauthentication',90,include_visible_text=False)
+
+def restart_wallet_for_qr_replay(evidence):
+    package='com.example.cholopay_wallet'
+    adb('shell','am','force-stop',package)
+    adb('shell','am','start','-W','-n',package+'/.MainActivity')
+    screen=wait(lambda xml:wallet_account_visible(xml,evidence) or wallet_sign_in_visible(xml),
+                'wallet after process restart',60,include_visible_text=False)
+    if not wallet_account_visible(screen,evidence):sign_in_again(screen,evidence,require_form=False)
+
+def switch_wallet_identity(evidence):
+    tap(find_wallet_node('Cerrar sesión'))
+    screen=wait(wallet_sign_in_visible,'wallet sign-in after logout',75,include_visible_text=False)
+    sign_in_again(screen,evidence,require_form=True)
 def main():
     if '--verify-ui-fixture' in sys.argv:
         fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
@@ -426,6 +634,67 @@ P24_HTTP POST /ignored/synthetic-secret 500'''
             '-s','firstName=Wallet','-s','lastName=Acceptance')
         print('KEYCLOAK PROFILE UNIT PASS: synthetic user is created with a complete named profile')
         return
+    if '--verify-qr-preview-diagnostics' in sys.argv:
+        invocation='invoked client=true token_present=true payload_present=true busy=false'
+        raw='\n'.join('I/flutter: P24_ANDROID_DIAG qr_preview='+event for event in
+            (invocation,invocation,'failed status=422','failed status=422 fixture-secret',
+             'unexpected token=fixture-secret','response_parsed','render_state_ready'))
+        expected=';'.join('qr_preview='+event for event in
+                          (invocation,'failed status=422','response_parsed','render_state_ready'))
+        if summarize_qr_preview_diagnostics(raw)!=expected or summarize_qr_preview_diagnostics('fixture-secret')!='none':
+            fail('Android QR preview diagnostic emitted unapproved content or dropped an approved marker')
+        focus_raw='\n'.join('I/flutter: P24_ANDROID_DIAG qr_payload_focus='+state
+                             for state in ('false','true','true','false','true'))
+        if summarize_qr_focus_diagnostics(focus_raw)!='qr_payload_focus=false,qr_payload_focus=true,qr_payload_focus=false,qr_payload_focus=true' or \
+                summarize_qr_focus_diagnostics('fixture-secret')!='none':
+            fail('QR focus diagnostic emitted content outside the closed state set')
+        print('ANDROID QR PREVIEW DIAGNOSTICS UNIT PASS: only fixed flags, HTTP status and focus transitions')
+        return
+    if '--verify-qr-input-focus' in sys.argv:
+        def field(text,focused=True,kind='android.widget.EditText'):
+            return f'<hierarchy><node class="{kind}" focused="{str(focused).lower()}" text="{text}"/></hierarchy>'
+        payload='cholokey.qr.v1.ZmFrZQ'
+        if not qr_payload_visible(field(payload),payload):fail('QR input exact-match fixture was rejected')
+        if any(qr_payload_visible(xml,payload) for xml in (field(payload+'x'),field(payload,False),
+                                                          field(payload,kind='android.widget.TextView'))):
+            fail('QR input accepted an incorrect, unfocused or non-editable fixture')
+        from unittest.mock import patch
+        payload='cholokey.qr.v1.'+'Ab_-09'*24
+        with patch(__name__+'.ui',side_effect=[field(''),field(payload)]), \
+                patch(__name__+'.adb') as send, patch('time.sleep'):
+            enter_qr_payload(payload)
+        chunks=[call.args[3] for call in send.call_args_list if call.args[:3]==('shell','input','text')]
+        if ''.join(chunks)!=payload or len(chunks)<2 or any(len(chunk)>48 for chunk in chunks):
+            fail('Segmented QR input did not send the entire payload in bounded bursts')
+        unfocused='<hierarchy><node resource-id="wallet-qr-preview" enabled="true" focused="false"/></hierarchy>'
+        focused=unfocused.replace('focused="false"','focused="true"')
+        tab=('shell','input','keyevent','KEYCODE_TAB')
+        enter=('shell','input','keyevent','KEYCODE_ENTER')
+        with patch(__name__+'.ui',side_effect=[unfocused,focused]), patch(__name__+'.adb') as send:
+            activate_qr_preview_from_input()
+        if [call.args for call in send.call_args_list]!=[tab,tab,enter]:
+            fail('QR preview keyboard activation did not wait for button focus')
+        with patch(__name__+'.ui',return_value=unfocused), patch(__name__+'.adb') as send:
+            try:activate_qr_preview_from_input()
+            except RuntimeError:pass
+            else:fail('Unfocused QR preview unexpectedly activated')
+        if [call.args for call in send.call_args_list]!=[tab]*4:
+            fail('QR preview keyboard navigation was not bounded to four steps')
+        print('ANDROID QR INPUT UNIT PASS: bounded input bursts, exact value and focused preview activation')
+        return
+    if '--verify-local-qr-contract' in sys.argv:
+        from unittest.mock import Mock,patch
+        request=Mock(side_effect=[{'accounts':[{'account_id':'payee'}],'access_token':'fixture-bearer'},
+            {'state':'APPLIED'},{'keyId':'fixture-key'},{'payload':'cholokey.qr.v1.ZmFrZQ','environment':'synthetic'}])
+        with patch(__name__+'.bank_fixture_request',request):
+            result=prepare_local_qr('fixture','payer')
+        paths=[entry.args[0] for entry in request.call_args_list]
+        if paths!=['/v1/customers','/internal/v1/sandbox/funding','/v1/keys','/v1/keys/fixture-key/qr/dynamic']:
+            fail('Android QR fixture did not use the public owner QR and sandbox funding APIs')
+        if result['qr_payload']!='cholokey.qr.v1.ZmFrZQ' or request.call_args.kwargs['body']['amountMinor']!=250:
+            fail('Android QR fixture did not preserve the returned payload and intended amount')
+        print('ANDROID LOCAL QR CONTRACT UNIT PASS: dynamic QR and sandbox funding routes')
+        return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
         # Open Chrome directly with a reserved, non-routable test URL; no issuer or bank is needed.
@@ -436,7 +705,10 @@ P24_HTTP POST /ignored/synthetic-secret 500'''
         print('SANITIZED_CHROME_SNAPSHOT_CAPTURED=1')
         return
     evidence=json.loads(EVIDENCE.read_text())
-    REDACT_VALUES.extend((evidence.get('username',''),evidence.get('password','')))
+    REDACT_VALUES.extend(evidence.get(key,'') for key in
+        ('username','password','qr_payload','payer_token','owner_token','payer_account','owner_account'))
+    if 'other_identity' in evidence:
+        REDACT_VALUES.extend(evidence['other_identity'][key] for key in ('username','password','account_suffix'))
     # flutter run --no-resident has already launched the app; do not relaunch it via monkey.
     screen=wait(lambda s:any(is_sign_in_action(n.attrib) for n in nodes(s)),'wallet login action')
     tap(locate(screen,is_sign_in_action,'wallet sign-in accessible action'))
@@ -464,6 +736,7 @@ P24_HTTP POST /ignored/synthetic-secret 500'''
     if 'Cuenta de origen' not in screen:fail('account data appeared without account-origin UI label')
     print('ANDROID APP AUTH PASS: Keycloak system-browser login returned through the registered AppAuth callback')
     print(f'OWN ACCOUNT UI PASS: Costa account •••• {suffix} · {currency} rendered; no token/password recorded')
+    if os.environ.get('P24_ANDROID_LOCAL_QR')=='1':pay_local_qr(evidence)
 if __name__=='__main__':
     try:main()
     except Exception as exc:

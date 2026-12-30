@@ -4,6 +4,7 @@ Todos los runners de esta página se ejecutan dentro de Docker o son wrappers ex
 
 ## P22 — T1
 
+- Para ejecutar el recorrido P24 con un QR dinámico local en el emulador, usa `P24_RUN_ANDROID_QR=1 bash infra/tests/run_p24_oidc_bank_acceptance.sh`. El recorrido Android reutiliza únicamente el directorio desechable del runner bancario. Crea dos cuentas sintéticas, comprueba que la vista previa no cambie los saldos y verifica el estado `COMPLETED` y el débito/crédito después de confirmar en la wallet. Para probar también la reapertura, el aislamiento de una segunda identidad y el reintento tras una respuesta perdida, añade `P24_ANDROID_QR_RECOVERY=1` a ese comando. Un proxy desechable oculta la primera respuesta de pago local `COMPLETED`. El recorrido comprueba que la segunda identidad no retome el pago y que la identidad original recupere el mismo pago sin otro débito o crédito.
 - `p22_accounts_acceptance.sh`: aceptación Docker-only de cuentas, saldos y movimientos en Costa/Sierra/Oriente; verifica onboarding sintético por las APIs existentes, proxy same-origin, bearer customer-scoped, rechazo de tokens administrativos, ausencia de datos con tokens cruzados y publicación UI solo en loopback. Los demás recorridos P22 se documentan al completar sus slices.
 
 ## P19

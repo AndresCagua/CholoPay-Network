@@ -95,6 +95,17 @@ cleanup(){ set +e
  rm -rf -- "$SCRATCH"
 }
 trap cleanup EXIT INT TERM
+qr_env=()
+if [ "${P24_ANDROID_LOCAL_QR:-0}" = 1 ]; then
+ [[ "${P24_ANDROID_DIRECTORY_NETWORK:-}" =~ ^p24-bank-([a-f0-9]{10})$ ]] || fail 'local QR requires the disposable bank acceptance directory'
+ directory_container="p24-network-api-${BASH_REMATCH[1]}"
+ [ -n "${P24_ANDROID_DIRECTORY_PORT_TOKEN:-}" ] && [ -n "${P24_ANDROID_DIRECTORY_PARTICIPANT_TOKEN:-}" ] || fail 'local QR requires synthetic directory configuration'
+ docker network inspect --format '{{range .Containers}}{{println .Name}}{{end}}' "$P24_ANDROID_DIRECTORY_NETWORK" | grep -Fxq "$directory_container" || fail 'disposable directory is not attached to its expected network'
+ qr_env=(-e "CHOLONET_DIRECTORY_URL=http://$directory_container:8080/internal/v1/directory"
+         -e "DIRECTORY_PORT_TOKEN=$P24_ANDROID_DIRECTORY_PORT_TOKEN"
+         -e "DIRECTORY_PARTICIPANT_TOKEN=$P24_ANDROID_DIRECTORY_PARTICIPANT_TOKEN"
+         -e CHOLOPAY_SANDBOX_FUNDING_ENABLED=true -e "CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN=$BANK_ADMIN")
+fi
 for resource in "$NETWORK" "$DB" "$KC" "$BANK";do
  docker network inspect "$resource" >/dev/null 2>&1 && fail "resource name collision: $resource"
  docker container inspect "$resource" >/dev/null 2>&1 && fail "resource name collision: $resource"
@@ -140,10 +151,21 @@ docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak -e KC_B
 ready=0;for _ in $(seq 1 110);do if curl --noproxy '*' --max-time 2 -fsS "$KC_HOST/realms/cholopay-local/.well-known/openid-configuration" >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
 [ "$ready" = 1 ]||{ docker logs "$KC"|tail -50 >&2;fail 'isolated Keycloak readiness timeout';}
 docker build -t "$IMAGE" "$ROOT/bank-core" >/dev/null;created_image=1
-docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core -e DB_URL=jdbc:postgresql://p24-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASS" -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 -e NETWORK_ID=00000000-0000-4000-8000-000000000201 -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" -e "CHOLOPAY_OIDC_ISSUER=$ISSUER" -e CHOLOPAY_OIDC_AUDIENCE=bank-api -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true -e SPRING_PROFILES_ACTIVE=local -p "127.0.0.1:$BANK_PORT:8080" "$IMAGE" >/dev/null;created_bank=1
+docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core "${qr_env[@]}" -e DB_URL=jdbc:postgresql://p24-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASS" -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 -e NETWORK_ID=00000000-0000-4000-8000-000000000201 -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" -e "CHOLOPAY_OIDC_ISSUER=$ISSUER" -e CHOLOPAY_OIDC_AUDIENCE=bank-api -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true -e SPRING_PROFILES_ACTIVE=local -p "127.0.0.1:$BANK_PORT:8080" "$IMAGE" >/dev/null;created_bank=1
+if [ "${P24_ANDROID_LOCAL_QR:-0}" = 1 ]; then
+ docker network connect "$P24_ANDROID_DIRECTORY_NETWORK" "$BANK"
+fi
 ready=0;for _ in $(seq 1 180);do if curl --noproxy '*' --max-time 2 -fsS "http://127.0.0.1:$BANK_PORT/health/ready" >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
 [ "$ready" = 1 ]||{ docker logs "$BANK"|tail -60 >&2;fail 'isolated Costa readiness timeout';}
-WALLET_PROXY_HOST=127.0.0.1 WALLET_PROXY_PORT="$PROXY_PORT" WALLET_BANK_CORE_URL="http://127.0.0.1:$BANK_PORT" python3 "$ROOT/infra/wallet-proxy.py" >"$SCRATCH/proxy.log" 2>&1 & proxy_pid=$!
+proxy_entry="$ROOT/infra/wallet-proxy.py"
+if [ "${P24_ANDROID_QR_RECOVERY:-0}" = 1 ]; then
+ [ "${P24_ANDROID_LOCAL_QR:-0}" = 1 ] || fail 'QR recovery requires the disposable local QR run'
+ export P24_ANDROID_QR_FAULT_STATUS="$SCRATCH/qr-fault-status"
+ proxy_entry="$ROOT/infra/tests/p24_android_qr_fault_proxy.py"
+else
+ unset P24_ANDROID_QR_FAULT_STATUS
+fi
+WALLET_PROXY_HOST=127.0.0.1 WALLET_PROXY_PORT="$PROXY_PORT" WALLET_BANK_CORE_URL="http://127.0.0.1:$BANK_PORT" python3 "$proxy_entry" >"$SCRATCH/proxy.log" 2>&1 & proxy_pid=$!
 sleep .3;kill -0 "$proxy_pid" 2>/dev/null||{ cat "$SCRATCH/proxy.log" >&2;fail 'isolated wallet proxy failed to start';}
 "$ADB" -P "$ADB_PORT" start-server >/dev/null;adb_started=1
 "$EMU" -avd "$AVD" -port "$EMU_PORT" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -memory 3072 >"$SCRATCH/emulator.log" 2>&1 & EMU_PID=$!;emulator_started=1
@@ -174,4 +196,11 @@ if [ "${P24_ANDROID_KEYCLOAK_FORM_PROBE:-0}" = 1 ]; then
  printf 'P24_ANDROID_FORM_PROBE=COMPLETE; no callback or account acceptance claimed.\n'
  exit 0
 fi
-printf 'P24_ANDROID_ACCEPTANCE=PASS\nEvidence: actual AppAuth system-browser round-trip and bound Costa own-account UI. No payment or restart acceptance claimed.\nP24_ANDROID_SCRATCH_CLEANED=1\n'
+printf 'P24_ANDROID_ACCEPTANCE=PASS\nEvidence: actual AppAuth system-browser round-trip and bound Costa own-account UI.\n'
+if [ "${P24_ANDROID_QR_RECOVERY:-0}" = 1 ]; then
+ printf 'P24_ANDROID_QR_RECOVERY=PASS; restart, second-identity isolation, and same-payment replay verified.\n'
+elif [ "${P24_ANDROID_LOCAL_QR:-0}" = 1 ]; then
+ printf 'P24_ANDROID_LOCAL_QR=PASS; restart and second Android identity not covered.\n'
+else
+ printf 'No payment or restart acceptance claimed.\n'
+fi

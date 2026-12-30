@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from threading import Lock
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 
@@ -20,8 +21,20 @@ class LostQrResponse:
         self._committed = None
 
     def open(self, request, timeout):
-        if (request.get_method() != 'POST' or
-                urlsplit(request.full_url).path != '/v1/wallet/qr/payments'):
+        route = request.get_method(), urlsplit(request.full_url).path
+        if route == ('POST', '/v1/wallet/qr/payment-previews'):
+            marker = self._marker.with_suffix('.preview')
+            try:
+                response = self._upstream.open(request, timeout=timeout)
+            except HTTPError as error:
+                marker.write_text(f'{error.code}\n')
+                raise
+            except OSError:
+                marker.write_text('unavailable\n')
+                raise
+            marker.write_text(f'{response.status}\n')
+            return response
+        if route != ('POST', '/v1/wallet/qr/payments'):
             return self._upstream.open(request, timeout=timeout)
         with self._lock:
             key = request.get_header('Idempotency-key')
