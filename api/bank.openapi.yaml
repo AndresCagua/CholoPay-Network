@@ -419,7 +419,7 @@ paths:
   /v1/qr/payments:
     post:
       summary: Pagar una CholoKey verificada o un QR sintético con una cuenta propia
-      description: Requiere bearer de cliente y `Idempotency-Key`. Un QR dinámico se consume atómicamente con la orden de transferencia; un replay idéntico devuelve la misma transferencia. El estado `PENDING` no afirma liquidación.
+      description: Requiere bearer de cliente y `Idempotency-Key`. Un QR dinámico se consume atómicamente con la orden de transferencia; un replay idéntico devuelve la misma transferencia. Antes de reservar para un QR estático interbancario nuevo, se verifica con su banco propietario. Si la verificación no está disponible, se devuelve `503 preview_unavailable` sin reservar; los intentos existentes conservan su recuperación. El estado `PENDING` no afirma liquidación.
       security: [{customerBearer: []}]
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentInput'}}}}
@@ -434,7 +434,7 @@ paths:
   /v1/wallet/qr/payments:
     post:
       summary: Pagar un QR desde una cuenta de la sesión OIDC
-      description: Requiere access token OIDC verificado e Idempotency-Key. La identidad y la propiedad de la cuenta se determinan en el banco. Un replay conserva su identidad con un access token renovado y con el bearer legacy del mismo cliente. PENDING no demuestra liquidación.
+      description: Requiere access token OIDC verificado e Idempotency-Key. La identidad y la propiedad de la cuenta se determinan en el banco. Un replay conserva su identidad con un access token renovado y con el bearer legacy del mismo cliente. Antes de reservar para un QR estático interbancario nuevo, se verifica con su banco propietario. Si la verificación no está disponible, se devuelve 503 preview_unavailable sin reservar; los intentos existentes conservan su recuperación. PENDING no demuestra liquidación.
       security: [{oidcCustomerBearer: []}]
       parameters: [{in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPaymentInput'}}}}
