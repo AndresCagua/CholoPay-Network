@@ -118,6 +118,20 @@ def locate(xml,predicate,what):
 def redacted_visible_text(xml, secret_values=()):
     visible=' | '.join(n.attrib.get('text','') for n in nodes(xml) if n.attrib.get('text'))
     return redact_debug_text(visible,secret_values)[:350]
+def summarize_active_activity(dumpsys):
+    lines=dumpsys.splitlines()
+    for marker in ('topResumedActivity','mResumedActivity','mFocusedActivity'):
+        for line in lines:
+            if marker not in line: continue
+            tokens=line.split()
+            for index,token in enumerate(tokens[:-1]):
+                if not token.startswith('u') or not token[1:].isdigit(): continue
+                component=tokens[index+1].strip(',;{}')
+                if '/' not in component: continue
+                package,activity=component.split('/',1)
+                if package and activity and all(c.isalnum() or c in '._$' for c in package+activity):
+                    return package+'/'+activity
+    return 'unknown'
 def wait(predicate,what,seconds=60):
     end=time.monotonic()+seconds; latest=''
     while time.monotonic()<end:
@@ -125,6 +139,9 @@ def wait(predicate,what,seconds=60):
         if predicate(latest):return latest
         time.sleep(1)
     visible=redacted_visible_text(latest,REDACT_VALUES)
+    try: active=summarize_active_activity(adb('shell','dumpsys','activity','activities'))
+    except Exception: active='unavailable'
+    print(f'ANDROID_ACTIVE_ACTIVITY={active}',file=sys.stderr)
     fail(f'timeout waiting for {what}; visible text: {visible}')
 def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
 def main():
@@ -147,6 +164,20 @@ def main():
         if any(secret in visible for secret in ('synthetic-user','synthetic-password','one-time-code','secret-bearer','synthetic-account-id','synthetic-session-id',jwt)):
             fail('visible-text diagnostic redaction left sensitive fixture content')
         print('DIAGNOSTIC REDACTION UNIT PASS: credentials, OAuth query, bearer, identifiers, and JWT fixture values are redacted')
+        return
+    if '--verify-activity-summary-fixture' in sys.argv:
+        fixture=Path(sys.argv[sys.argv.index('--verify-activity-summary-fixture')+1])
+        summary=summarize_active_activity(fixture.read_text())
+        if summary!='com.example.wallet/.MainActivity':
+            fail('active-activity summary did not isolate the top resumed component')
+        resumed='mResumedActivity: ActivityRecord{7ad u0 com.example.wallet/.MainActivity t55}'
+        if summarize_active_activity(resumed)!='com.example.wallet/.MainActivity':
+            fail('active-activity summary did not fall back to the resumed component')
+        if summarize_active_activity('no resumed activity')!='unknown':
+            fail('missing active-activity summary did not stay unknown')
+        if 'hidden-code' in summary or 'hidden-token' in summary:
+            fail('active-activity summary leaked intent data')
+        print('ACTIVE ACTIVITY SUMMARY UNIT PASS: component-only output and unknown fallback')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
