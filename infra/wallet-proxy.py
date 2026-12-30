@@ -18,6 +18,7 @@ EXACT_ROUTES = {
     ("GET", "/api/v1/wallet/accounts"),
     ("POST", "/api/v1/qr/verify"),
     ("POST", "/api/v1/qr/payments"),
+    ("POST", "/api/v1/wallet/qr/payment-previews"),
     ("POST", "/api/v1/wallet/qr/payments"),
     ("POST", "/api/v1/transfers"),
 }

@@ -67,7 +67,8 @@ class WalletProxyAllowlistTest(unittest.TestCase):
             connection.close()
 
     def test_rejects_owner_internal_and_encoded_traversal_before_forwarding(self):
-        for path in ('/api/v1/qr/owner-claims', '/api/v1/internal/v1/customer-identity-bindings',
+        for path in ('/api/v1/qr/owner-claims', '/api/v1/qr/owner-previews',
+                     '/api/v1/internal/v1/customer-identity-bindings',
                      '/api/v1/%2e%2e/internal/v1/customer-identity-bindings',
                      '/api/v1/%252e%252e/internal/v1/bank-identity', '/api/v1/accounts%2f..%2finternal',
                      '/api/v1//internal/v1/bank-identity', '/api/v1/./accounts',
@@ -98,6 +99,17 @@ class WalletProxyAllowlistTest(unittest.TestCase):
         status, body = self.request('GET', '/api/v1/wallet/accounts', headers={'Authorization': 'Bearer fixture-token'})
         self.assertEqual((200, b'upstream'), (status, body))
         self.assertEqual([('GET', '/v1/wallet/accounts')], Upstream.requests)
+        self.assertEqual(['Bearer fixture-token'], Upstream.authorizations)
+
+    def test_forwards_only_post_to_wallet_preview_with_customer_authorization(self):
+        path = '/api/v1/wallet/qr/payment-previews'
+        Upstream.requests.clear()
+        Upstream.authorizations.clear()
+        headers = {'Authorization': 'Bearer fixture-token'}
+        self.assertEqual(404, self.request('GET', path, headers=headers)[0])
+        self.assertEqual([], Upstream.requests)
+        self.assertEqual((200, b'upstream'), self.request('POST', path, b'{}', headers))
+        self.assertEqual([('POST', '/v1/wallet/qr/payment-previews')], Upstream.requests)
         self.assertEqual(['Bearer fixture-token'], Upstream.authorizations)
 
     def test_never_follows_upstream_redirect_into_internal_route(self):

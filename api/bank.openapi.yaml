@@ -281,6 +281,29 @@ paths:
       responses:
         '200': {description: QR aceptado, content: {application/json: {schema: {$ref: '#/components/schemas/QrVerification'}}}}
         '409': {description: QR inválido, expirado o ya utilizado, content: {application/problem+json: {schema: {$ref: '#/components/schemas/ProblemDetails'}}}}
+  /v1/wallet/qr/payment-previews:
+    post:
+      summary: Obtener una vista previa QR verificada desde la sesión de cliente
+      description: Solo lectura. Revalida el QR en la autoridad disponible, no reserva ni consume y nunca usa datos declarados por el payload como prueba de titularidad. Los propietarios remotos devuelven 503 hasta que se configure la ruta autenticada de vista previa.
+      security: [{oidcCustomerBearer: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPreviewInput'}}}}
+      responses:
+        '200': {description: Vista previa local autoritativa, content: {application/json: {schema: {$ref: '#/components/schemas/QrPreview'}}}}
+        '400': {description: Solicitud inválida}
+        '401': {description: Sesión inválida}
+        '409': {description: QR rechazado por la autoridad}
+        '503': {description: Autoridad o ruta del propietario no disponible}
+  /v1/qr/owner-previews:
+    post:
+      summary: Verificar una vista previa QR en el banco propietario
+      description: Frontera interna de solo lectura con bearer de propietario separado. Revalida el payload ante la autoridad local; no crea claims ni cambia estado.
+      security: [{qrOwnerBearer: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrPreviewInput'}}}}
+      responses:
+        '200': {description: Identidad de propietario y clave verificada, content: {application/json: {schema: {$ref: '#/components/schemas/QrPreview'}}}}
+        '401': {description: Bearer de propietario inválido}
+        '409': {description: Rechazo autoritativo del QR}
+        '503': {description: Vista previa del propietario no disponible}
   /v1/qr/owner-claims:
     post:
       summary: Validar y reclamar un QR en el banco propietario
@@ -439,6 +462,8 @@ components:
     DynamicQrCreate: {type: object, required: [amountMinor, reference, expiresAt], properties: {amountMinor: {type: integer, format: int64, minimum: 1}, reference: {type: string, minLength: 1, maxLength: 160}, expiresAt: {type: string, format: date-time}}}
     QrResponse: {type: object, required: [payload, environment], properties: {payload: {type: string}, environment: {type: string, const: synthetic}}}
     QrVerify: {type: object, required: [payload], properties: {payload: {type: string}}}
+    QrPreviewInput: {type: object, required: [payload], properties: {payload: {type: string, minLength: 1}}}
+    QrPreview: {type: object, required: [ownerParticipantId, qrKeyId, payloadHash, owner, recipient, kind], properties: {ownerParticipantId: {type: string, format: uuid}, qrKeyId: {type: string, format: uuid}, payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}, owner: {type: string}, recipient: {type: string, description: Clave enmascarada}, kind: {type: string, enum: [STATIC, DYNAMIC]}, amountMinor: {type: integer, format: int64, nullable: true}, currency: {type: string, nullable: true}, reference: {type: string, nullable: true}}}
     QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; lo aporta el pagador y queda sujeto a autorización customer-scoped; opcional y validado contra QR dinámico}}}
     QrOwnerClaimInput: {type: object, additionalProperties: false, required: [transfer_id, idempotency_key, destination_participant_id, destination_account_id, qr_key_id, amount_minor, currency, qr_kind, qr_payload_hash], properties: {transfer_id: {type: string, format: uuid}, idempotency_key: {type: string, minLength: 1, maxLength: 160}, destination_participant_id: {type: string, format: uuid}, destination_account_id: {type: string, format: uuid}, qr_key_id: {type: string, format: uuid}, amount_minor: {type: integer, minimum: 1}, currency: {type: string, const: USD}, qr_kind: {type: string, enum: [STATIC, DYNAMIC]}, qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}, qr_payload_id: {type: string, format: uuid}, qr_expires_at: {type: string, format: date-time}, qr_reference: {type: string, maxLength: 160}}}
     QrOwnerClaimResult: {type: object, required: [transferId, idempotencyKey, destinationParticipantId, destinationAccountId, keyId, kind, payloadHash, amountMinor, currency, status, replayed], properties: {transferId: {type: string, format: uuid}, idempotencyKey: {type: string}, destinationParticipantId: {type: string, format: uuid}, destinationAccountId: {type: string, format: uuid}, keyId: {type: string, format: uuid}, kind: {type: string, enum: [STATIC, DYNAMIC]}, payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}, payloadId: {type: [string, 'null'], format: uuid}, expiresAt: {type: [string, 'null'], format: date-time}, amountMinor: {type: integer, format: int64}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}, status: {type: string, enum: [CLAIMED, REJECTED_TERMINAL_EVIDENCE]}, decisionId: {type: [string, 'null'], format: uuid}, authorizationReference: {type: [string, 'null']}, replayed: {type: boolean}}}
