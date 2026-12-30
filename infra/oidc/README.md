@@ -9,10 +9,10 @@ Esta configuración es **solo para un entorno local aislado** y no debe utilizar
 3. Desde la raíz, crea el volumen local de Keycloak (es idempotente y conserva sus datos al repetirlo):
 
    ```sh
-   docker volume create cholopay_phase1_keycloak_data
+   docker volume create "${COMPOSE_PROJECT_NAME:-cholopay_phase1}_keycloak_data"
    ```
 
-   Si cambias `COMPOSE_PROJECT_NAME`, usa ese nombre seguido de `_keycloak_data`. Al migrar un contenedor existente, copia primero su directorio `/opt/keycloak/data/h2` a este volumen. Luego, con las variables anteriores disponibles, inicia el overlay junto con el Compose base:
+   Al migrar un contenedor existente, copia primero su directorio `/opt/keycloak/data/h2` a este volumen. Luego, con las variables anteriores disponibles, inicia el overlay junto con el Compose base:
 
    ```sh
    docker compose --env-file infra/config.env.template \

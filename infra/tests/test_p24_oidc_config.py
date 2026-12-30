@@ -53,8 +53,28 @@ class P24OidcConfigTest(unittest.TestCase):
             self.assertEqual('token_use', mappers['access-token-use']['config']['claim.name'])
             self.assertEqual('access', mappers['access-token-use']['config']['claim.value'])
         self.assertEqual(['dev.cholopay.wallet:/oauth2redirect'], clients['wallet-mobile']['redirectUris'])
-        self.assertEqual(['http://localhost:3001/oidc/callback', 'http://localhost:3002/oidc/callback',
-                          'http://localhost:3003/oidc/callback'], clients['wallet-web']['redirectUris'])
+        self.assertEqual(
+            [
+                'http://localhost:3001/oidc/callback',
+                'http://localhost:3002/oidc/callback',
+                'http://localhost:3003/oidc/callback',
+                'http://127.0.0.1:3001/oidc/callback',
+                'http://127.0.0.1:3002/oidc/callback',
+                'http://127.0.0.1:3003/oidc/callback',
+            ],
+            clients['wallet-web']['redirectUris'],
+        )
+        self.assertEqual(
+            [
+                'http://localhost:3001',
+                'http://localhost:3002',
+                'http://localhost:3003',
+                'http://127.0.0.1:3001',
+                'http://127.0.0.1:3002',
+                'http://127.0.0.1:3003',
+            ],
+            clients['wallet-web']['webOrigins'],
+        )
 
     def test_wallet_main_activity_inherits_task_affinity_for_appauth_callback(self):
         manifest = ET.parse(ROOT / 'mobile/wallet/android/app/src/main/AndroidManifest.xml')
