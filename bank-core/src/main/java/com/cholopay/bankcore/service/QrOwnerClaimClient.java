@@ -39,8 +39,7 @@ public class QrOwnerClaimClient {
                     || route.path("url").asText().isBlank() || route.path("token").asText().isBlank())
                 throw new OwnerClaimException("owner QR route is not configured", false);
             URI base=URI.create(route.path("url").asText());
-            if (!base.isAbsolute() || base.getHost()==null || !"https".equalsIgnoreCase(base.getScheme())
-                    && !(allowInsecureLocal && "http".equalsIgnoreCase(base.getScheme())))
+            if (!QrOwnerRoutePolicy.accepts(base, allowInsecureLocal))
                 throw new OwnerClaimException("owner QR route must use HTTPS", false);
             String url=base.toString().replaceAll("/$","")+"/v1/qr/owner-claims";
             Map<String,Object> body=new LinkedHashMap<>();

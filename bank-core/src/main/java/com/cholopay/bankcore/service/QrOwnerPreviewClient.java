@@ -47,8 +47,7 @@ public class QrOwnerPreviewClient {
                 throw new PreviewUnavailableException();
             String base=route.path("url").asText().replaceAll("/$", "");
             URI uri=URI.create(base+"/v1/qr/owner-previews");
-            if (!uri.isAbsolute() || uri.getHost()==null || !"https".equalsIgnoreCase(uri.getScheme())
-                    && !(allowInsecureLocal && "http".equalsIgnoreCase(uri.getScheme())))
+            if (!QrOwnerRoutePolicy.accepts(uri, allowInsecureLocal))
                 throw new PreviewUnavailableException();
             HttpRequest request=HttpRequest.newBuilder(uri).timeout(timeout)
                     .header("Authorization","Bearer "+route.path("token").asText())
