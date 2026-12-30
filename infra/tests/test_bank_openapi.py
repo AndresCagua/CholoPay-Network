@@ -35,6 +35,13 @@ def main():
         assert_security(operation, [{"oidcCustomerBearer": []}])
         assert {"200", "401", "404", "503"} <= set(operation["responses"])
 
+    wallet_transfer = bank["paths"]["/v1/wallet/transfers"]["post"]
+    assert_security(wallet_transfer, [{"oidcCustomerBearer": []}])
+    assert wallet_transfer["parameters"][0]["name"] == "Idempotency-Key"
+    assert wallet_transfer["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("PublicTransferInput")
+    assert ref(wallet_transfer, "PublicTransferResult")
+    assert_problem(wallet_transfer, [400, 401, 404, 409, 422, 503])
+
     transfer = bank["paths"]["/v1/transfers"]["post"]
     assert_security(transfer, [{"customerBearer": []}])
     assert transfer["parameters"][0]["name"] == "Idempotency-Key"
