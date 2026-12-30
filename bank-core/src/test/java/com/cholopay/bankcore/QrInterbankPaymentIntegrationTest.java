@@ -157,6 +157,44 @@ class QrInterbankPaymentIntegrationTest {
     }
 
     @Test
+    void remoteStaticQrPaymentDoesNotRequireLocalOwnerPayloadRegistration() throws Exception {
+        JsonNode payer = onboard("qr-interbank-static-payer-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        jdbc.update("UPDATE ledger_account SET posted_balance_minor=1000 WHERE id=?", sourceAccount);
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?, 'USD',0,0,'BANCO_COSTA') ON CONFLICT (id) DO NOTHING",
+                PAYER_CLEARING_ACCOUNT, "synthetic-qr-interbank-clearing-costa");
+
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?,'USD',0,0,'BANCO_SIERRA')",
+                destinationAccount, "qr-interbank-static-destination-" + destinationAccount);
+        accounts.add(destinationAccount);
+        UUID keyId = UUID.randomUUID();
+        String payload = staticPayload(keyId);
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "random", "static-qr",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+
+        String idempotencyKey = "wallet-qr-interbank-static-" + UUID.randomUUID();
+        idempotencyKeys.add(idempotencyKey);
+        var response = mvc.perform(post("/v1/qr/payments").header("Authorization", "Bearer " + customerToken)
+                        .header("Idempotency-Key", idempotencyKey).contentType("application/json")
+                        .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
+                                "payload", payload, "amount_minor", 250))))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andReturn();
+        JsonNode payment = mapper.readTree(response.getResponse().getContentAsString());
+        UUID transferId = UUID.fromString(payment.path("transfer_id").asText());
+
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=?",
+                Integer.class, sha256(payload)));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE transfer_id=? AND qr_kind='STATIC' AND qr_payload_hash=?",
+                Integer.class, transferId, sha256(payload)));
+        assertEquals(250L, jdbc.queryForObject("SELECT reserved_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+    }
+
+    @Test
     void generatedDynamicQrPayloadUsesTheSameExpiryPrecisionAsDurableState() throws Exception {
         JsonNode owner = onboard("qr-expiry-precision-" + UUID.randomUUID());
         String ownerToken = owner.path("access_token").asText();
@@ -206,6 +244,12 @@ class QrInterbankPaymentIntegrationTest {
         Map<String, Object> value = Map.of("version", "1", "kind", "DYNAMIC", "synthetic", true,
                 "payload_id", payloadId, "key_id", keyId, "amount_minor", amount,
                 "reference", reference, "expires_at", expiresAt.toString());
+        return "cholokey.qr.v1." + Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(value));
+    }
+
+    private String staticPayload(UUID keyId) throws Exception {
+        Map<String, Object> value = Map.of("version", "1", "kind", "STATIC", "synthetic", true,
+                "key_id", keyId, "key_type", "RANDOM");
         return "cholokey.qr.v1." + Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(value));
     }
 

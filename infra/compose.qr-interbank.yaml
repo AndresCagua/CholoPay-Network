@@ -1,0 +1,33 @@
+# Explicit opt-in for local synthetic QR interbank acceptance testing only.
+services:
+  bank-core:
+    environment:
+      QR_PROTOCOL_RESERVATIONS_ENABLED: "true"
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: "${COSTA_QR_INTERBANK_CLEARING_ACCOUNT_ID:-00000000-0000-0000-0000-000000000004}"
+
+  bank-core-sierra:
+    environment:
+      QR_PROTOCOL_RESERVATIONS_ENABLED: "true"
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: "${SIERRA_QR_INTERBANK_CLEARING_ACCOUNT_ID:-00000000-0000-0000-0000-000000000014}"
+
+  bank-core-oriente:
+    environment:
+      QR_PROTOCOL_RESERVATIONS_ENABLED: "true"
+      BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID: "${ORIENTE_QR_INTERBANK_CLEARING_ACCOUNT_ID:-00000000-0000-0000-0000-000000000024}"
+
+  network:
+    environment:
+      SETTLEMENT_OPERATOR_FUNDING_ENABLED: "true"
+
+  qr-interbank-sandbox-funding:
+    image: python:3.13-alpine
+    profiles: [qr-interbank-sandbox]
+    environment:
+      OPERATOR_CONSOLE_TOKEN: "${OPERATOR_CONSOLE_TOKEN:?OPERATOR_CONSOLE_TOKEN must be set}"
+      QR_INTERBANK_NETWORK_BASE_URL: http://network:8080
+    volumes:
+      - ./fund-qr-interbank-sandbox.py:/fund-qr-interbank-sandbox.py:ro
+    entrypoint: ["python", "/fund-qr-interbank-sandbox.py"]
+    depends_on:
+      network: {condition: service_started}
+    networks: [default]

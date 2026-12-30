@@ -23,6 +23,34 @@ El cliente pide un bearer de cliente en la UI, carga sus cuentas desde `GET /api
 
 La respuesta se valida antes de actualizar la pantalla: exige identificadores, un importe positivo, `USD` y un estado conocido. Un `COMPLETED` solo se considera pago local completado cuando incluye `journal_id`; `PENDING` y `CREDIT_PENDING` se muestran como pendientes, `UNKNOWN_PENDING_RECONCILIATION` como pendiente de conciliación y `REJECTED` como rechazo, nunca como pendiente. `SETTLED` se muestra como estado informado, sin convertirlo en una afirmación de liquidación. Ningún código HTTP se interpreta como prueba de liquidación. El cliente rechaza antes de enviar un importe suministrado no positivo. Si la respuesta es inválida o incierta, se conserva payload, cuenta, importe y la misma clave de idempotencia para reconciliar sin repetir efectos. Los QR y tokens de las pruebas son sintéticos; la billetera no accede a PostgreSQL ni incorpora un token administrativo.
 
+### Pagos QR interbancarios en sandbox local
+
+El soporte interbancario está apagado en la configuración base. Para habilitarlo en el entorno sintético, desde la raíz de `CholoPay_Network` inicia los tres bancos con el overlay explícito:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml \
+  -f infra/compose.ui.yaml \
+  -f infra/compose.qr-interbank.yaml \
+  up -d --build network bank-core bank-core-sierra bank-core-oriente
+```
+
+Si el stack ya usa otro `--env-file`, conserva ese mismo archivo en los comandos. La migración `V28` crea las cuentas de compensación bancarias y les asigna `$1,000.00 USD` desde el pool sintético de cada banco con asientos balanceados; el overlay solo habilita las reservas locales y no debe usarse en producción.
+
+Antes de reiniciar `network`, revisa las instrucciones QR pendientes: el worker las reanuda y puede liquidar intentos anteriores que ya estén listos.
+
+Las posiciones de liquidación de red de Sierra y Oriente también necesitan float. Después de iniciar los servicios, emíteles `$1,000.00 USD` cada una mediante emisión sintética de operador, con una clave idempotente fija y su propio diario:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml \
+  -f infra/compose.ui.yaml \
+  -f infra/compose.qr-interbank.yaml \
+  --profile qr-interbank-sandbox run --rm qr-interbank-sandbox-funding
+```
+
+Ese comando es seguro de repetir con la misma configuración: no vuelve a emitir fondos ya registrados. Asegúrate de que la cuenta de origen del cliente tenga saldo, inicia el proxy como se indica abajo y usa un QR estático de otro banco con un importe explícito en USD.
+
 ### Ejecutar el proxy local para Android Emulator
 
 El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Desde la raíz del repositorio, inicia Costa:

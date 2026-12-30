@@ -112,9 +112,11 @@ public class JdbcCholoKeyService implements CholoKeyService {
         if ("STATIC".equals(qr.kind())) {
             if (requestedAmount == null || requestedAmount <= 0)
                 throw new PaymentException(400, "amount_required", "el importe positivo es obligatorio para un QR estático");
-            Integer known = jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=? AND key_id=?",
-                    Integer.class, hash(payload), qr.keyId());
-            if (known == null || known != 1) throw invalidQr();
+            if (localOwner) {
+                Integer known = jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=? AND key_id=?",
+                        Integer.class, hash(payload), qr.keyId());
+                if (known == null || known != 1) throw invalidQr();
+            }
             amount = requestedAmount;
             reference = null;
         } else {

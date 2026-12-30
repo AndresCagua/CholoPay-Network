@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/cholopay/network/internal/instruction"
 	"github.com/google/uuid"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -42,6 +43,12 @@ type operatorAccountRequest struct {
 	Reason              string    `json:"reason"`
 }
 
+type operatorFundingRequest struct {
+	AmountMinor int64  `json:"amount_minor"`
+	Currency    string `json:"currency"`
+	Reason      string `json:"reason"`
+}
+
 type operatorAccountResponse struct {
 	OperationID      uuid.UUID `json:"funding_operation_id,omitempty"`
 	FundingJournalID uuid.UUID `json:"funding_journal_id,omitempty"`
@@ -58,6 +65,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /internal/v1/settlements/{transfer_id}/evidence", h.getQRSettlementEvidence)
 	mux.HandleFunc("POST /internal/v1/settlements/{transfer_id}/capture-evidence", h.recordQRCaptureEvidence)
 	mux.HandleFunc("POST /internal/v1/operator/settlement-accounts", h.createOperatorAccount)
+	mux.HandleFunc("POST /internal/v1/operator/settlement-accounts/{participant_id}/funding", h.fundOperatorAccount)
 	mux.HandleFunc("GET /internal/v1/operator/settlement-accounts/{participant_id}", h.getOperatorAccount)
 	mux.HandleFunc("GET /internal/v1/operator/participants/{participant_id}/settlement-history", h.getSettlementHistory)
 	mux.HandleFunc("GET /internal/v1/operator/settlement-deliveries/incidents", h.listOperatorIncidents)
@@ -220,6 +228,60 @@ func (h *Handler) createOperatorAccount(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(operatorAccountResponse{OperationID: result.OperationID, FundingJournalID: result.FundingJournalID, ParticipantID: result.ParticipantID, BalanceMinor: result.BalanceMinor, Currency: result.Currency, Status: result.Status})
+}
+
+func (h *Handler) fundOperatorAccount(w http.ResponseWriter, r *http.Request) {
+	if !authorizedReplayBearer(r) {
+		http.Error(w, "autenticación requerida", http.StatusUnauthorized)
+		return
+	}
+	if os.Getenv("SETTLEMENT_OPERATOR_FUNDING_ENABLED") != "true" {
+		http.NotFound(w, r)
+		return
+	}
+	if h.store == nil || h.store.db == nil {
+		http.Error(w, "fondeo de liquidación no disponible", http.StatusServiceUnavailable)
+		return
+	}
+	participantID, err := uuid.Parse(r.PathValue("participant_id"))
+	if err != nil || participantID == uuid.Nil {
+		http.Error(w, "participant_id inválido", http.StatusBadRequest)
+		return
+	}
+	var request operatorFundingRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "solicitud de fondeo inválida", http.StatusBadRequest)
+		return
+	}
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	result, err := h.store.FundOperatorAccount(r.Context(), OperatorFundingRequest{
+		ParticipantID: participantID, AmountMinor: request.AmountMinor, Currency: request.Currency,
+		IdempotencyKey: idempotencyKey, Reason: request.Reason,
+	})
+	switch {
+	case err == ErrInvalidFunding:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case err == ErrFundingIdempotencyConflict || err == ErrParticipantUnavailable:
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	case err == ErrSettlementAccountNotFound:
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	case err != nil:
+		http.Error(w, "no se pudo fondear la cuenta de liquidación", http.StatusServiceUnavailable)
+		return
+	}
+	status := http.StatusCreated
+	if result.Replayed {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(operatorAccountResponse{OperationID: result.OperationID, FundingJournalID: result.FundingJournalID,
+		ParticipantID: result.ParticipantID, BalanceMinor: result.BalanceMinor, Currency: result.Currency, Status: result.Status})
 }
 
 func (h *Handler) getOperatorAccount(w http.ResponseWriter, r *http.Request) {
