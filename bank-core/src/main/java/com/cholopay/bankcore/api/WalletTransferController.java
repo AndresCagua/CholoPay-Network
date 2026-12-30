@@ -39,6 +39,9 @@ public class WalletTransferController {
         final UUID customerId;
         try { customerId = identity.resolve(authorization.substring(7), participant); }
         catch (SecurityException e) { return problem(401, "unauthorized", "la autorización del cliente no es válida"); }
+        catch (org.springframework.dao.DataAccessException e) {
+            return problem(503, "storage_unavailable", "la transferencia no está disponible");
+        }
         if (key == null || key.isBlank()) return problem(400, "missing_idempotency_key", "la clave de idempotencia es obligatoria");
         if (request == null) return problem(400, "invalid_transfer", "la solicitud de transferencia es obligatoria");
         try {
