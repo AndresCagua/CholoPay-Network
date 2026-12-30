@@ -30,6 +30,11 @@ def main():
     assert bank["openapi"] == "3.1.0"
     assert network["openapi"] == "3.1.0"
 
+    for suffix in ("balance", "movements", "journals", "journals/export", "transfers"):
+        operation = bank["paths"][f"/v1/wallet/accounts/{{accountId}}/{suffix}"]["get"]
+        assert_security(operation, [{"oidcCustomerBearer": []}])
+        assert {"200", "401", "404", "503"} <= set(operation["responses"])
+
     transfer = bank["paths"]["/v1/transfers"]["post"]
     assert_security(transfer, [{"customerBearer": []}])
     assert transfer["parameters"][0]["name"] == "Idempotency-Key"

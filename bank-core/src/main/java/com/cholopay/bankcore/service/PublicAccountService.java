@@ -13,6 +13,10 @@ public interface PublicAccountService {
     PublicAccount provisionAccount(String participantId, String customerToken);
     PublicBalance balance(String participantId, String customerToken, UUID accountId);
 
+    default PublicBalance balance(String participantId, UUID customerId, UUID accountId) {
+        throw new UnsupportedOperationException();
+    }
+
     default PublicLedgerPage<PublicMovement> movements(String participantId, String customerToken, UUID accountId, int limit, String cursor) {
         throw new UnsupportedOperationException();
     }
