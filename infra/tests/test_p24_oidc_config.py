@@ -12,6 +12,9 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertTrue(realm['enabled'])
         self.assertFalse(realm.get('users'))
         clients = {client['clientId']: client for client in realm['clients']}
+        for client in clients.values():
+            mapper_keys = [(mapper['protocol'], mapper['name']) for mapper in client['protocolMappers']]
+            self.assertEqual(len(mapper_keys), len(set(mapper_keys)), client['clientId'])
         self.assertEqual({'wallet-mobile', 'wallet-web', 'operator-web'}, set(clients))
         operator = clients['operator-web']
         self.assertTrue(operator['publicClient'])
