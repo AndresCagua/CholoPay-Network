@@ -41,7 +41,17 @@ Si el stack ya usa otro `--env-file`, conserva ese mismo archivo en los comandos
 
 Antes de reiniciar `network`, revisa las instrucciones QR pendientes: el worker las reanuda y puede liquidar intentos anteriores que ya estén listos.
 
-Las posiciones de liquidación de red de Sierra y Oriente también necesitan float. Después de iniciar los servicios, emíteles `$1,000.00 USD` cada una mediante emisión sintética de operador, con una clave idempotente fija y su propio diario:
+Las posiciones de liquidación de red de Sierra y Oriente también necesitan float. Antes de fondearlas, registra las redes, participantes y posiciones sintéticas con el seed de Network. El seed se puede repetir: no reemplaza posiciones ni saldos existentes. Este paso solo corresponde al sandbox.
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml \
+  -f infra/compose.ui.yaml \
+  -f infra/compose.qr-interbank.yaml \
+  --profile phase18 run --rm phase18-seed
+```
+
+Después del seed, emite `$1,000.00 USD` para cada posición mediante emisión sintética de operador, con una clave idempotente fija y su propio diario:
 
 ```sh
 docker compose --env-file infra/config.env.template \
@@ -55,11 +65,7 @@ Ese comando es seguro de repetir con la misma configuración: no vuelve a emitir
 
 ### Ejecutar el proxy local para Android Emulator
 
-El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Desde la raíz del repositorio, inicia Costa:
-
-```sh
-docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d bank-core
-```
+El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Para iniciar sesión desde Android, usa el [perfil OIDC local](../../infra/oidc/README.md) para iniciar Keycloak y Costa con el mismo emisor público (`http://10.0.2.2:8180` por defecto). Antes de abrir la app, crea una identidad sintética y vincula su `sub` con el cliente de Costa como indica esa guía. Iniciar Costa sin el perfil OIDC no habilita el inicio de sesión de la wallet.
 
 El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loopback mediante `COSTA_BANK_CORE_PORT`; el puerto base `8081` sigue publicado. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía únicamente rutas explícitas de cliente desde `/api/v1/...` a `/v1/...`. La lista por método incluye cuentas y lecturas asociadas, verificación y pagos QR, transferencias y las rutas OIDC de cuentas y pago; rechaza rutas internas, administrativas, de propietario QR y de ciclo de reserva. No registra parámetros de consulta. Las credenciales y la autorización siguen siendo responsabilidad del banco.
 
@@ -73,9 +79,9 @@ El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loo
 2. En otra terminal, desde `mobile/wallet`, inicia la app en el emulador Android:
 
    ```sh
-   flutter run -d emulator-5554 \\
-     --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \\
-     --dart-define=CHOLONET_OIDC_ISSUER=http://10.0.2.2:8180/realms/cholopay-local \\
+   flutter run -d emulator-5554 \
+     --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \
+     --dart-define=CHOLONET_OIDC_ISSUER=http://10.0.2.2:8180/realms/cholopay-local \
      --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true
    ```
 
