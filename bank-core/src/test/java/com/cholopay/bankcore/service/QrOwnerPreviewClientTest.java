@@ -43,7 +43,7 @@ class QrOwnerPreviewClientTest {
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/v1/qr/owner-previews", exchange->{
             byte[] response=mapper.writeValueAsBytes(Map.of("ownerParticipantId",UUID.randomUUID().toString(),"qrKeyId",key.toString(),
-                    "payloadHash",digest,"owner","wrong","recipient","••••1234","kind","STATIC"));
+                    "payloadHash",digest,"owner","wrong","recipient","••••1234","kind","STATIC","currency","USD"));
             exchange.sendResponseHeaders(200,response.length); try(var out=exchange.getResponseBody()){out.write(response);}
         }); server.start();
         try { assertThrows(QrOwnerPreviewClient.PreviewUnavailableException.class,()->client(owner,server,"/v1/qr/owner-previews").preview(owner,key,payload)); }
