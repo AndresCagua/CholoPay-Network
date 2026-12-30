@@ -7,13 +7,19 @@ NETWORK="p24-bank-${SUFFIX}"
 DB="p24-db-${SUFFIX}"
 KC="p24-keycloak-${SUFFIX}"
 BANK="p24-costa-${SUFFIX}"
+SIERRA="p24-sierra-${SUFFIX}"
+SIERRA_DB="p24-sierra-db-${SUFFIX}"
 PROBE="p24-probe-${SUFFIX}"
 IMAGE="p24-bank-core:${SUFFIX}"
 NET_IMAGE="p24-network:${SUFFIX}"
 NET_DB="p24-network-db-${SUFFIX}"
 NET_SERVICE="p24-network-api-${SUFFIX}"
+COSTA_QR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+SIERRA_OWNER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+SIERRA_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 DIRECTORY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 DIRECTORY_PARTICIPANT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+NETWORK_ADAPTER_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 OPERATOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 SUBNET="10.255.30.0/24"
 DB_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
@@ -21,7 +27,7 @@ KC_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
 cleanup() {
-  for container in "$PROBE" "$BANK" "$KC" "$NET_SERVICE" "$NET_DB" "$DB"; do
+  for container in "$PROBE" "$SIERRA" "$BANK" "$KC" "$NET_SERVICE" "$NET_DB" "$SIERRA_DB" "$DB"; do
     if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
   done
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
@@ -53,7 +59,13 @@ done
 docker run -d --name "$NET_SERVICE" --network "$NETWORK" --network-alias network \
   -e "NETWORK_DB_URL=postgres://cholopay:$DB_PASSWORD@network-db:5432/cholopay_network?sslmode=disable" \
   -e "OPERATOR_CONSOLE_TOKEN=$OPERATOR_TOKEN" -e "DIRECTORY_PORT_TOKEN=$DIRECTORY_TOKEN" \
-  -e "DIRECTORY_PARTICIPANT_TOKENS=00000000-0000-4000-8000-000000000101=$DIRECTORY_PARTICIPANT_TOKEN" "$NET_IMAGE" >/dev/null
+  -e SETTLEMENT_OPERATOR_FUNDING_ENABLED=true \
+  -e "QR_INSTRUCTION_PARTICIPANT_TOKENS={\"00000000-0000-4000-8000-000000000101\":\"$COSTA_QR_TOKEN\"}" \
+  -e 'QR_RECEIVER_CLEARING_ACCOUNT_IDS={"00000000-0000-4000-8000-000000000102":"00000000-0000-0000-0000-000000000014"}' \
+  -e "DIRECTORY_PARTICIPANT_TOKENS=00000000-0000-4000-8000-000000000101=$DIRECTORY_PARTICIPANT_TOKEN,00000000-0000-4000-8000-000000000102=$DIRECTORY_PARTICIPANT_TOKEN" \
+  -e "NETWORK_ADAPTER_SECRET=$NETWORK_ADAPTER_SECRET" \
+  -e 'BANK_RECEIVER_CREDIT_URL=http://bank-core/internal/v1/receiver-credits' \
+  -e "BANK_RECEIVER_ROUTES=00000000-0000-4000-8000-000000000102=http://bank-core-sierra:8080/internal/v1/receiver-credits|$NETWORK_ADAPTER_SECRET" "$NET_IMAGE" >/dev/null
 for attempt in $(seq 1 30); do
   if docker run --rm --network "$NETWORK" curlimages/curl:8.12.1 --max-time 3 -fsS http://network:8080/health/live >/dev/null 2>&1; then break; fi
   if [ "$attempt" -eq 30 ]; then docker logs "$NET_SERVICE"; echo 'Network readiness timeout' >&2; exit 1; fi
@@ -75,16 +87,22 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 
+docker run -d --name "$SIERRA_DB" --network "$NETWORK" --network-alias sierra-db \
+  -e POSTGRES_DB=cholopay_sierra -e POSTGRES_USER=cholopay -e "POSTGRES_PASSWORD=$DB_PASSWORD" postgres:17-alpine >/dev/null
 docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core \
   -e DB_URL=jdbc:postgresql://costa-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASSWORD" \
   -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 \
   -e NETWORK_ID=00000000-0000-4000-8000-000000000201 \
   -e CHOLONET_DIRECTORY_URL=http://network:8080/internal/v1/directory -e "DIRECTORY_PORT_TOKEN=$DIRECTORY_TOKEN" \
   -e "DIRECTORY_PARTICIPANT_TOKEN=$DIRECTORY_PARTICIPANT_TOKEN" \
-  -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" \
+  -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" -e "NETWORK_ADAPTER_SECRET=$NETWORK_ADAPTER_SECRET" \
   -e CHOLOPAY_OIDC_ISSUER=http://keycloak:8080/realms/cholopay-local -e CHOLOPAY_OIDC_AUDIENCE=bank-api \
   -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs \
   -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true \
+  -e QR_PROTOCOL_RESERVATIONS_ENABLED=true \
+  -e BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID=00000000-0000-0000-0000-000000000004 \
+  -e "QR_OWNER_ROUTES={\"00000000-0000-4000-8000-000000000102\":{\"url\":\"http://bank-core-sierra:8080\",\"token\":\"$SIERRA_OWNER_TOKEN\"}}" \
+  -e QR_NETWORK_BASE_URL=http://network:8080 -e "QR_NETWORK_PARTICIPANT_TOKEN=$COSTA_QR_TOKEN" \
   -e CHOLOPAY_SANDBOX_FUNDING_ENABLED=true -e CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN="$BANK_ADMIN" \
   -e SPRING_PROFILES_ACTIVE=local \
   "$IMAGE" >/dev/null
@@ -95,11 +113,27 @@ for attempt in $(seq 1 180); do
   sleep 2
 done
 
+docker run -d --name "$SIERRA" --network "$NETWORK" --network-alias bank-core-sierra \
+  -e DB_URL=jdbc:postgresql://sierra-db:5432/cholopay_sierra -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASSWORD" \
+  -e PARTICIPANT_ID=BANCO_SIERRA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000102 \
+  -e NETWORK_ID=00000000-0000-4000-8000-000000000201 \
+  -e CHOLONET_DIRECTORY_URL=http://network:8080/internal/v1/directory -e "DIRECTORY_PORT_TOKEN=$DIRECTORY_TOKEN" \
+  -e "DIRECTORY_PARTICIPANT_TOKEN=$DIRECTORY_PARTICIPANT_TOKEN" \
+  -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$SIERRA_ADMIN" -e "QR_OWNER_CLAIM_TOKEN=$SIERRA_OWNER_TOKEN" \
+  -e "NETWORK_ADAPTER_SECRET=$NETWORK_ADAPTER_SECRET" -e QR_PROTOCOL_RESERVATIONS_ENABLED=true -e BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID=00000000-0000-0000-0000-000000000014 \
+  "$IMAGE" >/dev/null
+for attempt in $(seq 1 180); do
+  if docker run --rm --network "$NETWORK" curlimages/curl:8.12.1 --max-time 3 -fsS http://bank-core-sierra:8080/health/ready >/dev/null 2>&1; then break; fi
+  if [ "$attempt" -eq 180 ]; then docker logs "$SIERRA"; echo 'Sierra bank-core readiness timeout' >&2; exit 1; fi
+  sleep 2
+done
+
 docker run --rm --name "$PROBE" --network "$NETWORK" \
   -v "$ROOT/infra/tests/p24_oidc_bank_acceptance.py:/probe/p24_oidc_bank_acceptance.py:ro" \
   -v "$ROOT/infra/tests/p24_oidc_real_acceptance.py:/probe/p24_oidc_real_acceptance.py:ro" \
   -e P24_TEST_ISSUER=http://keycloak:8080/realms/cholopay-local \
   -e P24_TEST_ADMIN=p24admin -e "P24_TEST_ADMIN_PASSWORD=$KC_PASSWORD" \
   -e P24_TEST_BANK=http://bank-core:8080 -e "P24_TEST_BANK_ADMIN=$BANK_ADMIN" \
-  -e "P24_TEST_OPERATOR_TOKEN=$OPERATOR_TOKEN" \
+  -e "P24_TEST_OPERATOR_TOKEN=$OPERATOR_TOKEN" -e "P24_TEST_COSTA_QR_TOKEN=$COSTA_QR_TOKEN" \
+  -e P24_TEST_SIERRA=http://bank-core-sierra:8080 -e "P24_TEST_SIERRA_ADMIN=$SIERRA_ADMIN" \
   python:3.13-alpine python /probe/p24_oidc_bank_acceptance.py

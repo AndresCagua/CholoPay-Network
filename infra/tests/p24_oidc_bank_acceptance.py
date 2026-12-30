@@ -57,7 +57,8 @@ def bank_request(opener, path, *, bearer=None, body=None, key=None):
     headers = {'Content-Type': 'application/json'}
     if bearer: headers['Authorization'] = 'Bearer ' + bearer
     if key: headers['Idempotency-Key'] = key
-    req = urllib.request.Request(BANK + path, data=None if body is None else json.dumps(body).encode(),
+    url = path if path.startswith('http') else (BANK + path)
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers=headers, method='GET' if body is None else 'POST')
     try:
         with opener.open(req, timeout=15) as response: return response.status, json.loads(response.read())
@@ -66,6 +67,32 @@ def bank_request(opener, path, *, bearer=None, body=None, key=None):
         try: value = json.loads(raw)
         except ValueError: value = raw.decode(errors='replace')
         return error.code, value
+
+
+def account_balance(opener, bank, account_id, bearer):
+    status, value = bank_request(opener, f'{bank}/v1/accounts/{account_id}/balance', bearer=bearer)
+    if status == 404:
+        status, value = bank_request(opener, f'{bank}/v1/wallet/accounts', bearer=bearer)
+        need(status == 200, f'wallet account balance read failed: HTTP {status} {value}')
+        account = next((item for item in value.get('accounts', []) if item.get('account_id') == account_id), None)
+        need(account is not None, f'wallet account balance omitted {account_id}: {value}')
+        return account.get('balance_minor')
+    need(status == 200, f'account balance read failed: HTTP {status} {value}')
+    return value.get('balance_minor')
+
+
+def provision_settlement_participant(opener, participant_id, name, operator_token):
+    status, value = bank_request(
+        opener, 'http://network:8080/internal/v1/operator/settlement-accounts',
+        bearer=operator_token,
+        body={'participant_id':participant_id, 'opening_balance_minor':100000, 'currency':'USD',
+              'reason':'isolated P24 QR settlement float'},
+        key='p24-qr-settlement-account-' + name.lower(),
+    )
+    need(status in (200, 201) and value.get('participant_id') == participant_id
+         and value.get('currency') == 'USD' and value.get('balance_minor') == 100000,
+         f'{name} settlement account provisioning failed: HTTP {status} {value}')
+    print(f'P24 {name} isolated settlement float provisioned')
 
 
 def main():
@@ -144,6 +171,26 @@ def main():
         except urllib.error.HTTPError as error:
             status = error.code
         need(status == 201, f'Network {path} registration HTTP {status}')
+    # Register Sierra alongside Costa using the same isolated network/operator fixture.
+    sierra_participant_id = '00000000-0000-4000-8000-000000000102'
+    req = urllib.request.Request(
+        'http://network:8080/internal/v1/operator/participants',
+        data=json.dumps({'participant_id': sierra_participant_id, 'network_id': network_id, 'code': 'BANCO_SIERRA'}).encode(),
+        headers={'Authorization': 'Bearer ' + operator_token, 'Content-Type': 'application/json'}, method='POST')
+    try:
+        with opener.open(req, timeout=15) as response: status = response.status
+    except urllib.error.HTTPError as error: status = error.code
+    need(status == 201, f'Network Sierra participant registration HTTP {status}')
+    sierra = os.environ['P24_TEST_SIERRA'].rstrip('/')
+    sierra_admin = os.environ['P24_TEST_SIERRA_ADMIN']
+    provision_settlement_participant(opener, '00000000-0000-4000-8000-000000000101', 'Costa', operator_token)
+    provision_settlement_participant(opener, '00000000-0000-4000-8000-000000000102', 'Sierra', operator_token)
+    req = urllib.request.Request(sierra + '/v1/customers', data=json.dumps({'synthetic_reference':'p24-sierra-owner-'+suffix}).encode(),
+                                 headers={'Authorization':'Bearer '+sierra_admin,'Content-Type':'application/json'}, method='POST')
+    with opener.open(req, timeout=15) as response: sierra_owner = json.loads(response.read())
+    sierra_account = sierra_owner['accounts'][0]['account_id']
+    sierra_owner_token = sierra_owner['access_token']
+
     owner_ref='p24-qr-owner-'+suffix
     req=urllib.request.Request(BANK+'/v1/customers',data=json.dumps({'synthetic_reference':owner_ref}).encode(),headers={'Authorization':'Bearer '+BANK_ADMIN,'Content-Type':'application/json'},method='POST')
     with opener.open(req,timeout=15) as response: owner=json.loads(response.read())
@@ -176,6 +223,63 @@ def main():
     status,owner_after=bank_request(opener,f'/v1/accounts/{owner_account}/balance',bearer=owner_token)
     need(status==200 and owner_after.get('balance_minor')==250,'owner balance was not credited exactly once')
     need(paid.get('amount_minor')==250,'payment amount mismatch')
+
+    # Cross-bank preview is OIDC-authenticated at Costa but resolved by Sierra's real owner route.
+    sierra_key_value = 'p24-sierra-' + suffix
+    status, sierra_key = bank_request(opener, sierra + '/v1/keys', bearer=sierra_owner_token,
+        body={'accountId':sierra_account,'keyType':'RANDOM','keyValue':sierra_key_value,'accountKind':'PERSONAL'},
+        key='p24-sierra-key-'+suffix)
+    need(status == 201, f'Sierra owner key provisioning failed: HTTP {status} {sierra_key}')
+    sierra_key_id = sierra_key.get('keyId') or sierra_key.get('key_id')
+    need(sierra_key_id, f'Sierra key response omitted key ID: {sierra_key}')
+    status, sierra_qr = bank_request(opener, f'{sierra}/v1/keys/{sierra_key_id}/qr', bearer=sierra_owner_token)
+    need(status == 200 and sierra_qr.get('payload'), f'Sierra QR provisioning failed: HTTP {status} {sierra_qr}')
+    remote_payload = sierra_qr['payload']
+    payer_before_preview = account_balance(opener, BANK, source_account, tokens[0])
+    receiver_before_preview = account_balance(opener, sierra, sierra_account, sierra_owner_token)
+    need(payer_before_preview == 750 and receiver_before_preview == 0,
+         f'remote pre-preview balances unexpected: payer={payer_before_preview} receiver={receiver_before_preview}')
+    status, remote_preview = bank_request(opener, '/v1/wallet/qr/payment-previews', bearer=tokens[0], body={'payload':remote_payload})
+    need(status == 200, f'OIDC remote Sierra QR preview failed: HTTP {status} {remote_preview}')
+    need(remote_preview.get('currency') == 'USD', f'remote preview currency mismatch: {remote_preview}')
+    need(account_balance(opener, BANK, source_account, tokens[0]) == payer_before_preview
+         and account_balance(opener, sierra, sierra_account, sierra_owner_token) == receiver_before_preview,
+         'remote QR preview changed payer or receiver balance')
+    remote_payment_key = 'p24-qr-sierra-payment-' + suffix
+    remote_payment_body = {'source_account_id':source_account,'payload':remote_payload,'amount_minor':250}
+    remote_status, remote_paid = bank_request(opener, '/v1/wallet/qr/payments', bearer=tokens[0], body=remote_payment_body, key=remote_payment_key)
+    need(remote_status in (200, 202), f'OIDC remote Sierra payment not accepted: HTTP {remote_status} {remote_paid}')
+    need(remote_paid.get('state') == 'PENDING', f'remote payment should be truthfully nonterminal PENDING: {remote_paid}')
+    remote_replay_status, remote_replay = bank_request(opener, '/v1/wallet/qr/payments', bearer=refreshed,
+        body=remote_payment_body, key=remote_payment_key)
+    need(remote_replay_status in (200, 202) and remote_replay.get('transfer_id') == remote_paid.get('transfer_id')
+         and remote_replay.get('state') == 'PENDING', f'remote same-key replay changed identity or state: HTTP {remote_replay_status} {remote_replay}')
+    transfer_id = remote_paid.get('transfer_id')
+    need(transfer_id, f'remote payment omitted transfer ID: {remote_paid}')
+    deadline = time.monotonic() + 60
+    terminal = None
+    while time.monotonic() < deadline:
+        transfer_status, transfer = bank_request(opener, f'http://network:8080/internal/v1/transfers/{transfer_id}')
+        if transfer_status == 200 and transfer.get('state', transfer.get('State')) == 'COMPLETED':
+            terminal = transfer
+            break
+        time.sleep(0.25)
+    need(terminal is not None, f'remote settlement did not complete within 60s: last transfer={transfer if "transfer" in locals() else None}')
+    evidence_status, evidence = bank_request(opener, f'http://network:8080/internal/v1/settlements/{transfer_id}/evidence',
+        bearer=os.environ['P24_TEST_COSTA_QR_TOKEN'])
+    need(evidence_status == 200 and evidence.get('state') == 'SETTLED_JOURNAL_COMMITTED'
+         and len(evidence.get('evidence_hash', '')) == 64,
+         f'machine settlement evidence missing: HTTP {evidence_status} {evidence}')
+    final_status, final_replay = bank_request(opener, '/v1/wallet/qr/payments', bearer=refreshed,
+        body=remote_payment_body, key=remote_payment_key)
+    need(final_status in (200, 202) and final_replay.get('transfer_id') == transfer_id
+         and final_replay.get('state') == 'COMPLETED',
+         f'post-settlement same-key replay changed transfer/state: HTTP {final_status} {final_replay}')
+    payer_final = account_balance(opener, BANK, source_account, tokens[0])
+    receiver_final = account_balance(opener, sierra, sierra_account, sierra_owner_token)
+    need(payer_final == 500 and receiver_final == 250,
+         f'remote settlement balances were not applied exactly once: payer={payer_final} receiver={receiver_final}')
+    print(f'P24 OIDC remote Sierra QR settlement PASS: transfer={transfer_id}; evidence={evidence.get("state")}; payer=500 receiver=250 after one 250 payment and same-key replay')
     _,id_token,_=access_token(users[0],password)
     status,_,_=request(opener,BANK+'/v1/wallet/accounts',bearer=id_token)
     need(status==401,f'ID token accepted with HTTP {status}')
