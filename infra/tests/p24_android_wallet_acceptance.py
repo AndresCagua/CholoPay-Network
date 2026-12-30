@@ -151,7 +151,9 @@ def summarize_keycloak_input_state(xml,username,password):
     username_values=[n.attrib.get('text','') for n in form_nodes if 'username' in n.attrib.get('resource-id','').lower()]
     password_values=[n.attrib.get('text','') for n in form_nodes if 'password' in n.attrib.get('resource-id','').lower()]
     masks=set('•●*·')
+    placeholders={'username','user name','email','password','enter username','enter your username','enter password','enter your password'}
     def state(values,expected,masked=False):
+        values=[value for value in values if normalized(value) not in placeholders]
         if expected in values:return 'match'
         if masked and any(len(value)==len(expected) and value and all(char in masks for char in value) for value in values):
             return 'masked-length-match'
@@ -265,6 +267,9 @@ def main():
         mismatch='<hierarchy><node resource-id="username" text="someone"/><node resource-id="password" text="***"/></hierarchy>'
         if summarize_keycloak_input_state(mismatch,username,password)!='username=mismatch;password=mismatch':
             fail('sanitized Keycloak input state did not identify mismatched fields')
+        placeholders='<hierarchy><node resource-id="username" text="Username"/><node resource-id="password" text="Password"/></hierarchy>'
+        if summarize_keycloak_input_state(placeholders,username,password)!='username=unavailable;password=unavailable':
+            fail('Keycloak placeholders were incorrectly treated as entered credential mismatches')
         empty='<hierarchy><node resource-id="username" text=""/><node resource-id="password" text=""/></hierarchy>'
         if summarize_keycloak_input_state(empty,username,password)!='username=unavailable;password=unavailable':
             fail('empty Keycloak input state was not reported as unavailable')
