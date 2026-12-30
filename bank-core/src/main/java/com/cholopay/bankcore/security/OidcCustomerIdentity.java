@@ -1,6 +1,11 @@
 package com.cholopay.bankcore.security;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -29,8 +34,31 @@ public final class OidcCustomerIdentity {
         this.bindings = bindings;
     }
 
+    /** Verified identity values used for customer-scoped authorization and stable session derivation. */
+    public record VerifiedPrincipal(String participant, String issuer, String subject, UUID customerId) {}
+
+    /** Derives a stable opaque identifier without incorporating bearer credentials. */
+    public String sessionId(String accessToken, String participant) {
+        VerifiedPrincipal principal = verifiedPrincipal(accessToken, participant);
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String value : new String[] { principal.participant(), principal.issuer(), principal.subject(), principal.customerId().toString() }) {
+                byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+                digest.update(bytes);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable", ex);
+        }
+    }
+
     /** The decoder must be configured to verify signatures against the trusted issuer. */
     public UUID resolve(String accessToken, String participant) {
+        return verifiedPrincipal(accessToken, participant).customerId();
+    }
+
+    private VerifiedPrincipal verifiedPrincipal(String accessToken, String participant) {
         if (accessToken == null || accessToken.isBlank() || participant == null || participant.isBlank()) {
             throw new SecurityException("customer authorization is invalid");
         }
@@ -48,8 +76,9 @@ public final class OidcCustomerIdentity {
                 || (jwt.getNotBefore() != null && jwt.getNotBefore().isAfter(now))) {
             throw new SecurityException("customer authorization is invalid");
         }
-        return bindings.findActive(participant, issuer, jwt.getSubject())
+        UUID customerId = bindings.findActive(participant, issuer, jwt.getSubject())
                 .orElseThrow(() -> new SecurityException("customer authorization is invalid"));
+        return new VerifiedPrincipal(participant, issuer, jwt.getSubject(), customerId);
     }
 
     private static boolean isAccessToken(Jwt jwt) {

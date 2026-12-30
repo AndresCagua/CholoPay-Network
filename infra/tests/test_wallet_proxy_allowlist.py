@@ -93,6 +93,17 @@ class WalletProxyAllowlistTest(unittest.TestCase):
                 self.assertEqual(404, status)
                 self.assertEqual([], Upstream.requests)
 
+    def test_forwards_only_get_to_wallet_session_with_customer_authorization(self):
+        path = '/api/v1/wallet/session'
+        headers = {'Authorization': 'Bearer fixture-token'}
+        Upstream.requests.clear()
+        Upstream.authorizations.clear()
+        self.assertEqual(404, self.request('POST', path, b'{}', headers)[0])
+        self.assertEqual([], Upstream.requests)
+        self.assertEqual((200, b'upstream'), self.request('GET', path, headers=headers))
+        self.assertEqual([('GET', '/v1/wallet/session')], Upstream.requests)
+        self.assertEqual(['Bearer fixture-token'], Upstream.authorizations)
+
     def test_preserves_authorized_wallet_account_route(self):
         Upstream.requests.clear()
         Upstream.authorizations.clear()

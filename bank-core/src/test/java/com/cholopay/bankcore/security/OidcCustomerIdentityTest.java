@@ -34,6 +34,29 @@ class OidcCustomerIdentityTest {
     }
 
     @Test
+    void sessionIdIsStableAcrossTokenRotationAndDistinctAcrossSubjectsAndBindings() {
+        JwtDecoder decoder = mock(JwtDecoder.class);
+        Jwt first = token(ISSUER, List.of(AUDIENCE));
+        Jwt second = Jwt.withTokenValue("rotated-token").header("alg", "RS256").issuer(ISSUER)
+                .subject("customer-subject").audience(List.of(AUDIENCE)).claim("token_use", "access")
+                .issuedAt(Instant.now().minusSeconds(2)).expiresAt(Instant.now().plusSeconds(300)).build();
+        Jwt otherSubject = Jwt.withTokenValue("other-subject").header("alg", "RS256").issuer(ISSUER)
+                .subject("another-subject").audience(List.of(AUDIENCE)).claim("token_use", "access")
+                .issuedAt(Instant.now().minusSeconds(2)).expiresAt(Instant.now().plusSeconds(300)).build();
+        when(decoder.decode("first")).thenReturn(first);
+        when(decoder.decode("rotated")).thenReturn(second);
+        when(decoder.decode("other")).thenReturn(otherSubject);
+        UUID customer = UUID.randomUUID();
+        OidcCustomerIdentity identity = new OidcCustomerIdentity(decoder, ISSUER, AUDIENCE,
+                (participant, issuer, subject) -> Optional.of(PARTICIPANT.equals(participant) && "customer-subject".equals(subject)
+                        ? customer : UUID.nameUUIDFromBytes((participant + subject).getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        assertEquals(identity.sessionId("first", PARTICIPANT), identity.sessionId("rotated", PARTICIPANT));
+        assertNotEquals(identity.sessionId("first", PARTICIPANT), identity.sessionId("other", PARTICIPANT));
+        assertNotEquals(identity.sessionId("first", PARTICIPANT), identity.sessionId("first", "bank-b"));
+        assertEquals(customer, identity.resolve("first", PARTICIPANT));
+    }
+
+    @Test
     void signedAccessTokenRequiresTheTrustedSigningKey() throws Exception {
         java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);

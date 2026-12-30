@@ -34,6 +34,25 @@ paths:
         '409': {description: La identidad ya tiene un vínculo en este banco}
         '422': {description: Datos inválidos o cliente no perteneciente a este banco}
         '503': {description: Configuración bancaria no disponible}
+  /v1/wallet/session:
+    get:
+      summary: Obtener el identificador opaco para recuperar intentos propios
+      description: Permanece estable al renovar el access token del mismo vínculo; no es una credencial ni autoriza un pago.
+      security: [{oidcCustomerBearer: []}]
+      responses:
+        '200':
+          description: Identidad de recuperación vinculada al banco y al usuario autenticado
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id]
+                properties:
+                  session_id: {type: string, minLength: 1}
+        '401': {description: Access token ausente, inválido o sin vínculo activo}
+        '503': {description: Identidad o almacenamiento no disponible}
   /v1/wallet/accounts:
     get:
       summary: Consultar cuentas del cliente con sesión OIDC

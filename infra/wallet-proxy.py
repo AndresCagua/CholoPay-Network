@@ -16,6 +16,7 @@ BANK_CORE_URL = os.environ.get("WALLET_BANK_CORE_URL", "http://127.0.0.1:8081").
 EXACT_ROUTES = {
     ("GET", "/api/v1/accounts"),
     ("GET", "/api/v1/wallet/accounts"),
+    ("GET", "/api/v1/wallet/session"),
     ("POST", "/api/v1/qr/verify"),
     ("POST", "/api/v1/qr/payments"),
     ("POST", "/api/v1/wallet/qr/payment-previews"),
