@@ -99,6 +99,7 @@ docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core \
   -e CHOLOPAY_OIDC_ISSUER=http://keycloak:8080/realms/cholopay-local -e CHOLOPAY_OIDC_AUDIENCE=bank-api \
   -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs \
   -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true \
+  -e CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL=true \
   -e QR_PROTOCOL_RESERVATIONS_ENABLED=true \
   -e BANK_QR_INTERBANK_CLEARING_ACCOUNT_ID=00000000-0000-0000-0000-000000000004 \
   -e "QR_OWNER_ROUTES={\"00000000-0000-4000-8000-000000000102\":{\"url\":\"http://bank-core-sierra:8080\",\"token\":\"$SIERRA_OWNER_TOKEN\"}}" \

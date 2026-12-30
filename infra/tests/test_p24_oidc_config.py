@@ -55,6 +55,13 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertEqual(['http://localhost:3001/oidc/callback', 'http://localhost:3002/oidc/callback',
                           'http://localhost:3003/oidc/callback'], clients['wallet-web']['redirectUris'])
 
+    def test_interbank_acceptance_explicitly_allows_local_owner_http_only(self):
+        runner = (ROOT / 'infra/tests/run_p24_oidc_bank_acceptance.sh').read_text()
+        setting = '-e CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL=true \\\n  -e QR_PROTOCOL_RESERVATIONS_ENABLED=true'
+        self.assertEqual(runner.count('CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL=true'), 1)
+        self.assertIn(setting, runner)
+        self.assertIn('http://bank-core-sierra:8080', runner)
+
     def test_overlay_is_opt_in_and_local_only(self):
         overlay = (ROOT / 'infra/compose.p24-oidc.yaml').read_text()
         self.assertIn('127.0.0.1:${P24_OIDC_PORT:-8180}:8080', overlay)
