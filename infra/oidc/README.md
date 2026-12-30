@@ -1,20 +1,29 @@
 # P24: proveedor OIDC local de desarrollo
 
-Esta configuración es **solo para un entorno local aislado** y no debe utilizarse en producción. `compose.p24-oidc.yaml` es un overlay opt-in: no cambia el stack base ni contiene contraseñas. Usa Keycloak `26.4.7`, un realm efímero, el tema de login CholoPay y clientes públicos con Authorization Code y PKCE S256. La aplicación nunca recibe la contraseña administrativa del proveedor ni un secreto de cliente.
+Esta configuración es **solo para un entorno local aislado** y no debe utilizarse en producción. `compose.p24-oidc.yaml` es un overlay opt-in: no cambia el stack base ni contiene contraseñas. Usa Keycloak `26.4.7`, un realm local para datos sintéticos persistido en un volumen, el tema de login CholoPay y clientes públicos con Authorization Code y PKCE S256. La aplicación nunca recibe la contraseña administrativa del proveedor ni un secreto de cliente.
 
 ## Preparar el proveedor
 
-1. Elige la URL pública que usará **el navegador que realiza el login**. Para el navegador del emulador Android, el valor predeterminado es `http://10.0.2.2:8180`. Para un navegador en el host, establece `P24_OIDC_PUBLIC_URL=http://localhost:8180`. El `issuer` de Keycloak y la configuración del banco deben coincidir exactamente; `localhost` y `10.0.2.2` no son intercambiables. Para usar ambos simultáneamente, configura un nombre que ambos puedan resolver y enrutar, y registra sus orígenes y callbacks exactos. Si cambias `P24_OIDC_PORT`, ajusta también el puerto en `P24_OIDC_PUBLIC_URL`.
-2. Proporciona `P24_KEYCLOAK_ADMIN` y `P24_KEYCLOAK_ADMIN_PASSWORD` mediante tu gestor local de secretos o una entrada privada del terminal. Son credenciales temporales del proveedor, **no** credenciales de cliente ni del banco. No las agregues a archivos del repositorio, al APK ni a los logs.
-3. Desde la raíz, con las variables anteriores disponibles, inicia el overlay junto con el Compose base:
+1. El issuer local predeterminado es `http://localhost:8180`, accesible desde un navegador del host. Para usar la misma identidad desde Android Emulator, ejecuta `adb reverse tcp:8180 tcp:8180` y configura la app con ese mismo issuer; conserva `http://10.0.2.2:3000` para alcanzar el proxy de la API. Keycloak, los tres bancos y el cliente OIDC deben usar el issuer idéntico. Si cambias `P24_OIDC_PORT`, ajusta también el puerto en `P24_OIDC_PUBLIC_URL` y en la regla `adb reverse`.
+2. Proporciona `P24_KEYCLOAK_ADMIN`, `P24_KEYCLOAK_ADMIN_PASSWORD` y el secreto local requerido `CHOLONET_HMAC_SECRET` mediante tu gestor local de secretos o una entrada privada del terminal. Son credenciales de infraestructura, **no** credenciales de cliente ni del banco. No las agregues a archivos del repositorio, al APK ni a los logs.
+3. Desde la raíz, crea el volumen local de Keycloak (es idempotente y conserva sus datos al repetirlo):
 
    ```sh
-   docker compose --env-file infra/config.env.template -f infra/compose.yaml -f infra/compose.p24-oidc.yaml up -d keycloak bank-core
+   docker volume create cholopay_phase1_keycloak_data
    ```
 
-Keycloak se publica solo en `127.0.0.1:${P24_OIDC_PORT:-8180}`. Los tres bancos validan el issuer público, pero obtienen las claves desde `http://keycloak:8080` dentro de la red de Compose. El comando solo inicia Costa; si necesitas pruebas web con Sierra y Oriente, agrega los servicios `bank-core-sierra` y `bank-core-oriente` al comando de arranque correspondiente. El perfil `local` permite HTTP únicamente para esta configuración de desarrollo. El puerto base `127.0.0.1:8081` de Costa se conserva. El proxy de wallet no debe exponer las rutas administrativas de Keycloak o del banco.
+   Si cambias `COMPOSE_PROJECT_NAME`, usa ese nombre seguido de `_keycloak_data`. Al migrar un contenedor existente, copia primero su directorio `/opt/keycloak/data/h2` a este volumen. Luego, con las variables anteriores disponibles, inicia el overlay junto con el Compose base:
 
-El tema `cholopay` extiende el tema de login `keycloak.v2`, conserva sus formularios y aplica la paleta violeta oscura de la wallet. Se monta en modo solo lectura; el realm nuevo lo selecciona mediante `loginTheme`. Keycloak importa el JSON del realm solo cuando ese realm todavía no existe. Si ya tienes un realm activo, selecciona **Realm settings → Themes → Login theme → cholopay** en la consola administrativa después de que el contenedor tenga montado el tema. Recrear el contenedor local puede borrar los usuarios del realm efímero; no lo hagas si necesitas conservarlos.
+   ```sh
+   docker compose --env-file infra/config.env.template \
+     -f infra/compose.yaml -f infra/compose.ui.yaml -f infra/compose.p24-oidc.yaml \
+     --profile ui up -d keycloak bank-core bank-core-sierra bank-core-oriente \
+     bank-costa-web bank-sierra-web bank-oriente-web
+   ```
+
+Keycloak se publica solo en `127.0.0.1:${P24_OIDC_PORT:-8180}` y persiste el H2 local en el volumen externo `keycloak-data`, por lo que recrear el contenedor conserva el realm y sus usuarios; borrar ese volumen elimina los datos. Usa preferentemente `http://localhost:3001`, `:3002` y `:3003`; si abres un banco como `http://127.0.0.1:<puerto>`, su frontend redirige a la URL equivalente `localhost` antes de iniciar OIDC. El realm permite ambos callbacks exactos para instalaciones nuevas. Los tres bancos validan el issuer público, pero obtienen las claves desde `http://keycloak:8080` dentro de la red de Compose. El perfil `local` permite HTTP únicamente para esta configuración de desarrollo. El puerto base `127.0.0.1:8081` de Costa se conserva. El proxy de wallet no debe exponer las rutas administrativas de Keycloak o del banco.
+
+El tema `cholopay` extiende el tema de login `keycloak.v2`, conserva sus formularios y aplica la paleta violeta oscura de la wallet. Se monta en modo solo lectura; el realm nuevo lo selecciona mediante `loginTheme`. Keycloak importa el JSON del realm solo cuando ese realm todavía no existe. Si ya tienes un realm activo, selecciona **Realm settings → Themes → Login theme → cholopay** en la consola administrativa después de que el contenedor tenga montado el tema. El volumen `keycloak-data` conserva los usuarios y configuración local al recrear el contenedor; no lo borres mientras uses ese realm.
 
 ## Clientes y vínculos
 
@@ -24,4 +33,4 @@ Crea dos usuarios de prueba distintos desde la administración local de Keycloak
 
 Para habilitar la vista previa interbancaria, provisiona `QR_OWNER_ROUTES` con los UUID, las URLs internas y los bearers autorizados de los bancos propietarios, junto con los `*_QR_OWNER_CLAIM_TOKEN` correspondientes en cada banco. CholoPay usa ese canal para una consulta de solo lectura; la ruta `/v1/qr/owner-previews` no se publica por el proxy. La ruta de clientes es `POST /v1/wallet/qr/payment-previews`. Si el propietario no puede validar el QR o no está disponible, no se debe habilitar la confirmación.
 
-El almacenamiento de Keycloak de este overlay es efímero. Si se recrea el contenedor, pueden cambiar usuarios, claves y `sub`; vuelve a crear los usuarios y sus vínculos. No uses identidades ni credenciales reales. El arranque y la integración real con el banco deben verificarse antes de considerar completado T1; las pruebas estructurales por sí solas no prueban PKCE, callback ni aislamiento de usuarios.
+El volumen de Keycloak persiste mientras no se elimine manualmente; sigue siendo un entorno local sintético, no uses identidades ni credenciales reales. Si borras el volumen o el realm, vuelve a crear los usuarios y sus vínculos, ya que el `sub` podría cambiar. El arranque y la integración real con el banco deben verificarse antes de considerar completado T1; las pruebas estructurales por sí solas no prueban PKCE, callback ni aislamiento de usuarios.

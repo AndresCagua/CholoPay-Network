@@ -19,7 +19,7 @@ La UI usa fixtures sintéticos por defecto y conserva estados explícitos de car
 
 La wallet usa `flutter_appauth` con Authorization Code y PKCE en el navegador del sistema. No contiene secreto de cliente ni ofrece campos para escribir tokens. El cliente OIDC público `wallet-mobile` debe tener PKCE S256 y el callback `dev.cholopay.wallet:/oauth2redirect`, como en el realm local P24. El access token se conserva únicamente en memoria y se envía a bank-core; el refresh token, si el proveedor lo entrega, también permanece solo en memoria. Al cerrar sesión, ambos se descartan. No se usa el ID token para las APIs bancarias.
 
-Configura un emisor OIDC HTTPS y el API mediante `--dart-define=CHOLONET_OIDC_ISSUER=<issuer>` y `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`. Para Android Emulator, configura `http://10.0.2.2:8180/realms/cholopay-local` como emisor local; solo en el perfil local aislado agrega `--dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true`. La app limita ese permiso a `localhost`, `127.0.0.1` y `10.0.2.2`; Android permite HTTP solo en el manifiesto de debug y solo para esos hosts. No habilites HTTP para producción. Usa HTTPS fuera del entorno local aislado. El identificador y callback públicos pueden ajustarse con `CHOLONET_OIDC_CLIENT_ID` y `CHOLONET_OIDC_REDIRECT_URL`, sin secretos en el APK.
+Configura un emisor OIDC HTTPS y el API mediante `--dart-define=CHOLONET_OIDC_ISSUER=<issuer>` y `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`. Para usar el Keycloak local compartido con las webs, configura `http://localhost:8180/realms/cholopay-local` como emisor y ejecuta `adb reverse tcp:8180 tcp:8180` para que el navegador del emulador llegue al host. El API y el proxy siguen usando `http://10.0.2.2:3000`. Solo en el perfil local aislado agrega `--dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true`. La app limita ese permiso a `localhost`, `127.0.0.1` y `10.0.2.2`; Android permite HTTP solo en el manifiesto de debug y solo para esos hosts. No habilites HTTP para producción. Usa HTTPS fuera del entorno local aislado. El identificador y callback públicos pueden ajustarse con `CHOLONET_OIDC_CLIENT_ID` y `CHOLONET_OIDC_REDIRECT_URL`, sin secretos en el APK.
 
 Después de iniciar sesión, la wallet carga automáticamente `GET /api/v1/wallet/accounts` y permite seleccionar una cuenta propia. Si la API rechaza el access token vencido, intenta renovar la sesión con AppAuth; si no puede, solicita iniciar sesión de nuevo. Pega el payload CholoPay QR versionado y solicita la revisión autoritativa con `POST /api/v1/wallet/qr/payment-previews`: la app muestra únicamente destinatario enmascarado y banco devueltos por el servidor. El QR dinámico requiere importe y moneda verificados y fija el importe; el QR estático requiere un importe positivo y moneda verificada. Cambiar payload, cuenta o importe invalida la revisión. La confirmación usa `POST /api/v1/wallet/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento en la sesión actual conserva cuenta, payload, importe y clave y vuelve a comprobar que la cuenta de origen siga autorizada. Una respuesta definitiva de rechazo permite empezar una solicitud nueva.
 
@@ -67,7 +67,7 @@ Ese comando es seguro de repetir con la misma configuración: no vuelve a emitir
 
 Mantén la afinidad de tareas predeterminada de Android para `MainActivity`. Un `android:taskAffinity=""` explícito puede impedir que AppAuth complete el retorno desde el navegador, aun con el esquema de callback correcto.
 
-El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Para iniciar sesión desde Android, usa el [perfil OIDC local](../../infra/oidc/README.md) para iniciar Keycloak y Costa con el mismo emisor público (`http://10.0.2.2:8180` por defecto). Antes de abrir la app, crea una identidad sintética y vincula su `sub` con el cliente de Costa como indica esa guía. Iniciar Costa sin el perfil OIDC no habilita el inicio de sesión de la wallet.
+El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Para iniciar sesión desde Android, usa el [perfil OIDC local](../../infra/oidc/README.md) para iniciar Keycloak y los tres bancos con el mismo emisor público (`http://localhost:8180`). Antes de abrir la app, crea una identidad sintética y vincula su `sub` con el cliente de Costa como indica esa guía. Iniciar Costa sin el perfil OIDC no habilita el inicio de sesión de la wallet.
 
 El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loopback mediante `COSTA_BANK_CORE_PORT`; el puerto base `8081` sigue publicado. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía únicamente rutas explícitas de cliente desde `/api/v1/...` a `/v1/...`. La lista por método incluye cuentas y lecturas asociadas, verificación y pagos QR, transferencias y las rutas OIDC de cuentas y pago; rechaza rutas internas, administrativas, de propietario QR y de ciclo de reserva. No registra parámetros de consulta. Las credenciales y la autorización siguen siendo responsabilidad del banco.
 
@@ -81,13 +81,14 @@ El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loo
 2. En otra terminal, desde `mobile/wallet`, inicia la app en el emulador Android:
 
    ```sh
+   adb reverse tcp:8180 tcp:8180
    flutter run -d emulator-5554 \
-     --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \
-     --dart-define=CHOLONET_OIDC_ISSUER=http://10.0.2.2:8180/realms/cholopay-local \
+    --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \
+    --dart-define=CHOLONET_OIDC_ISSUER=http://localhost:8180/realms/cholopay-local \
      --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true
    ```
 
-   `10.0.2.2` permite que Android Emulator llegue al host. Si tu emulador tiene otro ID, consúltalo con `flutter devices` y reemplaza `emulator-5554`. Para detener el proxy, presiona `Ctrl+C` en la primera terminal.
+   `adb reverse` permite que Android Emulator use el issuer canónico `localhost`; `10.0.2.2` permanece como dirección del host para el proxy de API. Si tu emulador tiene otro ID, consúltalo con `flutter devices` y reemplaza `emulator-5554`. Para detener el proxy, presiona `Ctrl+C` en la primera terminal.
 
 ## Comprobaciones únicamente mediante Docker
 
