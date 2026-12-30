@@ -198,6 +198,27 @@ def query_login_events():
     except (OSError,subprocess.TimeoutExpired): return 'unavailable'
     if result.returncode: return 'unavailable'
     return summarize_login_events(result.stdout)
+def summarize_keycloak_http(raw):
+    prefix='/realms/cholopay-local'
+    routes={('GET',prefix+'/.well-known/openid-configuration'):'discovery',
+            ('GET',prefix+'/protocol/openid-connect/auth'):'authorization',
+            ('POST',prefix+'/login-actions/authenticate'):'form_post',
+            ('POST',prefix+'/protocol/openid-connect/token'):'token_post'}
+    statuses={route:set() for route in routes.values()}
+    for line in raw.splitlines():
+        fields=line.split()
+        if len(fields)<4 or fields[-4]!='P24_HTTP':continue
+        method,path,status=fields[-3:]
+        route=routes.get((method,path.split('?',1)[0]))
+        if route and re.fullmatch(r'[1-5][0-9]{2}',status):statuses[route].add(status)
+    if not statuses['discovery']:return 'unavailable'
+    return ';'.join(name+'='+(','.join(sorted(codes)) or 'none') for name,codes in statuses.items())
+def query_keycloak_http():
+    try:
+        result=subprocess.run(['docker','logs',KC_CONTAINER],capture_output=True,text=True,timeout=20)
+    except (OSError,subprocess.TimeoutExpired):return 'unavailable'
+    if result.returncode:return 'unavailable'
+    return summarize_keycloak_http(result.stdout+'\n'+result.stderr)
 def wait(predicate,what,seconds=60,*,include_visible_text=True):
     end=time.monotonic()+seconds; latest=''
     while time.monotonic()<end:
@@ -211,6 +232,7 @@ def wait(predicate,what,seconds=60,*,include_visible_text=True):
     try: login_events=query_login_events()
     except Exception: login_events='unavailable'
     print(f'ANDROID_KEYCLOAK_LOGIN_EVENTS={login_events}',file=sys.stderr)
+    print(f'ANDROID_KEYCLOAK_HTTP={query_keycloak_http()}',file=sys.stderr)
     fail(f'timeout waiting for {what}; visible text: {visible}')
 def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
 def enter_keycloak_credentials(screen,username,password):
@@ -376,6 +398,18 @@ def main():
             if [call.args for call in send.call_args_list]!=[tab]*4:
                 fail('Keycloak submit was not bounded to four focus steps')
         print('KEYCLOAK SUBMIT FOCUS UNIT PASS: only the focused button is activated')
+        return
+    if '--verify-keycloak-http-summary' in sys.argv:
+        prefix='/realms/cholopay-local'
+        sample=f'''P24_HTTP GET {prefix}/.well-known/openid-configuration 200
+P24_HTTP GET {prefix}/protocol/openid-connect/auth 200
+P24_HTTP POST {prefix}/login-actions/authenticate?session_code=synthetic-secret 302
+P24_HTTP POST {prefix}/protocol/openid-connect/token 400
+P24_HTTP POST /ignored/synthetic-secret 500'''
+        expected='discovery=200;authorization=200;form_post=302;token_post=400'
+        if summarize_keycloak_http(sample)!=expected or summarize_keycloak_http('unexpected log')!='unavailable':
+            fail('Keycloak HTTP summary did not isolate OIDC routes and status codes')
+        print('KEYCLOAK HTTP SUMMARY UNIT PASS: route categories and status codes only')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:

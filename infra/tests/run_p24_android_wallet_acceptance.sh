@@ -136,7 +136,7 @@ ready=0;for _ in $(seq 1 40);do if docker exec "$DB" pg_isready -h localhost -U 
 [ "$ready" = 1 ]||fail 'isolated PostgreSQL readiness timeout'
 ISSUER="http://10.0.2.2:$KC_PORT/realms/cholopay-local"
 KC_HOST="http://127.0.0.1:$KC_PORT"
-docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak -e KC_BOOTSTRAP_ADMIN_USERNAME=p24admin -e "KC_BOOTSTRAP_ADMIN_PASSWORD=$KC_PASS" -e "KC_HOSTNAME=http://10.0.2.2:$KC_PORT" -v "$ROOT/infra/oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro" -p "127.0.0.1:$KC_PORT:8080" quay.io/keycloak/keycloak:26.4.7 start-dev --import-realm >/dev/null;created_kc=1
+docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak -e KC_BOOTSTRAP_ADMIN_USERNAME=p24admin -e "KC_BOOTSTRAP_ADMIN_PASSWORD=$KC_PASS" -e "KC_HOSTNAME=http://10.0.2.2:$KC_PORT" -e KC_HTTP_ACCESS_LOG_ENABLED=true -e 'KC_HTTP_ACCESS_LOG_PATTERN=P24_HTTP %m %U %s' -v "$ROOT/infra/oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro" -p "127.0.0.1:$KC_PORT:8080" quay.io/keycloak/keycloak:26.4.7 start-dev --import-realm >/dev/null;created_kc=1
 ready=0;for _ in $(seq 1 110);do if curl --noproxy '*' --max-time 2 -fsS "$KC_HOST/realms/cholopay-local/.well-known/openid-configuration" >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
 [ "$ready" = 1 ]||{ docker logs "$KC"|tail -50 >&2;fail 'isolated Keycloak readiness timeout';}
 docker build -t "$IMAGE" "$ROOT/bank-core" >/dev/null;created_image=1
