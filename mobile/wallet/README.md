@@ -65,6 +65,8 @@ Ese comando es seguro de repetir con la misma configuración: no vuelve a emitir
 
 ### Ejecutar el proxy local para Android Emulator
 
+Mantén la afinidad de tareas predeterminada de Android para `MainActivity`. Un `android:taskAffinity=""` explícito puede impedir que AppAuth complete el retorno desde el navegador, aun con el esquema de callback correcto.
+
 El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Para iniciar sesión desde Android, usa el [perfil OIDC local](../../infra/oidc/README.md) para iniciar Keycloak y Costa con el mismo emisor público (`http://10.0.2.2:8180` por defecto). Antes de abrir la app, crea una identidad sintética y vincula su `sub` con el cliente de Costa como indica esa guía. Iniciar Costa sin el perfil OIDC no habilita el inicio de sesión de la wallet.
 
 El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loopback mediante `COSTA_BANK_CORE_PORT`; el puerto base `8081` sigue publicado. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía únicamente rutas explícitas de cliente desde `/api/v1/...` a `/v1/...`. La lista por método incluye cuentas y lecturas asociadas, verificación y pagos QR, transferencias y las rutas OIDC de cuentas y pago; rechaza rutas internas, administrativas, de propietario QR y de ciclo de reserva. No registra parámetros de consulta. Las credenciales y la autorización siguen siendo responsabilidad del banco.

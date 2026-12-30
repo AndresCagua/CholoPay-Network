@@ -1,5 +1,6 @@
 import json
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,18 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertEqual(['dev.cholopay.wallet:/oauth2redirect'], clients['wallet-mobile']['redirectUris'])
         self.assertEqual(['http://localhost:3001/oidc/callback', 'http://localhost:3002/oidc/callback',
                           'http://localhost:3003/oidc/callback'], clients['wallet-web']['redirectUris'])
+
+    def test_wallet_main_activity_inherits_task_affinity_for_appauth_callback(self):
+        manifest = ET.parse(ROOT / 'mobile/wallet/android/app/src/main/AndroidManifest.xml')
+        attr = '{http://schemas.android.com/apk/res/android}'
+        app = manifest.getroot().find('application')
+        self.assertIsNotNone(app)
+        activities = {activity.get(attr + 'name'): activity for activity in app.findall('activity')}
+        self.assertNotIn(attr + 'taskAffinity', activities['.MainActivity'].attrib)
+        self.assertNotIn(attr + 'taskAffinity', app.attrib)
+        receiver = activities['net.openid.appauth.RedirectUriReceiverActivity']
+        self.assertEqual('true', receiver.get(attr + 'exported'))
+        self.assertEqual('${appAuthRedirectScheme}', receiver.find('intent-filter/data').get(attr + 'scheme'))
 
     def test_interbank_acceptance_explicitly_allows_local_owner_http_only(self):
         runner = (ROOT / 'infra/tests/run_p24_oidc_bank_acceptance.sh').read_text()
