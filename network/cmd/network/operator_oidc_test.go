@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cholopay/network/internal/routing"
 )
 
 func TestOperatorSessionRequiresVerifiedOperatorRole(t *testing.T) {
@@ -91,6 +92,50 @@ func TestOperatorOIDCHTTPClientBoundsRequestsAndRefusesRedirects(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusFound || followed {
 		t.Fatalf("redirect must not be followed: status=%d followed=%v", response.StatusCode, followed)
+	}
+}
+
+func TestOperatorOIDCSessionValidatesSignedTokensAndSeparatesLegacyRouter(t *testing.T) {
+	fixtures := newSignedOperatorTestTokens(t)
+	verifier, err := newOperatorOIDCVerifier(context.Background(), fixtures.issuer, "operator-api", fixtures.jwksURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := operatorOIDCSessionHandler(verifier)
+	callSession := func(token string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/oidc/v1/operator/session", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	valid := fixtures.mint("operator-api", "access", time.Now().Add(time.Hour), []string{"operator"})
+	if response := callSession(valid); response.Code != http.StatusOK {
+		t.Fatalf("valid signed operator access token: got %d: %s", response.Code, response.Body)
+	}
+	if response := callSession(fixtures.mint("operator-api", "access", time.Now().Add(-time.Minute), []string{"operator"})); response.Code != http.StatusUnauthorized {
+		t.Fatalf("expired signed access token: got %d, want 401", response.Code)
+	}
+	if response := callSession(fixtures.mint("bank-api", "access", time.Now().Add(time.Hour), []string{"operator"})); response.Code != http.StatusUnauthorized {
+		t.Fatalf("wallet-audience access token: got %d, want 401", response.Code)
+	}
+	if response := callSession(fixtures.mint("operator-api", "id", time.Now().Add(time.Hour), []string{"operator"})); response.Code != http.StatusUnauthorized {
+		t.Fatalf("role-bearing ID token: got %d, want 401", response.Code)
+	}
+	if response := callSession(fixtures.mint("operator-api", "access", time.Now().Add(time.Hour), []string{"AUDITOR"})); response.Code != http.StatusForbidden {
+		t.Fatalf("operator access token without operator role: got %d, want 403", response.Code)
+	}
+
+	legacyMux := http.NewServeMux()
+	routing.NewOperatorHandler(nil, "legacy-machine-secret").Register(legacyMux)
+	legacyRequest := httptest.NewRequest(http.MethodGet, "/internal/v1/operator/networks", nil)
+	legacyRequest.Header.Set("Authorization", "Bearer "+valid)
+	legacyResponse := httptest.NewRecorder()
+	legacyMux.ServeHTTP(legacyResponse, legacyRequest)
+	if legacyResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("OIDC token must not authorize legacy machine route: got %d, want 401", legacyResponse.Code)
 	}
 }
 
