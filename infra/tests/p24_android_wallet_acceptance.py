@@ -31,8 +31,11 @@ def post_json(url,obj,bearer=None):
     h={'Content-Type':'application/json'}
     if bearer: h['Authorization']='Bearer '+bearer
     return call(url,json.dumps(obj).encode(),h,'POST')
+def synthetic_login_credentials():
+    suffix=secrets.token_hex(5)
+    return suffix,'androidwallet'+suffix,secrets.token_hex(18)
 def setup():
-    suffix=secrets.token_hex(5); username='android-wallet-'+suffix; password=secrets.token_urlsafe(18)
+    suffix,username,password=synthetic_login_credentials()
     REDACT_VALUES.extend((username,password,ADMIN_PASSWORD,BANK_ADMIN))
     def kcadm(*args):
         result=subprocess.run(['docker','exec',KC_CONTAINER,'/opt/keycloak/bin/kcadm.sh',*args],
@@ -234,6 +237,12 @@ def main():
         if any(is_keycloak_submit_action(attrs) for attrs in invalid):
             fail('hidden, disabled, or unrelated Keycloak node was accepted as submit')
         print('KEYCLOAK SUBMIT LOCATOR UNIT PASS: only visible, enabled, clickable kc-login is accepted')
+        return
+    if '--verify-synthetic-credentials' in sys.argv:
+        suffix,username,password=synthetic_login_credentials()
+        if not re.fullmatch(r'[0-9a-f]{10}',suffix) or not re.fullmatch(r'androidwallet[0-9a-f]{10}',username) or not re.fullmatch(r'[0-9a-f]{36}',password):
+            fail('synthetic Android login credentials are not limited to safe hexadecimal text')
+        print('SYNTHETIC LOGIN TEXT UNIT PASS: username and password contain only lowercase letters and digits')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
