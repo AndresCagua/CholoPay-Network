@@ -49,3 +49,24 @@ test("shares callback rejection across repeated effect setup", async () => {
   await assert.rejects(first, (error) => error === failure);
   await assert.rejects(second, (error) => error === failure);
 });
+
+test("does not cache a settled callback result", async () => {
+  let calls = 0;
+  const callback = singleFlight(async () => `session-${++calls}`);
+  assert.equal(await callback(), "session-1");
+  assert.equal(await callback(), "session-2");
+  assert.equal(calls, 2);
+});
+
+test("allows a later callback retry after an earlier rejection", async () => {
+  let calls = 0;
+  const failure = new Error("callback failed");
+  const callback = singleFlight(async () => {
+    calls += 1;
+    if (calls === 1) throw failure;
+    return "recovered-session";
+  });
+  await assert.rejects(callback(), (error) => error === failure);
+  assert.equal(await callback(), "recovered-session");
+  assert.equal(calls, 2);
+});

@@ -27,7 +27,21 @@ export interface OperatorSession { subject: string; roles: string[]; expires_at:
 
 export function singleFlight<T>(operation: () => Promise<T>): () => Promise<T> {
   let pending: Promise<T> | undefined;
-  return () => pending ??= operation();
+  return () => {
+    if (pending) return pending;
+    let current: Promise<T>;
+    try {
+      current = operation();
+    } catch (error) {
+      current = Promise.reject(error);
+    }
+    pending = current;
+    current.then(
+      () => { if (pending === current) pending = undefined; },
+      () => { if (pending === current) pending = undefined; },
+    );
+    return current;
+  };
 }
 
 export async function beginOperatorLogin(): Promise<void> {
