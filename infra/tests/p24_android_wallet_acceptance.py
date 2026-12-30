@@ -43,6 +43,8 @@ def setup():
         return result.stdout
     kcadm('config','credentials','--server','http://localhost:8080','--realm','master',
           '--user',ADMIN,'--password',ADMIN_PASSWORD)
+    kcadm('update','events/config','-r','cholopay-local','-s','eventsEnabled=true',
+          '-s','eventsExpiration=600','-s','enabledEventTypes=["LOGIN","LOGIN_ERROR","CODE_TO_TOKEN","CODE_TO_TOKEN_ERROR"]')
     created=kcadm('create','users','-r','cholopay-local','-s','username='+username,
                   '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid')
     try:
@@ -132,6 +134,22 @@ def summarize_active_activity(dumpsys):
                 if package and activity and all(c.isalnum() or c in '._$' for c in package+activity):
                     return package+'/'+activity
     return 'unknown'
+def summarize_login_events(raw):
+    try: events=json.loads(raw)
+    except (TypeError,ValueError): return 'unavailable'
+    if not isinstance(events,list): return 'unavailable'
+    allowed={'LOGIN','LOGIN_ERROR','CODE_TO_TOKEN','CODE_TO_TOKEN_ERROR'}
+    types=[event['type'] for event in events if isinstance(event,dict)
+           and event.get('clientId')=='wallet-mobile' and event.get('type') in allowed]
+    return ','.join(types[:5]) or 'none'
+def query_login_events():
+    try:
+        result=subprocess.run(['docker','exec',KC_CONTAINER,'/opt/keycloak/bin/kcadm.sh',
+            'get','events','-r','cholopay-local','--offset','0','--limit','20'],
+            capture_output=True,text=True,timeout=20)
+    except (OSError,subprocess.TimeoutExpired): return 'unavailable'
+    if result.returncode: return 'unavailable'
+    return summarize_login_events(result.stdout)
 def wait(predicate,what,seconds=60):
     end=time.monotonic()+seconds; latest=''
     while time.monotonic()<end:
@@ -142,6 +160,9 @@ def wait(predicate,what,seconds=60):
     try: active=summarize_active_activity(adb('shell','dumpsys','activity','activities'))
     except Exception: active='unavailable'
     print(f'ANDROID_ACTIVE_ACTIVITY={active}',file=sys.stderr)
+    try: login_events=query_login_events()
+    except Exception: login_events='unavailable'
+    print(f'ANDROID_KEYCLOAK_LOGIN_EVENTS={login_events}',file=sys.stderr)
     fail(f'timeout waiting for {what}; visible text: {visible}')
 def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
 def main():
@@ -178,6 +199,17 @@ def main():
         if 'hidden-code' in summary or 'hidden-token' in summary:
             fail('active-activity summary leaked intent data')
         print('ACTIVE ACTIVITY SUMMARY UNIT PASS: component-only output and unknown fallback')
+        return
+    if '--verify-login-events-fixture' in sys.argv:
+        fixture=Path(sys.argv[sys.argv.index('--verify-login-events-fixture')+1])
+        summary=summarize_login_events(fixture.read_text())
+        if summary!='LOGIN_ERROR,LOGIN,CODE_TO_TOKEN,CODE_TO_TOKEN_ERROR':
+            fail('login-event summary did not isolate relevant event types')
+        if any(secret in summary for secret in ('synthetic-user','synthetic-user-id','synthetic-session-id','invalid_user_credentials')):
+            fail('login-event summary exposed identity or error details')
+        if summarize_login_events('[]')!='none' or summarize_login_events('{invalid')!='unavailable':
+            fail('login-event summary empty/invalid cases are incorrect')
+        print('LOGIN EVENT SUMMARY UNIT PASS: types only, filtered client, empty and invalid handling')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
