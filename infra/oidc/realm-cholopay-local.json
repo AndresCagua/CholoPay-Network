@@ -1,0 +1,43 @@
+{
+  "realm": "cholopay-local",
+  "enabled": true,
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "wallet-mobile",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {"pkce.code.challenge.method": "S256"},
+      "redirectUris": ["dev.cholopay.wallet:/oauth2redirect"],
+      "webOrigins": [],
+      "protocolMappers": [
+        {"name": "bank-api-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "consentRequired": false,
+         "config": {"included.custom.audience": "bank-api", "access.token.claim": "true", "id.token.claim": "false"}},
+        {"name": "access-token-use", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper", "consentRequired": false,
+         "config": {"claim.name": "token_use", "claim.value": "access", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"}}
+      ]
+    },
+    {
+      "clientId": "wallet-web",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {"pkce.code.challenge.method": "S256"},
+      "redirectUris": ["http://localhost:3001/oidc/callback", "http://localhost:3002/oidc/callback", "http://localhost:3003/oidc/callback"],
+      "webOrigins": ["http://localhost:3001", "http://localhost:3002", "http://localhost:3003"],
+      "protocolMappers": [
+        {"name": "bank-api-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "consentRequired": false,
+         "config": {"included.custom.audience": "bank-api", "access.token.claim": "true", "id.token.claim": "false"}},
+        {"name": "access-token-use", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper", "consentRequired": false,
+         "config": {"claim.name": "token_use", "claim.value": "access", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"}}
+      ]
+    }
+  ]
+}

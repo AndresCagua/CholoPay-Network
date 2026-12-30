@@ -1,0 +1,27 @@
+# Opt-in local development only. Never use this overlay for production identity.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${P24_KEYCLOAK_ADMIN:?Set P24_KEYCLOAK_ADMIN for local identity administration}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${P24_KEYCLOAK_ADMIN_PASSWORD:?Set P24_KEYCLOAK_ADMIN_PASSWORD for local identity administration}
+      KC_HOSTNAME: ${P24_OIDC_PUBLIC_URL:-http://10.0.2.2:8180}
+    ports:
+      - "127.0.0.1:${P24_OIDC_PORT:-8180}:8080"
+    volumes:
+      - ./oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro
+
+  bank-core:
+    environment: &wallet-oidc
+      SPRING_PROFILES_ACTIVE: local
+      CHOLOPAY_OIDC_ISSUER: ${P24_OIDC_PUBLIC_URL:-http://10.0.2.2:8180}/realms/cholopay-local
+      CHOLOPAY_OIDC_AUDIENCE: bank-api
+      CHOLOPAY_OIDC_JWK_SET_URI: http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs
+      CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL: "true"
+
+  bank-core-sierra:
+    environment: *wallet-oidc
+
+  bank-core-oriente:
+    environment: *wallet-oidc
