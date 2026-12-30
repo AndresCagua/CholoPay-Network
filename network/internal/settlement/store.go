@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cholopay/network/internal/instruction"
 	"github.com/google/uuid"
@@ -447,7 +448,7 @@ func (s *Store) CreateOperatorAccount(ctx context.Context, request OperatorAccou
 func (s *Store) FundOperatorAccount(ctx context.Context, request OperatorFundingRequest) (OperatorAccountResult, error) {
 	if request.ParticipantID == uuid.Nil || request.AmountMinor <= 0 || request.AmountMinor > maxOperatorFundingMinor ||
 		request.Currency != "USD" || strings.TrimSpace(request.IdempotencyKey) == "" || len(request.IdempotencyKey) > 160 ||
-		strings.TrimSpace(request.Reason) == "" || len(request.Reason) > 256 {
+		strings.TrimSpace(request.Reason) == "" || utf8.RuneCountInString(request.Reason) > 256 {
 		return OperatorAccountResult{}, ErrInvalidFunding
 	}
 	requestHash := existingAccountFundingHash(request)
