@@ -220,6 +220,15 @@ def enter_keycloak_credentials(screen,username,password):
              f'Keycloak {field} focus',10,include_visible_text=False)
         adb('shell','input','text',value)
         if field=='username':adb('shell','input','keyevent','KEYCODE_TAB')
+def submit_keycloak_form(screen):
+    for step in range(5):
+        if any(is_keycloak_submit_action(n.attrib) and n.attrib.get('focused')=='true' for n in nodes(screen)):
+            adb('shell','input','keyevent','KEYCODE_SPACE')
+            return
+        if step<4:
+            adb('shell','input','keyevent','KEYCODE_TAB')
+            screen=ui()
+    fail('Keycloak sign-in button did not receive keyboard focus')
 def main():
     if '--verify-ui-fixture' in sys.argv:
         fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
@@ -348,6 +357,26 @@ def main():
             fail('Keycloak credential entry did not use keyboard navigation to password')
         print('KEYCLOAK ENTRY ORDER UNIT PASS: keyboard navigation and focus before text entry')
         return
+    if '--verify-keycloak-submit-focus' in sys.argv:
+        from unittest.mock import patch
+        button='<node resource-id="kc-login" clickable="true" focused="{}"/>'
+        unfocused='<hierarchy>'+button.format('false')+'</hierarchy>'
+        focused='<hierarchy>'+button.format('true')+'</hierarchy>'
+        tab=('shell','input','keyevent','KEYCODE_TAB')
+        activate=('shell','input','keyevent','KEYCODE_SPACE')
+        with patch(__name__+'.ui', side_effect=[unfocused,focused]), patch(__name__+'.adb') as send:
+            submit_keycloak_form(unfocused)
+            if [call.args for call in send.call_args_list]!=[tab,tab,activate]:
+                fail('Keycloak submit activated without first focusing the sign-in button')
+        with patch(__name__+'.ui', return_value=unfocused), patch(__name__+'.adb') as send:
+            try:submit_keycloak_form(unfocused)
+            except RuntimeError as exc:
+                if str(exc)!='Keycloak sign-in button did not receive keyboard focus':raise
+            else:fail('unfocused Keycloak submit did not fail')
+            if [call.args for call in send.call_args_list]!=[tab]*4:
+                fail('Keycloak submit was not bounded to four focus steps')
+        print('KEYCLOAK SUBMIT FOCUS UNIT PASS: only the focused button is activated')
+        return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
         # Open Chrome directly with a reserved, non-routable test URL; no issuer or bank is needed.
@@ -378,11 +407,11 @@ def main():
     input_state=summarize_keycloak_input_state(screen,evidence['username'],evidence['password'])
     print(f'KEYCLOAK_INPUT_STATE={input_state}')
     if 'mismatch' in input_state:fail('Keycloak form input did not match the synthetic credential shape')
-    locate(screen,is_keycloak_submit_action,'visible Keycloak submit action')
-    print('KEYCLOAK_SUBMIT_ACTION=ready')
-    adb('shell','input','keyevent','66')
+    submit_keycloak_form(screen)
+    print('KEYCLOAK_SUBMIT_ACTION=focused_activation_sent')
     suffix=evidence['account_suffix'];currency=evidence['currency']
-    screen=wait(lambda s:suffix in s and currency in s,'own Costa account after browser callback',90)
+    screen=wait(lambda s:suffix in s and currency in s,'own Costa account after Keycloak sign-in attempt',90,
+                include_visible_text=False)
     if 'Cuenta de origen' not in screen:fail('account data appeared without account-origin UI label')
     print('ANDROID APP AUTH PASS: Keycloak system-browser login returned through the registered AppAuth callback')
     print(f'OWN ACCOUNT UI PASS: Costa account •••• {suffix} · {currency} rendered; no token/password recorded')
