@@ -15,11 +15,13 @@ La aplicación no accede directamente a bases de datos ni contiene secretos. La 
 
 La UI usa fixtures sintéticos por defecto y conserva estados explícitos de carga, error y vacío. El cliente solo usa APIs HTTP participant-scoped; no accede a bases, credenciales ni secretos. Las pruebas reemplazan el transporte por un fake o usan `SyntheticObligationsClient`.
 
-## Pagos CholoKey/QR con token de cliente
+## Inicio de sesión OIDC y pagos CholoKey/QR
 
-El recorrido QR queda deshabilitado si la billetera no se compila con un origen de API. Configúralo con `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`; ese origen debe exponer `/api/v1/accounts` y `/api/v1/qr/payments` y reenviar ambas rutas a bank-core. La billetera agrega `/api` al origen configurado. No uses un endpoint ni token administrativo.
+La wallet usa `flutter_appauth` con Authorization Code y PKCE en el navegador del sistema. No contiene secreto de cliente ni ofrece campos para escribir tokens. El cliente OIDC público `wallet-mobile` debe tener PKCE S256 y el callback `dev.cholopay.wallet:/oauth2redirect`, como en el realm local P24. El access token se conserva únicamente en memoria y se envía a bank-core; el refresh token, si el proveedor lo entrega, también permanece solo en memoria. Al cerrar sesión, ambos se descartan. No se usa el ID token para las APIs bancarias.
 
-El cliente pide un bearer de cliente en la UI, carga sus cuentas desde `GET /api/v1/accounts` y permite elegir una cuenta propia. El bearer se mantiene en memoria de la pantalla. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
+Configura un emisor OIDC HTTPS y el API mediante `--dart-define=CHOLONET_OIDC_ISSUER=<issuer>` y `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`. Para Android Emulator, configura `http://10.0.2.2:8180/realms/cholopay-local` como emisor local; solo en el perfil local aislado agrega `--dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true`. La app limita ese permiso a `localhost`, `127.0.0.1` y `10.0.2.2`; Android permite HTTP solo en el manifiesto de debug y solo para esos hosts. No habilites HTTP para producción. Usa HTTPS fuera del entorno local aislado. El identificador y callback públicos pueden ajustarse con `CHOLONET_OIDC_CLIENT_ID` y `CHOLONET_OIDC_REDIRECT_URL`, sin secretos en el APK.
+
+Después de iniciar sesión, la wallet carga automáticamente `GET /api/v1/accounts` y permite seleccionar una cuenta propia. Si la API rechaza el access token vencido, intenta renovar la sesión con AppAuth; si no puede, solicita iniciar sesión de nuevo. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
 
 La respuesta se valida antes de actualizar la pantalla: exige identificadores, un importe positivo, `USD` y un estado conocido. Un `COMPLETED` solo se considera pago local completado cuando incluye `journal_id`; `PENDING` y `CREDIT_PENDING` se muestran como pendientes, `UNKNOWN_PENDING_RECONCILIATION` como pendiente de conciliación y `REJECTED` como rechazo, nunca como pendiente. `SETTLED` se muestra como estado informado, sin convertirlo en una afirmación de liquidación. Ningún código HTTP se interpreta como prueba de liquidación. El cliente rechaza antes de enviar un importe suministrado no positivo. Si la respuesta es inválida o incierta, se conserva payload, cuenta, importe y la misma clave de idempotencia para reconciliar sin repetir efectos. Los QR y tokens de las pruebas son sintéticos; la billetera no accede a PostgreSQL ni incorpora un token administrativo.
 
@@ -71,7 +73,10 @@ El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loo
 2. En otra terminal, desde `mobile/wallet`, inicia la app en el emulador Android:
 
    ```sh
-   flutter run -d emulator-5554 --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000
+   flutter run -d emulator-5554 \\
+     --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \\
+     --dart-define=CHOLONET_OIDC_ISSUER=http://10.0.2.2:8180/realms/cholopay-local \\
+     --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true
    ```
 
    `10.0.2.2` permite que Android Emulator llegue al host. Si tu emulador tiene otro ID, consúltalo con `flutter devices` y reemplaza `emulator-5554`. Para detener el proxy, presiona `Ctrl+C` en la primera terminal.

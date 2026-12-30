@@ -26,6 +26,7 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
+        manifestPlaceholders.putAll(mapOf("appAuthRedirectScheme" to "dev.cholopay.wallet"))
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

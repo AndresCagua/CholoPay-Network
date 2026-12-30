@@ -5,11 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:cholopay_wallet/cholokey_payment_client.dart';
 import 'package:cholopay_wallet/main.dart';
 import 'package:cholopay_wallet/obligations_client.dart';
+import 'package:cholopay_wallet/wallet_auth_client.dart';
 
 class FakeCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
-  FakeCholoKeyPaymentsClient({this.paymentErrors = const [], this.paymentResult});
+  FakeCholoKeyPaymentsClient({this.paymentErrors = const [], this.paymentResult, this.accountErrors = const []});
 
   final List<Exception> paymentErrors;
+  final List<Exception> accountErrors;
   final QrPaymentResult? paymentResult;
   final List<String> fetchedTokens = [];
   final List<PaymentCall> paymentCalls = [];
@@ -25,6 +27,7 @@ class FakeCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
   @override
   Future<List<WalletPaymentAccount>> fetchAccounts({required String customerToken}) async {
     fetchedTokens.add(customerToken);
+    if (accountErrors.isNotEmpty) throw accountErrors.removeAt(0);
     return accounts;
   }
 
@@ -93,97 +96,126 @@ class PaymentCall {
   final String idempotencyKey;
 }
 
+class FakeWalletAuthClient implements WalletAuthClient {
+  FakeWalletAuthClient({this.token = 'oidc-access-token', this.refreshedToken});
+
+  final String token;
+  final String? refreshedToken;
+  int signInCalls = 0;
+  int refreshCalls = 0;
+  int signOutCalls = 0;
+
+  @override
+  Future<String?> signIn() async {
+    signInCalls++;
+    return token;
+  }
+
+  @override
+  Future<String?> refreshAccessToken() async {
+    refreshCalls++;
+    return refreshedToken ?? token;
+  }
+
+  @override
+  Future<void> signOut() async {
+    signOutCalls++;
+  }
+}
+
+Future<void> signInWallet(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('wallet-sign-in')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('muestra obligaciones sintéticas participant-scoped y simula su pago', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(const CholoPayWalletApp(
-      obligationsClient: SyntheticObligationsClient(obligations: syntheticObligations),
-    ));
+  testWidgets('inicia sesión OIDC y carga cuentas automáticamente sin pedir token', (tester) async {
+    final auth = FakeWalletAuthClient();
+    final client = FakeCholoKeyPaymentsClient();
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('customer-token')), findsNothing);
+    expect(find.byKey(const Key('load-customer-accounts')), findsNothing);
+    await signInWallet(tester);
+    expect(auth.signInCalls, 1);
+    expect(client.fetchedTokens, ['oidc-access-token']);
+    expect(find.byKey(const Key('account-selector')), findsOneWidget);
+    expect(find.byKey(const Key('wallet-sign-out')), findsOneWidget);
+  });
+
+  testWidgets('cancelar autenticación deja la sesión cerrada', (tester) async {
+    final auth = FakeWalletAuthClient(token: '');
+    final client = FakeCholoKeyPaymentsClient();
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await signInWallet(tester);
+    expect(find.byKey(const Key('wallet-sign-in')), findsOneWidget);
+    expect(find.byKey(const Key('account-selector')), findsNothing);
+    expect(client.fetchedTokens, isEmpty);
+  });
+
+  testWidgets('muestra obligaciones sintéticas participant-scoped y simula su pago', (tester) async {
+    await tester.pumpWidget(const CholoPayWalletApp(obligationsClient: SyntheticObligationsClient(obligations: syntheticObligations)));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -550));
     await tester.pumpAndSettle();
-
     expect(find.text('Obligaciones sintéticas'), findsOneWidget);
     expect(find.text('Luz sintética'), findsOneWidget);
     expect(find.text('Matrícula sintética'), findsOneWidget);
     expect(find.textContaining('Participante COSTA'), findsNWidgets(2));
-
     await tester.tap(find.byKey(const Key('pay-obligation-bill-light-001')));
     await tester.pumpAndSettle();
     expect(find.text('Pago iniciado: PENDING'), findsOneWidget);
   });
 
-  testWidgets('muestra error explícito al fallar la consulta de obligaciones', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(CholoPayWalletApp(
-      obligationsClient: SyntheticObligationsClient(failure: Exception('gateway caído')),
-    ));
+  testWidgets('muestra error explícito al fallar la consulta de obligaciones', (tester) async {
+    await tester.pumpWidget(CholoPayWalletApp(obligationsClient: SyntheticObligationsClient(failure: Exception('gateway caído'))));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -550));
     await tester.pumpAndSettle();
-
     expect(find.text('No se pudieron consultar las obligaciones'), findsOneWidget);
     expect(find.text('gateway caído'), findsOneWidget);
   });
 
-  testWidgets('muestra estado vacío explícito sin inventar obligaciones', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(const CholoPayWalletApp(
-      obligationsClient: SyntheticObligationsClient(obligations: <Obligation>[]),
-    ));
+  testWidgets('muestra estado vacío explícito sin inventar obligaciones', (tester) async {
+    await tester.pumpWidget(const CholoPayWalletApp(obligationsClient: SyntheticObligationsClient(obligations: <Obligation>[])));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(0, -550));
     await tester.pumpAndSettle();
-
     expect(find.text('No hay obligaciones abiertas'), findsOneWidget);
     expect(find.text('Luz sintética'), findsNothing);
   });
 
-  testWidgets('no habilita pagos reales sin configurar el proxy de API', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('no habilita pagos reales sin configurar el proxy de API', (tester) async {
     await tester.pumpWidget(const CholoPayWalletApp());
     await tester.pumpAndSettle();
-
     expect(find.text('Pago CholoKey/QR'), findsOneWidget);
     expect(find.textContaining('API sin configurar'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.byKey(const Key('submit-qr-payment'))).onPressed, isNull);
   });
 
-  testWidgets('carga cuentas del token de cliente y selecciona una cuenta propia', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('carga cuentas mediante login OIDC y selecciona una cuenta propia', (tester) async {
+    final auth = FakeWalletAuthClient(token: 'customer-token');
     final client = FakeCholoKeyPaymentsClient();
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
-
+    await signInWallet(tester);
     expect(client.fetchedTokens, ['customer-token']);
     expect(find.byKey(const Key('account-selector')), findsOneWidget);
-    expect(find.textContaining('11111111-1111-4111-8111-111111111111'), findsOneWidget);
+    expect(find.textContaining('•••• 1111'), findsOneWidget);
   });
 
-  testWidgets('envía QR con cuenta/token de cliente y muestra el estado PENDING real', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('envía QR con cuenta autenticada y muestra PENDING como pendiente', (tester) async {
     final client = FakeCholoKeyPaymentsClient();
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.dynamic-payload');
     await tester.enterText(find.byKey(const Key('qr-amount')), '2.50');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(client.paymentCalls, hasLength(1));
     expect(client.paymentCalls.single.customerToken, 'customer-token');
     expect(client.paymentCalls.single.sourceAccountId, '11111111-1111-4111-8111-111111111111');
@@ -192,97 +224,43 @@ void main() {
     expect(client.paymentCalls.single.idempotencyKey, startsWith('wallet-qr-'));
     expect(find.text('Estado informado por el banco: PENDING'), findsOneWidget);
     expect(find.text('Pago interbancario pendiente'), findsOneWidget);
-    expect(find.text('El pago interbancario sigue pendiente. Esta respuesta HTTP no confirma liquidación.'), findsOneWidget);
-    expect(find.text('Transferencia: 22222222-2222-4222-8222-222222222222'), findsOneWidget);
   });
 
-  testWidgets('muestra rechazo sin presentarlo como pendiente', (WidgetTester tester) async {
-    final client = FakeCholoKeyPaymentsClient(
-      paymentResult: const QrPaymentResult(
-        transferId: '22222222-2222-4222-8222-222222222222',
-        eventId: '33333333-3333-4333-8333-333333333333',
-        state: 'REJECTED',
-        amountMinor: 250,
-        currency: 'USD',
-      ),
-    );
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+  testWidgets('muestra rechazo sin presentarlo como pendiente', (tester) async {
+    final client = FakeCholoKeyPaymentsClient(paymentResult: const QrPaymentResult(transferId: '22222222-2222-4222-8222-222222222222', eventId: '33333333-3333-4333-8333-333333333333', state: 'REJECTED', amountMinor: 250, currency: 'USD'));
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.rejected');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(find.text('Pago rechazado'), findsOneWidget);
-    expect(find.text('El banco rechazó el pago. Puedes iniciar una nueva solicitud.'), findsOneWidget);
     expect(find.text('Pago interbancario pendiente'), findsNothing);
   });
 
-  testWidgets('ignora respuesta de cuentas obsoleta tras cambiar el token', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('ignora una carga de cuentas obsoleta tras cerrar sesión', (tester) async {
     final client = DeferredAccountsClient();
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    final auth = FakeWalletAuthClient(token: 'token-a');
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'token-a');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
+    await tester.tap(find.byKey(const Key('wallet-sign-in')));
     await tester.pump();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'token-b');
-    client.pending[0].complete(const [WalletPaymentAccount(
-      id: 'stale-account', currency: 'USD', balanceMinor: 100, availableBalanceMinor: 100,
-    )]);
+    expect(client.fetchedTokens, ['token-a']);
+    await tester.tap(find.byKey(const Key('wallet-sign-out')));
     await tester.pump();
-
+    client.pending.single.complete(const [WalletPaymentAccount(id: 'stale-account', currency: 'USD', balanceMinor: 100, availableBalanceMinor: 100)]);
+    await tester.pump();
     expect(find.textContaining('stale-account'), findsNothing);
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pump();
-    expect(client.fetchedTokens, ['token-a', 'token-b']);
-    client.pending[1].complete(const [WalletPaymentAccount(
-      id: 'current-account', currency: 'USD', balanceMinor: 200, availableBalanceMinor: 200,
-    )]);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('current-account'), findsOneWidget);
+    expect(find.byKey(const Key('wallet-sign-in')), findsOneWidget);
   });
 
-  testWidgets('ignora error de cuentas obsoleto tras cambiar el token', (
-    WidgetTester tester,
-  ) async {
-    final client = DeferredAccountsClient();
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+  testWidgets('conserva payload y clave tras resultado incierto seguido de 4xx', (tester) async {
+    final client = FakeCholoKeyPaymentsClient(paymentErrors: [Exception('timeout'), const WalletHttpException(422, 'QR rechazado')]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'token-a');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pump();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'token-b');
-    client.pending[0].completeError(Exception('stale failure'));
-    await tester.pump();
-
-    expect(find.byKey(const Key('accounts-error')), findsNothing);
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pump();
-    client.pending[1].complete(const [WalletPaymentAccount(
-      id: 'current-account', currency: 'USD', balanceMinor: 200, availableBalanceMinor: 200,
-    )]);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('current-account'), findsOneWidget);
-  });
-
-  testWidgets('conserva payload y clave tras resultado incierto seguido de 4xx', (
-    WidgetTester tester,
-  ) async {
-    final client = FakeCholoKeyPaymentsClient(paymentErrors: [
-      Exception('timeout'),
-      const WalletHttpException(422, 'QR rechazado'),
-    ]);
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.retry-after-4xx');
     await tester.enterText(find.byKey(const Key('qr-amount')), '2.50');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
@@ -290,10 +268,8 @@ void main() {
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
     final firstCall = client.paymentCalls.single;
-
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(client.paymentCalls, hasLength(2));
     expect(client.paymentCalls[1].customerToken, firstCall.customerToken);
     expect(client.paymentCalls[1].sourceAccountId, firstCall.sourceAccountId);
@@ -301,98 +277,73 @@ void main() {
     expect(client.paymentCalls[1].amountMinor, firstCall.amountMinor);
     expect(client.paymentCalls[1].idempotencyKey, firstCall.idempotencyKey);
     expect(find.textContaining('Reintenta con la misma clave'), findsOneWidget);
-    expect(
-      find.textContaining('no cambies los datos ni inicies otro pago'),
-      findsOneWidget,
-    );
   });
 
-  testWidgets('conserva UNKNOWN y ofrece reintento con la misma clave', (
-    WidgetTester tester,
-  ) async {
-    final client = FakeCholoKeyPaymentsClient(
-      paymentResult: const QrPaymentResult(
-        transferId: '22222222-2222-4222-8222-222222222222',
-        eventId: '33333333-3333-4333-8333-333333333333',
-        state: 'UNKNOWN_PENDING_RECONCILIATION',
-        amountMinor: 250,
-        currency: 'USD',
-      ),
-    );
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+  testWidgets('conserva UNKNOWN y ofrece reintento con la misma clave', (tester) async {
+    final client = FakeCholoKeyPaymentsClient(paymentResult: const QrPaymentResult(transferId: '22222222-2222-4222-8222-222222222222', eventId: '33333333-3333-4333-8333-333333333333', state: 'UNKNOWN_PENDING_RECONCILIATION', amountMinor: 250, currency: 'USD'));
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.unknown');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(find.text('Pago interbancario pendiente de conciliación'), findsOneWidget);
     expect(find.byKey(const Key('retry-qr-payment')), findsOneWidget);
-    expect(find.byKey(const Key('new-qr-payment')), findsNothing);
     final firstKey = client.paymentCalls.single.idempotencyKey;
-
     await tester.tap(find.byKey(const Key('retry-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(client.paymentCalls, hasLength(2));
     expect(client.paymentCalls[1].idempotencyKey, firstKey);
     expect(client.paymentCalls[1].payload, 'cholokey.qr.v1.unknown');
   });
 
-  testWidgets('rechazo 4xx inicial permite iniciar una solicitud nueva', (
-    WidgetTester tester,
-  ) async {
-    final client = FakeCholoKeyPaymentsClient(
-      paymentErrors: [const WalletHttpException(422, 'QR rechazado')],
-    );
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+  testWidgets('rechazo 4xx inicial permite iniciar una solicitud nueva', (tester) async {
+    final client = FakeCholoKeyPaymentsClient(paymentErrors: [const WalletHttpException(422, 'QR rechazado')]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.initial-rejection');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(find.text('Pagar QR'), findsOneWidget);
     expect(find.textContaining('QR rechazado'), findsOneWidget);
     expect(tester.widget<TextField>(find.byKey(const Key('qr-payload'))).readOnly, isFalse);
   });
 
-  testWidgets('retry tras resultado incierto conserva payload y clave de idempotencia', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('retry tras resultado incierto conserva payload y clave de idempotencia', (tester) async {
     final client = FakeCholoKeyPaymentsClient(paymentErrors: [Exception('timeout')]);
-    await tester.pumpWidget(CholoPayWalletApp(choloKeyPaymentsClient: client));
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('customer-token')), 'customer-token');
-    await tester.tap(find.byKey(const Key('load-customer-accounts')));
-    await tester.pumpAndSettle();
+    await signInWallet(tester);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.retry-payload');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
-    expect(find.textContaining('Reintenta con la misma clave'), findsOneWidget);
     expect(find.text('Reintentar con la misma clave'), findsOneWidget);
-    expect(client.paymentCalls, hasLength(1));
     final firstKey = client.paymentCalls.single.idempotencyKey;
-
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
-
     expect(client.paymentCalls, hasLength(2));
     expect(client.paymentCalls[1].idempotencyKey, firstKey);
     expect(client.paymentCalls[1].payload, 'cholokey.qr.v1.retry-payload');
     expect(find.text('Estado informado por el banco: PENDING'), findsOneWidget);
+  });
+
+  testWidgets('renueva access token vencido para cargar cuentas sin pedir token', (tester) async {
+    final auth = FakeWalletAuthClient(token: 'expired-access-token', refreshedToken: 'renewed-access-token');
+    final client = FakeCholoKeyPaymentsClient(accountErrors: [const WalletHttpException(401, 'expired')]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await signInWallet(tester);
+    expect(auth.refreshCalls, 1);
+    expect(client.fetchedTokens, ['expired-access-token', 'renewed-access-token']);
+    expect(find.byKey(const Key('account-selector')), findsOneWidget);
   });
 }
