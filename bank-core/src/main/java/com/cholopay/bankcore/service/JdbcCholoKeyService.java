@@ -127,7 +127,8 @@ public class JdbcCholoKeyService implements CholoKeyService {
                 Integer known = jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=? AND key_id=?",
                         Integer.class, hash(payload), qr.keyId());
                 if (known == null || known != 1) throw invalidQr();
-            } else if (interbankWork.find(transferId) == null) {
+            }
+            if (!localOwner && "STATIC".equals(qr.kind()) && interbankWork.find(transferId) == null) {
                 try {
                     if (ownerPreviews == null) throw new QrOwnerPreviewClient.PreviewUnavailableException();
                     CholoKeyService.Preview ownerPreview = ownerPreviews.preview(receiver.participantId(), qr.keyId(), payload);
