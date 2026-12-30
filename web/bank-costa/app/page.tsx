@@ -47,11 +47,19 @@ export default function Home() {
     setAccountLoading(true); setAccountError(null);
     try {
       const api = createWalletClient("/api", token);
-      const [account, movementPage, transferPage] = await Promise.all([api.getBalance(accountId), api.getMovements(accountId, { limit: 25, cursor: append ? movementCursor : null }), append ? Promise.resolve({ data: [], next_cursor: transferCursor }) : api.getTransfers(accountId, { limit: 25 })]);
+      const [account, movementPage] = await Promise.all([api.getBalance(accountId), api.getMovements(accountId, { limit: 25, cursor: append ? movementCursor : null })]);
       if (requestId !== loadGeneration.current) return;
       setSelectedAccountId(accountId); setBalance(account);
       setMovements((current) => append ? [...current, ...movementPage.data] : movementPage.data); setMovementCursor(movementPage.next_cursor);
-      if (!append) { setTransfers(transferPage.data); setTransferCursor(transferPage.next_cursor); }
+      if (!append) {
+        try {
+          const transferPage = await api.getTransfers(accountId, { limit: 25 });
+          if (requestId !== loadGeneration.current) return;
+          setTransfers(transferPage.data); setTransferCursor(transferPage.next_cursor); setTransferError(null);
+        } catch (reason) {
+          if (requestId === loadGeneration.current) setTransferError(reason instanceof Error ? reason.message : "No se pudo cargar el historial de transferencias");
+        }
+      }
     } catch (reason) { if (requestId === loadGeneration.current) setAccountError(reason instanceof Error ? reason.message : "No se pudieron consultar los datos de la cuenta"); }
     finally { if (requestId === loadGeneration.current) setAccountLoading(false); }
   }

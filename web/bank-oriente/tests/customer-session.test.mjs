@@ -26,3 +26,10 @@ test("customer UI routes access through the wallet client, never the legacy-only
   assert.match(app, /createWalletClient/);
   assert.doesNotMatch(app, /createAccountClient|createTransferApi|createQrPaymentApi|\/v1\/accounts|\/v1\/qr\/payments|\/v1\/transfers/);
 });
+test("journal and transfer failures are isolated from balance and movements with stale-load protection", () => {
+  assert.match(app, /const \[balance, movementPage\] = await Promise\.all/);
+  assert.match(app, /Promise\.allSettled\(\[api\.getJournals/);
+  assert.match(app, /if \(requestId !== loadGeneration\.current\) return;/);
+  assert.match(app, /loadGeneration\.current\+\+/);
+  assert.doesNotMatch(app, /Ingrese un token de cliente|Ingresa un token sintético/);
+});

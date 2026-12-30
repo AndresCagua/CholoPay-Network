@@ -26,3 +26,9 @@ test("customer UI routes access through the wallet client, never the legacy-only
   assert.match(app, /createWalletClient/);
   assert.doesNotMatch(app, /createAccountClient|createTransferApi|createQrPaymentApi|\/v1\/accounts|\/v1\/qr\/payments|\/v1\/transfers/);
 });
+test("secondary transfer-history failure cannot discard balance or movements and stale loads stay guarded", () => {
+  assert.match(app, /const \[account, movementPage\] = await Promise\.all/);
+  assert.match(app, /const transferPage = await api\.getTransfers/);
+  assert.match(app, /if \(requestId !== loadGeneration\.current\) return;/);
+  assert.match(app, /loadGeneration\.current\+\+/);
+});

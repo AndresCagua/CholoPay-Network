@@ -25,7 +25,7 @@ const STATE_LABELS: Record<TransferState, string> = { COMPLETED: "Completada (tr
         @if (receiverError) { <p class="empty" role="alert">{{ receiverError }}</p> }
         @if (balance) { <article class="balance-card"><div><p class="eyebrow">Saldo disponible</p><p class="balance">{{ formatAmount(balance.available_balance_minor, balance.currency) }}</p></div><dl class="metadata"><div><dt>ID de cuenta</dt><dd>{{ balance.account_id }}</dd></div><div><dt>Saldo contable</dt><dd>{{ formatAmount(balance.balance_minor, balance.currency) }}</dd></div><div><dt>Moneda</dt><dd>{{ balance.currency }}</dd></div><div><dt>Journals consultados</dt><dd>{{ journals.length }}</dd></div></dl></article> }
         <section aria-labelledby="movements-heading"><div class="section-heading journal-heading"><h3 id="movements-heading">Movimientos</h3></div>@for (movement of movements; track movement.id) { <article class="journal-card"><div class="card-topline"><div><strong>{{ movement.direction === "CREDIT" ? "Crédito" : "Débito" }}</strong><p class="transfer-id">{{ movement.created_at }}</p></div><span class="amount">{{ formatAmount(movement.amount_minor, movement.currency) }}</span></div></article> } @empty { @if (!receiverLoading && !receiverError && accounts.length > 0) { <p class="empty">No hay movimientos para esta cuenta autenticada.</p> } }@if (nextMovementCursor) { <button type="button" [disabled]="moreMovementsLoading" (click)="loadMoreMovements()">{{ moreMovementsLoading ? "Cargando…" : "Ver más movimientos" }}</button> }</section>
-        <div class="section-heading journal-heading"><h3>Journals receptores</h3><button type="button" [disabled]="receiverLoading || !journals.length" (click)="downloadCsv()">Descargar CSV completo de esta cuenta</button></div>
+        <div class="section-heading journal-heading"><h3>Journals receptores</h3><button type="button" [disabled]="receiverLoading || !journals.length" (click)="downloadCsv()">Descargar página CSV de esta cuenta</button></div>
         @for (journal of journals; track journal.journal_id) { <article class="journal-card"><div class="card-topline"><div><p class="transfer-id">{{ journal.journal_id }}</p><strong>{{ journal.transaction_id }}</strong></div><span class="count">{{ journal.created_at }}</span></div><dl class="metadata"><div><dt>Idempotencia</dt><dd>{{ journal.idempotency_key }}</dd></div><div><dt>Correlación</dt><dd>{{ journal.correlation_id }}</dd></div><div><dt>Cuenta</dt><dd>{{ journal.entries[0]?.account_id }}</dd></div><div><dt>Importe / dirección</dt><dd>{{ formatAmount(journal.entries[0]?.amount_minor ?? 0, journal.entries[0]?.currency ?? "USD") }} · {{ journal.entries[0]?.direction }}</dd></div></dl></article> } @empty { @if (!receiverLoading && !receiverError) { <p class="empty">No hay journals para esta cuenta autenticada.</p> } }
       </section>
 
@@ -87,10 +87,15 @@ export class AppComponent implements OnInit, OnDestroy {
       if (requestId !== this.loadGeneration) return; this.accounts = accounts;
       if (accounts.length === 0) { this.accountId = ""; this.balance = null; this.movements = []; this.journals = []; this.transfers = []; return; }
       if (!accounts.some((account) => account.account_id === this.accountId)) this.accountId = accounts[0].account_id;
-      const [balance, movementPage, journalPage, transferPage] = await Promise.all([api.getBalance(this.accountId), api.getMovements(this.accountId, { limit: 25 }), api.getJournals(this.accountId, { limit: 25 }), api.getTransfers(this.accountId, { limit: 25 })]);
+      const [balance, movementPage] = await Promise.all([api.getBalance(this.accountId), api.getMovements(this.accountId, { limit: 25 })]);
       if (requestId !== this.loadGeneration) return;
       this.balance = balance; this.movements = movementPage.data; this.nextMovementCursor = movementPage.next_cursor;
-      this.journals = journalPage.data as unknown as ReceiverJournal[]; this.transfers = transferPage.data; this.nextTransferCursor = transferPage.next_cursor;
+      const [journalResult, transferResult] = await Promise.allSettled([api.getJournals(this.accountId, { limit: 25 }), api.getTransfers(this.accountId, { limit: 25 })]);
+      if (requestId !== this.loadGeneration) return;
+      if (journalResult.status === "fulfilled") this.journals = journalResult.value.data as unknown as ReceiverJournal[];
+      else this.receiverError = journalResult.reason instanceof Error ? journalResult.reason.message : "No se pudieron cargar los journals de esta cuenta";
+      if (transferResult.status === "fulfilled") { this.transfers = transferResult.value.data; this.nextTransferCursor = transferResult.value.next_cursor; }
+      else this.transferError = transferResult.reason instanceof Error ? transferResult.reason.message : "No se pudo cargar el historial de transferencias";
     } catch (reason) { if (requestId === this.loadGeneration) this.receiverError = reason instanceof Error ? reason.message : "La API bancaria no está disponible"; }
     finally { if (requestId === this.loadGeneration) this.receiverLoading = false; this.changeDetector.markForCheck(); }
   }
