@@ -214,13 +214,12 @@ def wait(predicate,what,seconds=60,*,include_visible_text=True):
     fail(f'timeout waiting for {what}; visible text: {visible}')
 def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
 def enter_keycloak_credentials(screen,username,password):
+    tap(locate(screen,lambda attrs:is_keycloak_input_action(attrs,'username'),'Keycloak username input'))
     for field,value in (('username',username),('password',password)):
-        def matches(attrs):return is_keycloak_input_action(attrs,field)
-        tap(locate(screen,matches,f'Keycloak {field} input'))
-        wait(lambda xml:any(matches(n.attrib) and n.attrib.get('focused')=='true' for n in nodes(xml)),
+        wait(lambda xml:any(is_keycloak_input_action(n.attrib,field) and n.attrib.get('focused')=='true' for n in nodes(xml)),
              f'Keycloak {field} focus',10,include_visible_text=False)
         adb('shell','input','text',value)
-        if field=='username':screen=ui()
+        if field=='username':adb('shell','input','keyevent','KEYCODE_TAB')
 def main():
     if '--verify-ui-fixture' in sys.argv:
         fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
@@ -344,10 +343,10 @@ def main():
         actions=[]
         with patch(__name__+'.ui', side_effect=[moved,moved,focused]), patch(__name__+'.tap', side_effect=lambda p:actions.append(('tap',p))), patch(__name__+'.adb', side_effect=lambda *args:actions.append(args)):
             enter_keycloak_credentials(initial,'fixture-user','fixture-password')
-        expected=[('tap',(10,20)),('shell','input','text','fixture-user'),('tap',(10,60)),('shell','input','text','fixture-password')]
+        expected=[('tap',(10,20)),('shell','input','text','fixture-user'),('shell','input','keyevent','KEYCODE_TAB'),('shell','input','text','fixture-password')]
         if actions!=expected:
-            fail('Keycloak credential entry did not use updated field coordinates')
-        print('KEYCLOAK ENTRY ORDER UNIT PASS: refreshed bounds and focus before text entry')
+            fail('Keycloak credential entry did not use keyboard navigation to password')
+        print('KEYCLOAK ENTRY ORDER UNIT PASS: keyboard navigation and focus before text entry')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
