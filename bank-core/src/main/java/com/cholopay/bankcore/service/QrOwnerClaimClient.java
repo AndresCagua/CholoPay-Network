@@ -2,6 +2,7 @@ package com.cholopay.bankcore.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -17,11 +18,18 @@ import java.util.UUID;
 /** Calls the QR owner's bank using a separately configured participant-bound route and bearer. */
 @Component
 public class QrOwnerClaimClient {
-    private final ObjectMapper mapper; private final String routesJson; private final Duration timeout; private final HttpClient http;
+    private final ObjectMapper mapper; private final String routesJson; private final Duration timeout;
+    private final boolean allowInsecureLocal; private final HttpClient http;
+    public QrOwnerClaimClient(ObjectMapper mapper, String routesJson, Duration timeout) {
+        this(mapper, routesJson, timeout, false);
+    }
+    @Autowired
     public QrOwnerClaimClient(ObjectMapper mapper, @Value("${cholopay.qr-owner.routes:}") String routesJson,
-                              @Value("${cholopay.qr-owner.http-timeout:2s}") Duration timeout) {
+                              @Value("${cholopay.qr-owner.http-timeout:2s}") Duration timeout,
+                              @Value("${cholopay.qr-owner.allow-insecure-local:false}") boolean allowInsecureLocal) {
         this.mapper=mapper; this.routesJson=routesJson==null?"":routesJson; this.timeout=timeout;
-        this.http=HttpClient.newBuilder().connectTimeout(timeout).build();
+        this.allowInsecureLocal=allowInsecureLocal;
+        this.http=HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).build();
     }
     public JsonNode claim(JdbcQrInterbankWorkRepository.LeasedWork w) {
         try {
@@ -30,7 +38,11 @@ public class QrOwnerClaimClient {
             if(route==null || !route.path("url").isTextual() || !route.path("token").isTextual()
                     || route.path("url").asText().isBlank() || route.path("token").asText().isBlank())
                 throw new OwnerClaimException("owner QR route is not configured", false);
-            String url=route.path("url").asText().replaceAll("/$","")+"/v1/qr/owner-claims";
+            URI base=URI.create(route.path("url").asText());
+            if (!base.isAbsolute() || base.getHost()==null || !"https".equalsIgnoreCase(base.getScheme())
+                    && !(allowInsecureLocal && "http".equalsIgnoreCase(base.getScheme())))
+                throw new OwnerClaimException("owner QR route must use HTTPS", false);
+            String url=base.toString().replaceAll("/$","")+"/v1/qr/owner-claims";
             Map<String,Object> body=new LinkedHashMap<>();
             body.put("transfer_id",w.transferId()); body.put("idempotency_key",w.idempotencyKey());
             body.put("destination_participant_id",w.destinationParticipantId()); body.put("destination_account_id",w.destinationAccountId()); body.put("qr_key_id",w.qrKeyId());

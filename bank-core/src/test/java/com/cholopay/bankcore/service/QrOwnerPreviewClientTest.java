@@ -16,6 +16,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class QrOwnerPreviewClientTest {
     private final ObjectMapper mapper=new ObjectMapper();
 
+    @Test void refusesPlainHttpOwnerRouteWithoutExplicitSandboxOptIn() throws Exception {
+        UUID owner=UUID.randomUUID(), key=UUID.randomUUID(); AtomicInteger calls=new AtomicInteger();
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/v1/qr/owner-previews", exchange->{ calls.incrementAndGet(); exchange.sendResponseHeaders(200,-1); exchange.close(); });
+        server.start();
+        try {
+            String routes="{\\\""+owner+"\\\":{\\\"url\\\":\\\"http://127.0.0.1:"+server.getAddress().getPort()+"\\\",\\\"token\\\":\\\"owner-secret\\\"}}";
+            var client=new QrOwnerPreviewClient(mapper,routes,Duration.ofSeconds(2),false);
+            assertThrows(QrOwnerPreviewClient.PreviewUnavailableException.class,()->client.preview(owner,key,"payload"));
+            assertEquals(0,calls.get());
+        } finally { server.stop(0); }
+    }
+
     @Test void returnsOnlyOwnerResponseBoundToExpectedParticipantKeyAndPayload() throws Exception {
         UUID owner=UUID.randomUUID(), key=UUID.randomUUID(); String payload="cholokey.qr.v1.test";
         String digest=sha(payload); AtomicInteger calls=new AtomicInteger();
@@ -90,7 +103,7 @@ class QrOwnerPreviewClientTest {
 
     private QrOwnerPreviewClient client(UUID owner,HttpServer server,String ignoredPath) {
         String routes="{\""+owner+"\":{\"url\":\"http://127.0.0.1:"+server.getAddress().getPort()+"\",\"token\":\"owner-secret\"}}";
-        return new QrOwnerPreviewClient(mapper,routes,Duration.ofSeconds(2));
+        return new QrOwnerPreviewClient(mapper,routes,Duration.ofSeconds(2),true);
     }
     private static String sha(String payload) throws Exception { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8))); }
 }
