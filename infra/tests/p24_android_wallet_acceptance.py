@@ -93,6 +93,14 @@ def is_keycloak_submit_action(attrs):
             and attrs.get('clickable')=='true'
             and attrs.get('enabled','true')!='false'
             and attrs.get('visible-to-user','true')!='false')
+def is_keycloak_input_action(attrs,field):
+    resource_id=attrs.get('resource-id','').lower()
+    class_name=attrs.get('class','').lower()
+    return (field.lower() in resource_id
+            and any(kind in class_name for kind in ('edittext','autocomplete'))
+            and attrs.get('enabled','true')!='false'
+            and attrs.get('visible-to-user','true')!='false'
+            and (attrs.get('clickable')=='true' or attrs.get('focusable')=='true'))
 def is_chrome_first_run(xml):
     content=normalized(xml)
     return 'make chrome your own' in content and ('use without an account' in content or 'add account to device' in content)
@@ -148,8 +156,8 @@ def summarize_active_activity(dumpsys):
     return 'unknown'
 def summarize_keycloak_input_state(xml,username,password):
     form_nodes=nodes(xml)
-    username_values=[n.attrib.get('text','') for n in form_nodes if 'username' in n.attrib.get('resource-id','').lower()]
-    password_values=[n.attrib.get('text','') for n in form_nodes if 'password' in n.attrib.get('resource-id','').lower()]
+    username_values=[n.attrib.get('text','') for n in form_nodes if is_keycloak_input_action(n.attrib,'username')]
+    password_values=[n.attrib.get('text','') for n in form_nodes if is_keycloak_input_action(n.attrib,'password')]
     masks=set('•●*·')
     placeholders={'username','user name','email','password','username or email','email or username','enter username','enter your username','enter password','enter your password'}
     def state(values,expected,masked=False,hidden=False):
@@ -160,6 +168,18 @@ def summarize_keycloak_input_state(xml,username,password):
         if hidden:return 'unavailable'
         return 'mismatch' if any(values) else 'unavailable'
     return f'username={state(username_values,username)};password={state(password_values,password,masked=True,hidden=True)}'
+def summarize_keycloak_input_nodes(xml):
+    items=[]
+    for label,marker in (('username','username'),('password','password'),('submit','kc-login')):
+        matched=[n for n in nodes(xml) if marker in n.attrib.get('resource-id','').lower()]
+        summaries=[]
+        for node in matched[:5]:
+            class_name=node.attrib.get('class','unknown')
+            if not re.fullmatch(r'[A-Za-z0-9._$]+',class_name):class_name='unknown'
+            flags=''.join(code for key,code in (('clickable','C'),('focusable','F'),('enabled','E'),('visible-to-user','V')) if node.attrib.get(key)=='true') or '-'
+            summaries.append(class_name+':'+flags)
+        items.append(f'{label}={len(matched)}[{",".join(summaries)}]')
+    return ';'.join(items)
 def summarize_login_events(raw):
     try: events=json.loads(raw)
     except (TypeError,ValueError): return 'unavailable'
@@ -261,22 +281,50 @@ def main():
     if '--verify-login-input-state' in sys.argv:
         username='androidwallet12345';password='abcdef123456'
         masked='•'*len(password)
-        xml=f'<hierarchy><node resource-id="username" text="{username}"/><node resource-id="password" text="{masked}"/></hierarchy>'
+        input_attrs='class="android.widget.EditText" clickable="true" focusable="true" enabled="true" visible-to-user="true"'
+        xml=f'<hierarchy><node resource-id="username" {input_attrs} text="{username}"/><node resource-id="password" {input_attrs} text="{masked}"/></hierarchy>'
         summary=summarize_keycloak_input_state(xml,username,password)
         if summary!='username=match;password=masked-length-match':
             fail('sanitized Keycloak input state did not recognize matching username and masked password length')
-        mismatch='<hierarchy><node resource-id="username" text="someone"/><node resource-id="password" text="***"/></hierarchy>'
+        mismatch=f'<hierarchy><node resource-id="username" {input_attrs} text="someone"/><node resource-id="password" {input_attrs} text="***"/></hierarchy>'
         if summarize_keycloak_input_state(mismatch,username,password)!='username=mismatch;password=unavailable':
             fail('sanitized Keycloak input state did not distinguish username mismatch from hidden password text')
-        placeholders='<hierarchy><node resource-id="username" text="Username or email"/><node resource-id="password" text="Password"/></hierarchy>'
+        placeholders=f'<hierarchy><node resource-id="username" {input_attrs} text="Username or email"/><node resource-id="password" {input_attrs} text="Password"/></hierarchy>'
         if summarize_keycloak_input_state(placeholders,username,password)!='username=unavailable;password=unavailable':
             fail('Keycloak placeholders were incorrectly treated as entered credential mismatches')
-        empty='<hierarchy><node resource-id="username" text=""/><node resource-id="password" text=""/></hierarchy>'
+        empty=f'<hierarchy><node resource-id="username" {input_attrs} text=""/><node resource-id="password" {input_attrs} text=""/></hierarchy>'
         if summarize_keycloak_input_state(empty,username,password)!='username=unavailable;password=unavailable':
             fail('empty Keycloak input state was not reported as unavailable')
         if username in summary or password in summary:
             fail('sanitized Keycloak input state exposed synthetic credential text')
         print('KEYCLOAK INPUT STATE UNIT PASS: match/mask/mismatch only; credential values omitted')
+        return
+    if '--verify-keycloak-input-locator' in sys.argv:
+        valid={'resource-id':'username','class':'android.widget.EditText','clickable':'true','focusable':'true','enabled':'true','visible-to-user':'true'}
+        if not is_keycloak_input_action(valid,'username'):
+            fail('visible username EditText was rejected')
+        password={**valid,'resource-id':'password'}
+        if not is_keycloak_input_action(password,'password'):
+            fail('visible password EditText was rejected')
+        invalid=({'resource-id':'username','class':'android.widget.TextView','clickable':'true'},
+                 {'resource-id':'username','class':'android.widget.EditText','enabled':'false'},
+                 {'resource-id':'username','class':'android.widget.EditText','visible-to-user':'false'},
+                 {'resource-id':'other','class':'android.widget.EditText','clickable':'true'})
+        if any(is_keycloak_input_action(attrs,'username') for attrs in invalid):
+            fail('non-editable, hidden, disabled, or unrelated node was accepted as a Keycloak input')
+        print('KEYCLOAK INPUT LOCATOR UNIT PASS: only visible, enabled, focused text inputs are accepted')
+        return
+    if '--verify-keycloak-node-summary' in sys.argv:
+        xml='<hierarchy><node resource-id="username" class="android.widget.EditText" text="synthetic-user-secret" clickable="true" focusable="true" enabled="true" visible-to-user="true"/><node resource-id="password" class="android.widget.EditText" text="synthetic-password-secret" focusable="true" enabled="true" visible-to-user="true"/><node resource-id="kc-login" class="android.widget.Button" text="Sign in" clickable="true" enabled="true" visible-to-user="true"/></hierarchy>'
+        summary=summarize_keycloak_input_nodes(xml)
+        expected='username=1[android.widget.EditText:CFEV];password=1[android.widget.EditText:FEV];submit=1[android.widget.Button:CEV]'
+        if summary!=expected:
+            fail('Keycloak node summary did not preserve safe class/interaction metadata')
+        if any(secret in summary for secret in ('synthetic-user-secret','synthetic-password-secret','Sign in')):
+            fail('Keycloak node summary exposed text content')
+        if summarize_keycloak_input_nodes('<hierarchy/>')!='username=0[];password=0[];submit=0[]':
+            fail('empty Keycloak node summary was not bounded')
+        print('KEYCLOAK NODE SUMMARY UNIT PASS: class/interaction metadata only; text omitted')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
@@ -300,8 +348,11 @@ def main():
         tap(locate(screen,is_chrome_skip_action,'Chrome first-run skip action'))
         screen=wait(lambda s:any('username' in n.attrib.get('resource-id','').lower() for n in nodes(s)),
                     'Keycloak username field after Chrome first-run dismissal',75)
-    user=locate(screen,lambda a:'username' in a.get('resource-id','').lower(),'Keycloak username')
-    password=locate(screen,lambda a:'password' in a.get('resource-id','').lower(),'Keycloak password')
+    if os.environ.get('P24_ANDROID_KEYCLOAK_FORM_PROBE')=='1':
+        print('KEYCLOAK_FORM_NODE_SUMMARY='+summarize_keycloak_input_nodes(screen))
+        return
+    user=locate(screen,lambda a:is_keycloak_input_action(a,'username'),'Keycloak username input')
+    password=locate(screen,lambda a:is_keycloak_input_action(a,'password'),'Keycloak password input')
     tap(user);adb('shell','input','text',evidence['username'])
     tap(password);adb('shell','input','text',evidence['password'])
     screen=ui()

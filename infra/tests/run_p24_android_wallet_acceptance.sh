@@ -170,4 +170,8 @@ if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
  exit 0
 fi
 python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py"
+if [ "${P24_ANDROID_KEYCLOAK_FORM_PROBE:-0}" = 1 ]; then
+ printf 'P24_ANDROID_FORM_PROBE=COMPLETE; no callback or account acceptance claimed.\n'
+ exit 0
+fi
 printf 'P24_ANDROID_ACCEPTANCE=PASS\nEvidence: actual AppAuth system-browser round-trip and bound Costa own-account UI. No payment or restart acceptance claimed.\nP24_ANDROID_SCRATCH_CLEANED=1\n'
