@@ -61,7 +61,7 @@ route=[]
 for line in routes.stdout.splitlines():
  try:route.append(ipaddress.ip_network(line.split()[0],strict=False))
  except ValueError:pass
-for n in range(240,223,-1):
+for n in range(31,15,-1):
  net=ipaddress.ip_network(f'172.{n}.0.0/16')
  if any(ipaddress.ip_network(s,strict=False).overlaps(net) for s in used):continue
  if any(x.overlaps(net) for x in route):continue
@@ -69,6 +69,12 @@ for n in range(240,223,-1):
 else:raise SystemExit('no unused Docker subnet available')
 PY
 )"
+python3 - "$SUBNET" <<'PY'
+import ipaddress,sys
+selected=ipaddress.ip_network(sys.argv[1],strict=True)
+if not selected.subnet_of(ipaddress.ip_network('172.16.0.0/12')):
+ raise SystemExit(f'refusing non-RFC1918 Docker subnet: {selected}')
+PY
 DB_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 KC_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
