@@ -21,7 +21,7 @@ La wallet usa `flutter_appauth` con Authorization Code y PKCE en el navegador de
 
 Configura un emisor OIDC HTTPS y el API mediante `--dart-define=CHOLONET_OIDC_ISSUER=<issuer>` y `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`. Para Android Emulator, configura `http://10.0.2.2:8180/realms/cholopay-local` como emisor local; solo en el perfil local aislado agrega `--dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true`. La app limita ese permiso a `localhost`, `127.0.0.1` y `10.0.2.2`; Android permite HTTP solo en el manifiesto de debug y solo para esos hosts. No habilites HTTP para producción. Usa HTTPS fuera del entorno local aislado. El identificador y callback públicos pueden ajustarse con `CHOLONET_OIDC_CLIENT_ID` y `CHOLONET_OIDC_REDIRECT_URL`, sin secretos en el APK.
 
-Después de iniciar sesión, la wallet carga automáticamente `GET /api/v1/accounts` y permite seleccionar una cuenta propia. Si la API rechaza el access token vencido, intenta renovar la sesión con AppAuth; si no puede, solicita iniciar sesión de nuevo. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
+Después de iniciar sesión, la wallet carga automáticamente `GET /api/v1/wallet/accounts` y permite seleccionar una cuenta propia. Si la API rechaza el access token vencido, intenta renovar la sesión con AppAuth; si no puede, solicita iniciar sesión de nuevo. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/wallet/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
 
 La respuesta se valida antes de actualizar la pantalla: exige identificadores, un importe positivo, `USD` y un estado conocido. Un `COMPLETED` solo se considera pago local completado cuando incluye `journal_id`; `PENDING` y `CREDIT_PENDING` se muestran como pendientes, `UNKNOWN_PENDING_RECONCILIATION` como pendiente de conciliación y `REJECTED` como rechazo, nunca como pendiente. `SETTLED` se muestra como estado informado, sin convertirlo en una afirmación de liquidación. Ningún código HTTP se interpreta como prueba de liquidación. El cliente rechaza antes de enviar un importe suministrado no positivo. Si la respuesta es inválida o incierta, se conserva payload, cuenta, importe y la misma clave de idempotencia para reconciliar sin repetir efectos. Los QR y tokens de las pruebas son sintéticos; la billetera no accede a PostgreSQL ni incorpora un token administrativo.
 
@@ -91,7 +91,7 @@ docker run --rm cholopay-wallet:test flutter test
 docker run --rm cholopay-wallet:test flutter analyze
 ```
 
-La imagen usa `ghcr.io/cirruslabs/flutter:3.24.5` y ejecuta todos de Flutter dentro de Docker.
+La imagen usa `ghcr.io/cirruslabs/flutter:3.38.9` y ejecuta todas las comprobaciones de Flutter dentro de Docker. Para ejecución local se requiere Flutter 3.38.1 o posterior con Dart 3.10 o posterior dentro de la serie 3.x.
 
 ## Desarrollo Local con Emulador Android
 

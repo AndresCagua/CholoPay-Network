@@ -4,7 +4,8 @@ description: Estructura mínima de billetera CholoPay de solo lectura con fixtur
 version: 0.1.0+1
 
 environment:
-  sdk: ">=3.4.0 <4.0.0"
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.38.1"
 
 dependencies:
   flutter:

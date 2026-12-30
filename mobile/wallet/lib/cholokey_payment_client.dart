@@ -235,7 +235,7 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
   }) async {
     final json = await _request(
       'GET',
-      _uri('/v1/accounts'),
+      _uri('/v1/wallet/accounts'),
       customerToken: customerToken,
     );
     return (json['accounts'] as List<dynamic>)
@@ -267,7 +267,7 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
     };
     final json = await _request(
       'POST',
-      _uri('/v1/qr/payments'),
+      _uri('/v1/wallet/qr/payments'),
       customerToken: customerToken,
       idempotencyKey: idempotencyKey,
       body: jsonEncode(request),

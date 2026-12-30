@@ -1,4 +1,4 @@
-FROM ghcr.io/cirruslabs/flutter:3.24.5
+FROM ghcr.io/cirruslabs/flutter:3.38.9
 
 WORKDIR /app
 COPY pubspec.yaml ./

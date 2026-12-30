@@ -48,7 +48,7 @@ void main() {
     final accounts = await client.fetchAccounts(customerToken: 'customer-token');
 
     expect(transport.method, 'GET');
-    expect(transport.uri!.path, '/api/v1/accounts');
+    expect(transport.uri!.path, '/api/v1/wallet/accounts');
     expect(transport.headers!['Authorization'], 'Bearer customer-token');
     expect(accounts.single.id, '11111111-1111-4111-8111-111111111111');
     expect(accounts.single.availableBalanceMinor, 1100);
@@ -77,7 +77,7 @@ void main() {
     );
 
     expect(transport.method, 'POST');
-    expect(transport.uri!.path, '/api/v1/qr/payments');
+    expect(transport.uri!.path, '/api/v1/wallet/qr/payments');
     expect(transport.headers!['Authorization'], 'Bearer customer-token');
     expect(transport.headers!['Idempotency-Key'], 'wallet-qr-stable-1');
     final body = jsonDecode(transport.body!) as Map<String, dynamic>;
