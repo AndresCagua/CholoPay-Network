@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'cholokey_payment_client.dart';
 import 'wallet_auth_client.dart';
 import 'obligations_client.dart';
+import 'wallet_payment_attempt_store.dart';
 
 void main() {
   const apiBaseUrl = String.fromEnvironment('CHOLONET_WALLET_API_BASE_URL');
@@ -33,11 +34,13 @@ class CholoPayWalletApp extends StatelessWidget {
     this.obligationsClient = const SyntheticObligationsClient(),
     this.choloKeyPaymentsClient,
     this.walletAuthClient,
+    this.paymentAttemptStore,
   });
 
   final ObligationsClient obligationsClient;
   final CholoKeyPaymentsClient? choloKeyPaymentsClient;
   final WalletAuthClient? walletAuthClient;
+  final WalletPaymentAttemptStore? paymentAttemptStore;
 
   @override
   Widget build(BuildContext context) {
@@ -55,6 +58,7 @@ class CholoPayWalletApp extends StatelessWidget {
         obligationsClient: obligationsClient,
         choloKeyPaymentsClient: choloKeyPaymentsClient,
         walletAuthClient: walletAuthClient,
+        paymentAttemptStore: paymentAttemptStore,
       ),
     );
   }
@@ -87,11 +91,13 @@ class WalletShell extends StatefulWidget {
     required this.obligationsClient,
     this.choloKeyPaymentsClient,
     this.walletAuthClient,
+    this.paymentAttemptStore,
   });
 
   final ObligationsClient obligationsClient;
   final CholoKeyPaymentsClient? choloKeyPaymentsClient;
   final WalletAuthClient? walletAuthClient;
+  final WalletPaymentAttemptStore? paymentAttemptStore;
 
   @override
   State<WalletShell> createState() => _WalletShellState();
@@ -100,6 +106,9 @@ class WalletShell extends StatefulWidget {
 class _WalletShellState extends State<WalletShell> {
   final TextEditingController _qrPayloadController = TextEditingController();
   String? _accessToken;
+  String? _bankSessionId;
+  WalletPaymentAttemptStore get _attemptStore =>
+      widget.paymentAttemptStore ?? SecureWalletPaymentAttemptStore();
   bool _authenticating = false;
   Object? _authError;
   bool get _isSignedIn => _accessToken != null && _accessToken!.isNotEmpty;
@@ -112,6 +121,9 @@ class _WalletShellState extends State<WalletShell> {
   bool paymentLoading = false;
   Object? paymentError;
   QrPaymentResult? paymentResult;
+  QrPaymentPreview? qrPreview;
+  String? reviewedPayload;
+  String? reviewedAccountId;
   String? pendingIdempotencyKey;
   bool _uncertainPaymentAttempt = false;
   int _accountsRequestGeneration = 0;
@@ -167,12 +179,33 @@ class _WalletShellState extends State<WalletShell> {
         setState(() { _authenticating = false; });
         return;
       }
-      setState(() { _accessToken = token; _authenticating = false; });
+      final payments = widget.choloKeyPaymentsClient;
+      if (payments == null) throw StateError('API de wallet no configurada.');
+      final sessionId = await payments.fetchWalletSessionId(customerToken: token);
+      final savedAttempt = await _attemptStore.load(sessionId);
+      if (!mounted) return;
+      setState(() {
+        _accessToken = token;
+        _bankSessionId = sessionId;
+        _authenticating = false;
+        if (savedAttempt != null) {
+          _retryAccountId = savedAttempt.sourceAccountId;
+          _retryPayload = savedAttempt.payload;
+          _retryAmountMinor = savedAttempt.amountMinor;
+          pendingIdempotencyKey = savedAttempt.idempotencyKey;
+          _uncertainPaymentAttempt = true;
+          _qrPayloadController.text = savedAttempt.payload;
+          _amountController.text = savedAttempt.amountMinor == null
+              ? '' : (savedAttempt.amountMinor! / 100).toStringAsFixed(2);
+        }
+      });
       await _loadAccounts();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _authenticating = false;
+        _accessToken = null;
+        _bankSessionId = null;
         _authError = 'No se pudo iniciar sesión. Inténtalo de nuevo.';
       });
     }
@@ -183,6 +216,7 @@ class _WalletShellState extends State<WalletShell> {
     ++_accountsRequestGeneration;
     setState(() {
       _accessToken = null;
+      _bankSessionId = null;
       _retryToken = null;
       _retryAccountId = null;
       _retryPayload = null;
@@ -272,6 +306,44 @@ class _WalletShellState extends State<WalletShell> {
     }
   }
 
+  Future<void> _previewQr() async {
+    final client = widget.choloKeyPaymentsClient;
+    final token = _accessToken ?? '';
+    final payload = _qrPayloadController.text.trim();
+    if (client == null || token.isEmpty || payload.isEmpty || paymentLoading) return;
+    int? amountMinor;
+    setState(() { paymentLoading = true; paymentError = null; qrPreview = null; });
+    try {
+      final preview = await client.previewQr(customerToken: token, payload: payload);
+      if (preview.kind == 'STATIC') {
+        if (preview.currency == null) {
+          throw const FormatException('No se pudo verificar la moneda del QR.');
+        }
+        amountMinor = _parseAmountMinor(_amountController.text);
+        if (amountMinor == null) {
+          throw const FormatException('Ingresa un importe positivo para el QR estático.');
+        }
+      }
+      if (preview.kind == 'DYNAMIC') {
+        amountMinor = preview.amountMinor;
+        _amountController.text = (amountMinor! / 100).toStringAsFixed(2);
+      }
+      if (preview.currency != 'USD' || selectedAccount?.currency != preview.currency) {
+        throw const FormatException('No se pudo verificar una moneda compatible con la cuenta de origen.');
+      }
+      if (!mounted) return;
+      setState(() { qrPreview = preview; reviewedPayload = payload; reviewedAccountId = selectedAccount?.id; paymentLoading = false; });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() { paymentLoading = false; paymentError = error; qrPreview = null; });
+    }
+  }
+
+  void _invalidateQrReview() {
+    if (qrPreview == null) return;
+    setState(() { qrPreview = null; reviewedPayload = null; reviewedAccountId = null; });
+  }
+
   Future<void> _payQr() async {
     final client = widget.choloKeyPaymentsClient;
     if (client == null || paymentLoading || paymentResult != null) return;
@@ -282,7 +354,7 @@ class _WalletShellState extends State<WalletShell> {
     late final int? amountMinor;
     final isRetry = pendingIdempotencyKey != null;
     if (isRetry) {
-      token = _retryToken!;
+      token = _accessToken ?? _retryToken!;
       accountId = _retryAccountId!;
       payload = _retryPayload!;
       amountMinor = _retryAmountMinor;
@@ -290,6 +362,11 @@ class _WalletShellState extends State<WalletShell> {
       token = _accessToken ?? '';
       accountId = selectedAccount?.id ?? '';
       payload = _qrPayloadController.text.trim();
+      if (qrPreview == null || reviewedPayload != payload ||
+          reviewedAccountId != accountId) {
+        setState(() => paymentError = const FormatException('Verifica el QR y revisa sus datos antes de continuar.'));
+        return;
+      }
       try {
         amountMinor = _parseAmountMinor(_amountController.text);
       } on FormatException catch (error) {
@@ -301,14 +378,46 @@ class _WalletShellState extends State<WalletShell> {
             'Inicia sesión, selecciona una cuenta propia y pega el código QR.');
         return;
       }
+      final sessionId = _bankSessionId;
+      if (sessionId == null || sessionId.isEmpty) {
+        setState(() => paymentError = const FormatException('No se pudo verificar la sesión bancaria.'));
+        return;
+      }
+      final attempt = WalletPaymentAttempt(
+        sourceAccountId: accountId,
+        payload: payload,
+        amountMinor: amountMinor,
+        idempotencyKey: 'wallet-qr-${DateTime.now().toUtc().microsecondsSinceEpoch}',
+      );
+      setState(() { paymentLoading = true; paymentError = null; });
+      try {
+        await _attemptStore.save(sessionId, attempt);
+      } catch (_) {
+        setState(() {
+          paymentLoading = false;
+          paymentError = const FormatException('No se pudo guardar de forma segura el intento. El pago no se envió.');
+        });
+        return;
+      }
       _retryToken = token;
       _retryAccountId = accountId;
       _retryPayload = payload;
       _retryAmountMinor = amountMinor;
-      pendingIdempotencyKey =
-          'wallet-qr-${DateTime.now().toUtc().microsecondsSinceEpoch}';
+      pendingIdempotencyKey = attempt.idempotencyKey;
     }
 
+    if (isRetry) {
+      try {
+        final authorized = await client.fetchAccounts(customerToken: _accessToken ?? '');
+        if (!authorized.any((account) => account.id == _retryAccountId)) {
+          setState(() => paymentError = const FormatException('La cuenta de origen ya no está disponible para esta sesión.'));
+          return;
+        }
+      } catch (_) {
+        setState(() => paymentError = const FormatException('No se pudo verificar la cuenta autorizada. Vuelve a cargar tus cuentas.'));
+        return;
+      }
+    }
     final idempotencyKey = pendingIdempotencyKey!;
     developer.log(
       'event=attempt_started retry=$isRetry amountMinor=${amountMinor ?? 'omitted'} '
@@ -334,7 +443,11 @@ class _WalletShellState extends State<WalletShell> {
         name: 'CholoPayWallet.payment',
       );
       if (!mounted) return;
-      final uncertainResult = result.isUnknownPendingReconciliation;
+      final terminal = result.isRejected || result.isLocalCompleted;
+      if (terminal && _bankSessionId != null) {
+        await _attemptStore.clear(_bankSessionId!);
+      }
+      final uncertainResult = !terminal;
       setState(() {
         paymentResult = result;
         paymentLoading = false;
@@ -362,12 +475,18 @@ class _WalletShellState extends State<WalletShell> {
         name: 'CholoPayWallet.payment',
       );
       if (!mounted) return;
+      if (definitiveRejection && !_uncertainPaymentAttempt && _bankSessionId != null) {
+        await _attemptStore.clear(_bankSessionId!);
+      }
       setState(() {
         paymentError = error;
         paymentLoading = false;
         if (definitiveRejection && !_uncertainPaymentAttempt) {
           pendingIdempotencyKey = null;
           _clearRetryDraft();
+          qrPreview = null;
+          reviewedPayload = null;
+          reviewedAccountId = null;
         } else if (!definitiveRejection) {
           _uncertainPaymentAttempt = true;
         }
@@ -417,6 +536,9 @@ class _WalletShellState extends State<WalletShell> {
       _clearRetryDraft();
       _qrPayloadController.clear();
       _amountController.clear();
+      qrPreview = null;
+      reviewedPayload = null;
+      reviewedAccountId = null;
     });
   }
 
@@ -476,8 +598,20 @@ class _WalletShellState extends State<WalletShell> {
             paymentResult: paymentResult,
             hasClient: widget.choloKeyPaymentsClient != null,
             retrying: pendingIdempotencyKey != null,
-            onAccountChanged: (account) =>
-                setState(() => selectedAccount = account),
+            onAccountChanged: (account) => setState(() {
+              selectedAccount = account;
+              qrPreview = null;
+              reviewedPayload = null;
+              reviewedAccountId = null;
+            }),
+            onPreview: _previewQr,
+            onInputChanged: _invalidateQrReview,
+            onEditReview: () => setState(() {
+              qrPreview = null;
+              reviewedPayload = null;
+              reviewedAccountId = null;
+            }),
+            qrPreview: qrPreview,
             onPay: _payQr,
             onRetry: _retryUnknownPayment,
             onNewPayment: _startNewPayment,
@@ -614,6 +748,10 @@ class _QrPaymentCard extends StatelessWidget {
     required this.hasClient,
     required this.retrying,
     required this.onAccountChanged,
+    required this.onPreview,
+    required this.onInputChanged,
+    required this.onEditReview,
+    required this.qrPreview,
     required this.onPay,
     required this.onRetry,
     required this.onNewPayment,
@@ -639,6 +777,10 @@ class _QrPaymentCard extends StatelessWidget {
   final bool hasClient;
   final bool retrying;
   final ValueChanged<WalletPaymentAccount?> onAccountChanged;
+  final Future<void> Function() onPreview;
+  final VoidCallback onInputChanged;
+  final VoidCallback onEditReview;
+  final QrPaymentPreview? qrPreview;
   final Future<void> Function() onPay;
   final Future<void> Function() onRetry;
   final VoidCallback onNewPayment;
@@ -753,7 +895,8 @@ class _QrPaymentCard extends StatelessWidget {
               TextField(
                 key: const Key('qr-payload'),
                 controller: qrPayloadController,
-                readOnly: paymentLocked,
+                readOnly: paymentLocked || qrPreview != null,
+                onChanged: (_) => onInputChanged(),
                 minLines: 2,
                 maxLines: 4,
                 decoration: const InputDecoration(
@@ -768,7 +911,8 @@ class _QrPaymentCard extends StatelessWidget {
               TextField(
                 key: const Key('qr-amount'),
                 controller: amountController,
-                readOnly: paymentLocked,
+                readOnly: paymentLocked || qrPreview?.kind == 'DYNAMIC',
+                onChanged: (_) => onInputChanged(),
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(
@@ -778,6 +922,25 @@ class _QrPaymentCard extends StatelessWidget {
                   border: OutlineInputBorder(),
                 ),
               ),
+              if (qrPreview != null) ...[
+                const SizedBox(height: 12),
+                Text('Destinatario verificado: ${qrPreview!.recipient}'),
+                Text('Banco: ${qrPreview!.owner}'),
+                Text('Moneda verificada: ${qrPreview!.currency}'),
+                Text('Tipo: ${qrPreview!.kind == 'DYNAMIC' ? 'Importe fijo' : 'Importe definido por ti'}'),
+                if (qrPreview!.amountMinor != null)
+                  Text('Importe: ${(qrPreview!.amountMinor! / 100).toStringAsFixed(2)} ${qrPreview!.currency}'),
+                if (qrPreview!.reference != null)
+                  Text('Referencia: ${qrPreview!.reference}'),
+                TextButton.icon(
+                  key: const Key('edit-qr-review'),
+                  onPressed: paymentLocked ? null : onEditReview,
+                  icon: const Icon(Icons.edit),
+                  label: const Text('Editar QR o importe'),
+                ),
+                if (selectedAccount != null)
+                  Text('Cuenta de origen: •••• ${selectedAccount!.id.substring(selectedAccount!.id.length - 4)} · ${selectedAccount!.currency}'),
+              ],
               if (paymentError != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -795,6 +958,23 @@ class _QrPaymentCard extends StatelessWidget {
                       ? onRetry
                       : null,
                 )
+              else if (qrPreview == null && !retrying)
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('preview-qr'),
+                    onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
+                        ? null
+                        : () => onPreview(),
+                    icon: paymentLoading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.send),
+                    label: Text(paymentLoading ? 'Verificando QR…' : 'Verificar y revisar QR'),
+                  ),
+                )
               else
                 SizedBox(
                   width: double.infinity,
@@ -803,15 +983,8 @@ class _QrPaymentCard extends StatelessWidget {
                     onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
                         ? null
                         : () => onPay(),
-                    icon: paymentLoading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.send),
-                    label: Text(retrying
-                        ? 'Reintentar con la misma clave'
-                        : 'Pagar QR'),
+                    icon: const Icon(Icons.send),
+                    label: Text(retrying ? 'Reintentar con la misma clave' : 'Confirmar pago'),
                   ),
                 ),
             ],
