@@ -198,13 +198,13 @@ def query_login_events():
     except (OSError,subprocess.TimeoutExpired): return 'unavailable'
     if result.returncode: return 'unavailable'
     return summarize_login_events(result.stdout)
-def wait(predicate,what,seconds=60):
+def wait(predicate,what,seconds=60,*,include_visible_text=True):
     end=time.monotonic()+seconds; latest=''
     while time.monotonic()<end:
         latest=ui()
         if predicate(latest):return latest
         time.sleep(1)
-    visible=redacted_visible_text(latest,REDACT_VALUES)
+    visible=redacted_visible_text(latest,REDACT_VALUES) if include_visible_text else '[omitted]'
     try: active=summarize_active_activity(adb('shell','dumpsys','activity','activities'))
     except Exception: active='unavailable'
     print(f'ANDROID_ACTIVE_ACTIVITY={active}',file=sys.stderr)
@@ -213,6 +213,14 @@ def wait(predicate,what,seconds=60):
     print(f'ANDROID_KEYCLOAK_LOGIN_EVENTS={login_events}',file=sys.stderr)
     fail(f'timeout waiting for {what}; visible text: {visible}')
 def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
+def enter_keycloak_credentials(screen,username,password):
+    for field,value in (('username',username),('password',password)):
+        def matches(attrs):return is_keycloak_input_action(attrs,field)
+        tap(locate(screen,matches,f'Keycloak {field} input'))
+        wait(lambda xml:any(matches(n.attrib) and n.attrib.get('focused')=='true' for n in nodes(xml)),
+             f'Keycloak {field} focus',10,include_visible_text=False)
+        adb('shell','input','text',value)
+        if field=='username':screen=ui()
 def main():
     if '--verify-ui-fixture' in sys.argv:
         fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
@@ -326,6 +334,21 @@ def main():
             fail('empty Keycloak node summary was not bounded')
         print('KEYCLOAK NODE SUMMARY UNIT PASS: class/interaction metadata only; text omitted')
         return
+    if '--verify-keycloak-entry-order' in sys.argv:
+        from unittest.mock import patch
+        def field(name, y, focused=False):
+            return f'<node resource-id="{name}" class="android.widget.EditText" focusable="true" focused="{str(focused).lower()}" bounds="[0,{y}][20,{y+20}]"/>'
+        initial='<hierarchy>'+field('username',10)+field('password',100)+'</hierarchy>'
+        moved='<hierarchy>'+field('username',10,True)+field('password',50)+'</hierarchy>'
+        focused='<hierarchy>'+field('password',50,True)+'</hierarchy>'
+        actions=[]
+        with patch(__name__+'.ui', side_effect=[moved,moved,focused]), patch(__name__+'.tap', side_effect=lambda p:actions.append(('tap',p))), patch(__name__+'.adb', side_effect=lambda *args:actions.append(args)):
+            enter_keycloak_credentials(initial,'fixture-user','fixture-password')
+        expected=[('tap',(10,20)),('shell','input','text','fixture-user'),('tap',(10,60)),('shell','input','text','fixture-password')]
+        if actions!=expected:
+            fail('Keycloak credential entry did not use updated field coordinates')
+        print('KEYCLOAK ENTRY ORDER UNIT PASS: refreshed bounds and focus before text entry')
+        return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
         # Open Chrome directly with a reserved, non-routable test URL; no issuer or bank is needed.
@@ -351,10 +374,7 @@ def main():
     if os.environ.get('P24_ANDROID_KEYCLOAK_FORM_PROBE')=='1':
         print('KEYCLOAK_FORM_NODE_SUMMARY='+summarize_keycloak_input_nodes(screen))
         return
-    user=locate(screen,lambda a:is_keycloak_input_action(a,'username'),'Keycloak username input')
-    password=locate(screen,lambda a:is_keycloak_input_action(a,'password'),'Keycloak password input')
-    tap(user);adb('shell','input','text',evidence['username'])
-    tap(password);adb('shell','input','text',evidence['password'])
+    enter_keycloak_credentials(screen,evidence['username'],evidence['password'])
     screen=ui()
     input_state=summarize_keycloak_input_state(screen,evidence['username'],evidence['password'])
     print(f'KEYCLOAK_INPUT_STATE={input_state}')
