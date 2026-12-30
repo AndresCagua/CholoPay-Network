@@ -1,5 +1,7 @@
 import 'package:flutter_appauth/flutter_appauth.dart';
 
+import 'p24_android_diagnostics.dart';
+
 abstract interface class WalletAuthClient {
   Future<String?> signIn();
   Future<String?> refreshAccessToken();
@@ -49,6 +51,7 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
 
   @override
   Future<String?> signIn() async {
+    P24AndroidDiagnostics.emit('auth=authorize_started');
     AuthorizationTokenResponse result;
     try {
       result = await _appAuth.authorizeAndExchangeCode(
@@ -60,13 +63,22 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
           allowInsecureConnections: localHttp,
         ),
       );
+      P24AndroidDiagnostics.emit('auth=authorize_completed');
     } on FlutterAppAuthUserCancelledException {
+      P24AndroidDiagnostics.emit('auth=user_cancelled');
       return null;
+    } catch (error) {
+      P24AndroidDiagnostics.emit('auth=authorize_failed errorType=${error.runtimeType}');
+      rethrow;
     }
     final token = result.accessToken;
-    if (token == null || token.isEmpty) return null;
+    if (token == null || token.isEmpty) {
+      P24AndroidDiagnostics.emit('auth=completed_without_access_token');
+      return null;
+    }
     _refreshToken = result.refreshToken;
     _idToken = result.idToken;
+    P24AndroidDiagnostics.emit('auth=access_token_received');
     return token;
   }
 

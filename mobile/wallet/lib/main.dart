@@ -5,6 +5,8 @@ import 'cholokey_payment_client.dart';
 import 'wallet_auth_client.dart';
 import 'obligations_client.dart';
 import 'wallet_payment_attempt_store.dart';
+import 'p24_android_diagnostics.dart';
+
 
 void main() {
   const apiBaseUrl = String.fromEnvironment('CHOLONET_WALLET_API_BASE_URL');
@@ -170,6 +172,7 @@ class _WalletShellState extends State<WalletShell> {
   }
 
   Future<void> _signIn() async {
+    P24AndroidDiagnostics.emit('ui=sign_in_started');
     final auth = widget.walletAuthClient;
     if (auth == null || _authenticating) return;
     setState(() { _authenticating = true; _authError = null; });
@@ -177,12 +180,16 @@ class _WalletShellState extends State<WalletShell> {
       final token = await auth.signIn();
       if (!mounted) return;
       if (token == null || token.isEmpty) {
+        P24AndroidDiagnostics.emit('ui=sign_in_cancelled_or_missing_token');
         setState(() { _authenticating = false; });
         return;
       }
+      P24AndroidDiagnostics.emit('ui=access_token_received');
       final payments = widget.choloKeyPaymentsClient;
       if (payments == null) throw StateError('API de wallet no configurada.');
+      P24AndroidDiagnostics.emit('wallet=session_request_started');
       final sessionId = await payments.fetchWalletSessionId(customerToken: token);
+      P24AndroidDiagnostics.emit('wallet=session_request_completed');
       final savedAttempt = await _attemptStore.load(sessionId);
       if (!mounted) return;
       setState(() {
@@ -201,7 +208,8 @@ class _WalletShellState extends State<WalletShell> {
         }
       });
       await _loadAccounts();
-    } catch (_) {
+    } catch (error) {
+      P24AndroidDiagnostics.emit('ui=sign_in_failed errorType=${error.runtimeType}');
       if (!mounted) return;
       setState(() {
         _authenticating = false;
@@ -244,6 +252,7 @@ class _WalletShellState extends State<WalletShell> {
       return;
     }
     if (token.isEmpty) return;
+    P24AndroidDiagnostics.emit('accounts=fetch_started');
     setState(() {
       accountsLoading = true;
       accountsLoaded = false;
@@ -255,6 +264,7 @@ class _WalletShellState extends State<WalletShell> {
     });
     try {
       final result = await client.fetchAccounts(customerToken: token);
+      P24AndroidDiagnostics.emit('accounts=fetch_completed count=${result.length}');
       if (!mounted || requestGeneration != _accountsRequestGeneration) return;
       setState(() {
         sourceAccounts = result;
@@ -262,7 +272,11 @@ class _WalletShellState extends State<WalletShell> {
         accountsLoading = false;
         accountsLoaded = true;
       });
+      P24AndroidDiagnostics.emit('ui=account_state_updated count=${result.length}');
     } catch (error) {
+      final status = error is WalletHttpException ? error.statusCode : 'none';
+      P24AndroidDiagnostics.emit(
+          'accounts=fetch_failed errorType=${error.runtimeType} status=$status');
       if (error is WalletHttpException && error.statusCode == 401) {
         try {
           final refreshed = await widget.walletAuthClient?.refreshAccessToken();
@@ -270,7 +284,9 @@ class _WalletShellState extends State<WalletShell> {
               requestGeneration == _accountsRequestGeneration) {
             setState(() => _accessToken = refreshed);
             try {
+              P24AndroidDiagnostics.emit('accounts=refresh_retry_started');
               final result = await client.fetchAccounts(customerToken: refreshed);
+              P24AndroidDiagnostics.emit('accounts=refresh_retry_completed count=${result.length}');
               if (!mounted || requestGeneration != _accountsRequestGeneration) return;
               setState(() {
                 sourceAccounts = result;
@@ -278,8 +294,11 @@ class _WalletShellState extends State<WalletShell> {
                 accountsLoading = false;
                 accountsLoaded = true;
               });
+              P24AndroidDiagnostics.emit('ui=account_state_updated count=${result.length}');
               return;
             } catch (retryError) {
+              P24AndroidDiagnostics.emit(
+                  'accounts=refresh_retry_failed errorType=${retryError.runtimeType}');
               if (!mounted || requestGeneration != _accountsRequestGeneration) return;
               if (retryError is WalletHttpException && retryError.statusCode == 401) {
                 // A second authentication rejection means the refreshed session expired.
