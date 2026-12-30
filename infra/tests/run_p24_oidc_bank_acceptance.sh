@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SUFFIX="$(python3 -c 'import secrets; print(secrets.token_hex(5))')"
+NETWORK="p24-bank-${SUFFIX}"
+DB="p24-db-${SUFFIX}"
+KC="p24-keycloak-${SUFFIX}"
+BANK="p24-costa-${SUFFIX}"
+PROBE="p24-probe-${SUFFIX}"
+IMAGE="p24-bank-core:${SUFFIX}"
+SUBNET="10.255.30.0/24"
+DB_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+KC_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+cleanup() {
+  for container in "$PROBE" "$BANK" "$KC" "$DB"; do
+    if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+  done
+  if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then docker image rm "$IMAGE" >/dev/null; fi
+}
+trap cleanup EXIT INT TERM
+
+# Fail closed on subnet collision; never alter an existing Docker resource.
+if docker network ls -q | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -Fxq "$SUBNET"; then
+  echo "Refusing Docker subnet already in use: $SUBNET" >&2
+  exit 2
+fi
+if ip route show 2>/dev/null | awk '{print $1}' | grep -Eq '^10\.255\.30\.'; then
+  echo "Refusing subnet routed by host: $SUBNET" >&2
+  exit 2
+fi
+
+docker network create --driver bridge --subnet "$SUBNET" "$NETWORK" >/dev/null
+docker build -t "$IMAGE" "$ROOT/bank-core"
+docker run -d --name "$DB" --network "$NETWORK" --network-alias costa-db \
+  -e POSTGRES_DB=cholopay_costa -e POSTGRES_USER=cholopay -e "POSTGRES_PASSWORD=$DB_PASSWORD" postgres:17-alpine >/dev/null
+docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=p24admin -e "KC_BOOTSTRAP_ADMIN_PASSWORD=$KC_PASSWORD" \
+  -e KC_HOSTNAME=http://keycloak:8080 \
+  -v "$ROOT/infra/oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro" \
+  quay.io/keycloak/keycloak:26.4.7 start-dev --import-realm >/dev/null
+
+# Gate application start on Keycloak import and bound every readiness request.
+for attempt in $(seq 1 90); do
+  if docker run --rm --network "$NETWORK" curlimages/curl:8.12.1 --max-time 3 -fsS \
+      http://keycloak:8080/realms/cholopay-local/.well-known/openid-configuration >/dev/null 2>&1; then break; fi
+  if [ "$attempt" -eq 90 ]; then docker logs "$KC"; echo 'Keycloak discovery readiness timeout' >&2; exit 1; fi
+  sleep 2
+done
+
+docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core \
+  -e DB_URL=jdbc:postgresql://costa-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASSWORD" \
+  -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 \
+  -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" \
+  -e CHOLOPAY_OIDC_ISSUER=http://keycloak:8080/realms/cholopay-local -e CHOLOPAY_OIDC_AUDIENCE=bank-api \
+  -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs \
+  -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true \
+  -e SPRING_PROFILES_ACTIVE=local \
+  "$IMAGE" >/dev/null
+
+for attempt in $(seq 1 180); do
+  if docker run --rm --network "$NETWORK" curlimages/curl:8.12.1 --max-time 3 -fsS http://bank-core:8080/health/ready >/dev/null 2>&1; then break; fi
+  if [ "$attempt" -eq 180 ]; then docker logs "$BANK"; echo 'Costa bank-core readiness timeout' >&2; exit 1; fi
+  sleep 2
+done
+
+docker run --rm --name "$PROBE" --network "$NETWORK" \
+  -v "$ROOT/infra/tests/p24_oidc_bank_acceptance.py:/probe/p24_oidc_bank_acceptance.py:ro" \
+  -v "$ROOT/infra/tests/p24_oidc_real_acceptance.py:/probe/p24_oidc_real_acceptance.py:ro" \
+  -e P24_TEST_ISSUER=http://keycloak:8080/realms/cholopay-local \
+  -e P24_TEST_ADMIN=p24admin -e "P24_TEST_ADMIN_PASSWORD=$KC_PASSWORD" \
+  -e P24_TEST_BANK=http://bank-core:8080 -e "P24_TEST_BANK_ADMIN=$BANK_ADMIN" \
+  python:3.13-alpine python /probe/p24_oidc_bank_acceptance.py
