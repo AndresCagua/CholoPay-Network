@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
+EMU="$SDK/emulator/emulator"; ADB="$SDK/platform-tools/adb"
+AVDMANAGER="$SDK/cmdline-tools/latest/bin/avdmanager"
+SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+SUFFIX="$(python3 -c 'import secrets; print(secrets.token_hex(5))')"
+NETWORK="p24-android-$SUFFIX"; DB="$NETWORK-db"; KC="$NETWORK-keycloak"; BANK="$NETWORK-costa"; IMAGE="p24-android-bank:$SUFFIX"
+AVD="P24_Disposable_$SUFFIX"
+SCRATCH="$(mktemp -d /tmp/p24-android.XXXXXXXX)"
+mkdir -p "$SCRATCH/android-user" "$SCRATCH/avd" "$SCRATCH/evidence"
+export ANDROID_USER_HOME="$SCRATCH/android-user" ANDROID_EMULATOR_HOME="$SCRATCH/avd" ANDROID_AVD_HOME="$SCRATCH/avd" ANDROID_SDK_ROOT="$SDK"
+fail(){ printf 'P24 Android acceptance blocked: %s\n' "$*" >&2; exit 1; }
+[ -x "$EMU" ] && [ -x "$ADB" ] && [ -x "$AVDMANAGER" ] && [ -x "$SDKMANAGER" ] || fail 'required Android SDK tools unavailable'
+docker info >/dev/null 2>&1 || fail 'Docker daemon unavailable'
+WALLET="$ROOT/mobile/wallet"
+[ -f "$WALLET/pubspec.yaml" ] || fail 'worktree wallet source missing'
+printf 'P24_ANDROID_WALLET_SOURCE=%s\n' "$WALLET"
+PORT_DATA="$(P24_ANDROID_EMULATOR_PORT="${P24_ANDROID_EMULATOR_PORT:-}" P24_ANDROID_ADB_SERVER_PORT="${P24_ANDROID_ADB_SERVER_PORT:-}" python3 - <<'PY'
+import os,socket
+reserved=[]; sockets=[]
+def choose(requested,even=None):
+ candidates=[int(requested)] if requested else range(24000,49000)
+ for p in candidates:
+  if even is not None and p%2!=even:continue
+  if p in reserved:continue
+  s=socket.socket()
+  try:s.bind(('127.0.0.1',p))
+  except OSError:
+   s.close();continue
+  sockets.append(s);reserved.append(p);return p
+ raise SystemExit('no collision-free requested loopback port')
+def choose_pair(requested):
+ candidates=[int(requested)] if requested else range(24000,49000,2)
+ for p in candidates:
+  if p%2 or p+1 in reserved:continue
+  first=socket.socket();second=socket.socket()
+  try:first.bind(('127.0.0.1',p));second.bind(('127.0.0.1',p+1))
+  except OSError:
+   first.close();second.close();continue
+  sockets.extend((first,second));reserved.extend((p,p+1));return p
+ raise SystemExit('no collision-free emulator console/adb port pair')
+emu=choose_pair(os.environ['P24_ANDROID_EMULATOR_PORT'] or None)
+custom=choose(os.environ['P24_ANDROID_ADB_SERVER_PORT'] or None,None)
+keycloak=choose(None,None);bank=choose(None,None);proxy=choose(None,None)
+print('\n'.join(map(str,(emu,custom,keycloak,bank,proxy))))
+PY
+)"
+mapfile -t PORTS <<< "$PORT_DATA"
+EMU_PORT="${PORTS[0]}"; ADB_PORT="${PORTS[1]}"; KC_PORT="${PORTS[2]}"; BANK_PORT="${PORTS[3]}"; PROXY_PORT="${PORTS[4]}"
+export ANDROID_ADB_SERVER_PORT="$ADB_PORT"
+SUBNET="$(python3 - <<'PY'
+import ipaddress,subprocess
+used=set()
+for ident in subprocess.run(['docker','network','ls','-q'],text=True,capture_output=True,check=True).stdout.split():
+ r=subprocess.run(['docker','network','inspect','--format','{{range .IPAM.Config}}{{.Subnet}} {{end}}',ident],text=True,capture_output=True)
+ if r.returncode==0:used.update(r.stdout.split())
+routes=subprocess.run(['ip','route','show'],text=True,capture_output=True)
+route=[]
+for line in routes.stdout.splitlines():
+ try:route.append(ipaddress.ip_network(line.split()[0],strict=False))
+ except ValueError:pass
+for n in range(240,223,-1):
+ net=ipaddress.ip_network(f'172.{n}.0.0/16')
+ if any(ipaddress.ip_network(s,strict=False).overlaps(net) for s in used):continue
+ if any(x.overlaps(net) for x in route):continue
+ print(net);break
+else:raise SystemExit('no unused Docker subnet available')
+PY
+)"
+DB_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+KC_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+created_net=0;created_db=0;created_kc=0;created_bank=0;created_image=0;emulator_started=0;adb_started=0;proxy_pid=''
+cleanup(){ set +e
+ if [ "$adb_started" = 1 ] && [ -n "${SERIAL:-}" ];then
+  diagnostics=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -v raw 2>/dev/null | grep -F 'P24_ANDROID_DIAG' | tail -20)
+  if [ -n "$diagnostics" ];then printf 'P24_ANDROID_DIAGNOSTICS_BEGIN\n%s\nP24_ANDROID_DIAGNOSTICS_END\n' "$diagnostics" >&2;fi
+ fi
+ if [ "$emulator_started" = 1 ];then "$ADB" -P "$ADB_PORT" -s "emulator-$EMU_PORT" emu kill >/dev/null 2>&1;fi
+ if [ "$adb_started" = 1 ];then "$ADB" -P "$ADB_PORT" kill-server >/dev/null 2>&1;fi
+ [ "$created_bank" = 0 ]||docker rm -f "$BANK" >/dev/null 2>&1
+ [ "$created_kc" = 0 ]||docker rm -f "$KC" >/dev/null 2>&1
+ [ "$created_db" = 0 ]||docker rm -f "$DB" >/dev/null 2>&1
+ [ "$created_net" = 0 ]||docker network rm "$NETWORK" >/dev/null 2>&1
+ [ "$created_image" = 0 ]||docker image rm "$IMAGE" >/dev/null 2>&1
+ [ -z "$proxy_pid" ]||kill "$proxy_pid" >/dev/null 2>&1
+ rm -rf -- "$SCRATCH"
+}
+trap cleanup EXIT INT TERM
+for resource in "$NETWORK" "$DB" "$KC" "$BANK";do
+ docker network inspect "$resource" >/dev/null 2>&1 && fail "resource name collision: $resource"
+ docker container inspect "$resource" >/dev/null 2>&1 && fail "resource name collision: $resource"
+done
+"$SDKMANAGER" --list_installed | grep -Fq 'system-images;android-36.1;google_apis_playstore;x86_64' || fail 'API 36.1 Play Store x86_64 image unavailable'
+"$AVDMANAGER" list avd 2>/dev/null | grep -Fq "$AVD" && fail "disposable AVD name collision: $AVD"
+"$AVDMANAGER" create avd --name "$AVD" --package 'system-images;android-36.1;google_apis_playstore;x86_64' --device pixel_2 </dev/null >/dev/null
+AVD_DIR="$ANDROID_AVD_HOME/$AVD.avd";[ -d "$AVD_DIR" ]||fail 'new AVD directory missing'
+printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/%s.avd\ntarget=android-36.1\n' "$AVD_DIR" "$AVD" > "$ANDROID_AVD_HOME/$AVD.ini"
+printf '\nimage.sysdir.1=system-images/android-36.1/google_apis_playstore/x86_64/\ntag.id=google_apis_playstore\nabi.type=x86_64\nhw.cpu.arch=x86_64\n' >> "$AVD_DIR/config.ini"
+
+if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
+ "$ADB" -P "$ADB_PORT" start-server >/dev/null;adb_started=1
+ "$EMU" -avd "$AVD" -port "$EMU_PORT" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -memory 3072 >"$SCRATCH/emulator.log" 2>&1 & EMU_PID=$!;emulator_started=1
+ SERIAL="emulator-$EMU_PORT";booted=0
+ for _ in $(seq 1 150);do
+  kill -0 "$EMU_PID" 2>/dev/null||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'disposable emulator exited';}
+  if "$ADB" -P "$ADB_PORT" -s "$SERIAL" get-state 2>/dev/null|grep -Fxq device && [ "$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null|tr -d '\r')" = 1 ];then booted=1;break;fi
+  sleep 2
+ done
+ [ "$booted" = 1 ]||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'Android API 36.1 boot timeout';}
+ export P24_TEST_ISSUER="http://10.0.2.2:$KC_PORT/realms/cholopay-local" P24_TEST_KEYCLOAK_CONTAINER=unused
+ export P24_TEST_ADMIN=unused P24_TEST_ADMIN_PASSWORD=unused P24_TEST_BANK=http://127.0.0.1 P24_TEST_BANK_ADMIN=unused
+ export P24_TEST_ADB="$ADB" P24_TEST_ADB_SERVER_PORT="$ADB_PORT" P24_TEST_SERIAL="$SERIAL" P24_TEST_EVIDENCE="$SCRATCH/evidence/session.json"
+ (
+  cd "$WALLET"
+  flutter run --no-resident -d "$SERIAL" --dart-define="CHOLONET_OIDC_ISSUER=$P24_TEST_ISSUER" \
+   --dart-define=CHOLONET_OIDC_CLIENT_ID=wallet-mobile --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true \
+   --dart-define=CHOLONET_P24_ANDROID_DIAGNOSTICS=true \
+   --dart-define="CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:$PROXY_PORT/api"
+ )
+ python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --capture-ui-only
+ exit 0
+fi
+
+docker network create --driver bridge --subnet "$SUBNET" "$NETWORK" >/dev/null;created_net=1
+docker run -d --name "$DB" --network "$NETWORK" --network-alias p24-db -e POSTGRES_DB=cholopay_costa -e POSTGRES_USER=cholopay -e "POSTGRES_PASSWORD=$DB_PASS" postgres:17-alpine >/dev/null;created_db=1
+ready=0;for _ in $(seq 1 40);do if docker exec "$DB" pg_isready -h localhost -U cholopay -d cholopay_costa >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
+[ "$ready" = 1 ]||fail 'isolated PostgreSQL readiness timeout'
+ISSUER="http://10.0.2.2:$KC_PORT/realms/cholopay-local"
+KC_HOST="http://127.0.0.1:$KC_PORT"
+docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak -e KC_BOOTSTRAP_ADMIN_USERNAME=p24admin -e "KC_BOOTSTRAP_ADMIN_PASSWORD=$KC_PASS" -e "KC_HOSTNAME=http://10.0.2.2:$KC_PORT" -v "$ROOT/infra/oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro" -p "127.0.0.1:$KC_PORT:8080" quay.io/keycloak/keycloak:26.4.7 start-dev --import-realm >/dev/null;created_kc=1
+ready=0;for _ in $(seq 1 110);do if curl --noproxy '*' --max-time 2 -fsS "$KC_HOST/realms/cholopay-local/.well-known/openid-configuration" >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
+[ "$ready" = 1 ]||{ docker logs "$KC"|tail -50 >&2;fail 'isolated Keycloak readiness timeout';}
+docker build -t "$IMAGE" "$ROOT/bank-core" >/dev/null;created_image=1
+docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core -e DB_URL=jdbc:postgresql://p24-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASS" -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 -e NETWORK_ID=00000000-0000-4000-8000-000000000201 -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" -e "CHOLOPAY_OIDC_ISSUER=$ISSUER" -e CHOLOPAY_OIDC_AUDIENCE=bank-api -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true -e SPRING_PROFILES_ACTIVE=local -p "127.0.0.1:$BANK_PORT:8080" "$IMAGE" >/dev/null;created_bank=1
+ready=0;for _ in $(seq 1 180);do if curl --noproxy '*' --max-time 2 -fsS "http://127.0.0.1:$BANK_PORT/health/ready" >/dev/null 2>&1;then ready=1;break;fi;sleep 1;done
+[ "$ready" = 1 ]||{ docker logs "$BANK"|tail -60 >&2;fail 'isolated Costa readiness timeout';}
+WALLET_PROXY_HOST=127.0.0.1 WALLET_PROXY_PORT="$PROXY_PORT" WALLET_BANK_CORE_URL="http://127.0.0.1:$BANK_PORT" python3 "$ROOT/infra/wallet-proxy.py" >"$SCRATCH/proxy.log" 2>&1 & proxy_pid=$!
+sleep .3;kill -0 "$proxy_pid" 2>/dev/null||{ cat "$SCRATCH/proxy.log" >&2;fail 'isolated wallet proxy failed to start';}
+"$ADB" -P "$ADB_PORT" start-server >/dev/null;adb_started=1
+"$EMU" -avd "$AVD" -port "$EMU_PORT" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -memory 3072 >"$SCRATCH/emulator.log" 2>&1 & EMU_PID=$!;emulator_started=1
+SERIAL="emulator-$EMU_PORT";booted=0
+for _ in $(seq 1 150);do kill -0 "$EMU_PID" 2>/dev/null||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'disposable emulator exited';};if "$ADB" -P "$ADB_PORT" -s "$SERIAL" get-state 2>/dev/null|grep -Fxq device && [ "$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null|tr -d '\r')" = 1 ];then booted=1;break;fi;sleep 2;done
+[ "$booted" = 1 ]||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'Android API 36.1 boot timeout';}
+export PYTHONPATH="$ROOT/infra/tests${PYTHONPATH:+:$PYTHONPATH}"
+export P24_TEST_ISSUER="$ISSUER" P24_TEST_KEYCLOAK_CONTAINER="$KC" P24_TEST_ADMIN=p24admin P24_TEST_ADMIN_PASSWORD="$KC_PASS"
+export P24_TEST_BANK="http://127.0.0.1:$BANK_PORT" P24_TEST_BANK_ADMIN="$BANK_ADMIN"
+export P24_TEST_ADB="$ADB" P24_TEST_ADB_SERVER_PORT="$ADB_PORT" P24_TEST_SERIAL="$SERIAL" P24_TEST_EVIDENCE="$SCRATCH/evidence/session.json"
+if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" != 1 ]; then
+ python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --prepare-only
+fi
+(
+ cd "$WALLET"
+ flutter run --no-resident -d "$SERIAL" \
+  --dart-define="CHOLONET_OIDC_ISSUER=$ISSUER" --dart-define=CHOLONET_OIDC_CLIENT_ID=wallet-mobile \
+  --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true \
+  --dart-define=CHOLONET_P24_ANDROID_DIAGNOSTICS=true \
+  --dart-define="CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:$PROXY_PORT/api"
+)
+if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
+ python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --capture-ui-only
+ exit 0
+fi
+python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py"
+printf 'P24_ANDROID_ACCEPTANCE=PASS\nEvidence: actual AppAuth system-browser round-trip and bound Costa own-account UI. No payment or restart acceptance claimed.\nP24_ANDROID_SCRATCH_CLEANED=1\n'

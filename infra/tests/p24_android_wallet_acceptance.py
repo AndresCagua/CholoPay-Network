@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Provision synthetic Costa identity, then prove Android AppAuth callback and own-account UI."""
+from __future__ import annotations
+import json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ISSUER=os.environ['P24_TEST_ISSUER'].rstrip('/')
+KC_CONTAINER=os.environ['P24_TEST_KEYCLOAK_CONTAINER']
+BANK=os.environ['P24_TEST_BANK'].rstrip('/')
+ADMIN=os.environ['P24_TEST_ADMIN']; ADMIN_PASSWORD=os.environ['P24_TEST_ADMIN_PASSWORD']
+BANK_ADMIN=os.environ['P24_TEST_BANK_ADMIN']; ADB=os.environ['P24_TEST_ADB']; SERIAL=os.environ['P24_TEST_SERIAL']
+ADB_PORT=os.environ['P24_TEST_ADB_SERVER_PORT']
+EVIDENCE=Path(os.environ['P24_TEST_EVIDENCE'])
+UI_SNAPSHOT=EVIDENCE.parent/'ui-hierarchy.xml'
+
+def fail(message): raise RuntimeError(message)
+def redact_debug_text(value, secret_values=()):
+    for secret in secret_values:
+        if secret: value=value.replace(secret,'<redacted>')
+    value=re.sub(r'(?i)([?&](?:code|state|session_state|access_token|refresh_token|id_token|error_description)=)[^&\s]+',r'\1<redacted>',value)
+    value=re.sub(r'(?i)(bearer\s+)[^\s,;]+',r'\1<redacted>',value)
+    value=re.sub(r'(?i)((?:access[_ -]?token|refresh[_ -]?token|password|secret|account[_ -]?id|session[_ -]?id)[\w-]*\s*[=: ]\s*)[^\s,;]+',r'\1<redacted>',value)
+    return re.sub(r'\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b','<redacted-jwt>',value)
+def call(url, data=None, headers=None, method=None):
+    req=urllib.request.Request(url,data=data,headers=headers or {},method=method)
+    try:
+        with urllib.request.urlopen(req,timeout=12) as r: return r.status,dict(r.headers),r.read()
+    except urllib.error.HTTPError as e: return e.code,dict(e.headers),e.read()
+def post_json(url,obj,bearer=None):
+    h={'Content-Type':'application/json'}
+    if bearer: h['Authorization']='Bearer '+bearer
+    return call(url,json.dumps(obj).encode(),h,'POST')
+def setup():
+    suffix=secrets.token_hex(5); username='android-wallet-'+suffix; password=secrets.token_urlsafe(18)
+    REDACT_VALUES.extend((username,password,ADMIN_PASSWORD,BANK_ADMIN))
+    def kcadm(*args):
+        result=subprocess.run(['docker','exec',KC_CONTAINER,'/opt/keycloak/bin/kcadm.sh',*args],
+                              capture_output=True,text=True,timeout=20)
+        if result.returncode:
+            detail=' '.join(redact_debug_text(result.stderr,REDACT_VALUES).split())[:250]
+            fail('isolated Keycloak admin command failed: '+detail)
+        return result.stdout
+    kcadm('config','credentials','--server','http://localhost:8080','--realm','master',
+          '--user',ADMIN,'--password',ADMIN_PASSWORD)
+    created=kcadm('create','users','-r','cholopay-local','-s','username='+username,
+                  '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid')
+    try:
+        matches=json.loads(kcadm('get','users','-r','cholopay-local','-q','username='+username))
+        subject=matches[0]['id']
+    except (ValueError,IndexError,KeyError):
+        fail('Keycloak admin API did not return created user id')
+    kcadm('set-password','-r','cholopay-local','--username',username,'--new-password',password)
+    status,_,raw=post_json(BANK+'/v1/customers',{'synthetic_reference':'p24-android-'+suffix},BANK_ADMIN)
+    if status!=201: fail(f'Costa synthetic customer creation HTTP {status}')
+    customer=json.loads(raw); accounts=customer.get('accounts',[])
+    if not accounts: fail('Costa synthetic customer has no account')
+    status,_,_=post_json(BANK+'/internal/v1/customer-identity-bindings',
+       {'issuer':ISSUER,'subject':subject,'customer_id':customer['customer_id']},BANK_ADMIN)
+    if status!=201: fail(f'Costa identity binding HTTP {status}')
+    account=accounts[0]
+    EVIDENCE.write_text(json.dumps({'username':username,'password':password,
+       'account_suffix':account['account_id'][-4:],'currency':account['currency']}))
+    print('SYNTHETIC_FIXTURE: one local Keycloak identity bound through Costa admin interface to one generated Costa customer')
+REDACT_VALUES=[]
+def adb(*args,timeout=15):
+    result=subprocess.run([ADB,'-P',ADB_PORT,'-s',SERIAL,*args],capture_output=True,text=True,timeout=timeout)
+    if result.returncode:
+        detail=' '.join(redact_debug_text(result.stderr.replace('\\x1b',''),REDACT_VALUES).split())[:240]
+        fail(f'isolate ADB command failed ({result.returncode}) at {args[0]}: {detail}')
+    return result.stdout
+def normalized(value):
+    return ' '.join((value or '').split()).casefold()
+def is_sign_in_action(attrs):
+    label=normalized(attrs.get('text'))+' '+normalized(attrs.get('content-desc'))
+    return ('iniciar sesión' in label and attrs.get('clickable')=='true'
+            and attrs.get('enabled','true')!='false')
+def is_chrome_skip_action(attrs):
+    label=normalized(attrs.get('text'))+' '+normalized(attrs.get('content-desc'))
+    phrases=('use without an account','usar sin una cuenta')
+    return any(phrase in label for phrase in phrases) and attrs.get('clickable')=='true' and attrs.get('enabled','true')!='false'
+def is_chrome_first_run(xml):
+    content=normalized(xml)
+    return 'make chrome your own' in content and ('use without an account' in content or 'add account to device' in content)
+def sanitized_ui(xml):
+    root=ET.fromstring(xml)
+    secrets_to_redact=[]
+    if EVIDENCE.exists():
+        try:
+            data=json.loads(EVIDENCE.read_text())
+            secrets_to_redact=[data.get('username',''),data.get('password','')]
+        except (ValueError,OSError):
+            pass
+    import re
+    allowed={'text','content-desc','resource-id','class','bounds','clickable','enabled','visible-to-user'}
+    for node in root.iter('node'):
+        clean={key:value for key,value in node.attrib.items() if key in allowed}
+        for key,value in tuple(clean.items()):
+            clean[key]=redact_debug_text(value,secrets_to_redact)
+        node.attrib.clear();node.attrib.update(clean)
+    return ET.tostring(root,encoding='unicode')
+def ui():
+    adb('shell','uiautomator','dump','/sdcard/p24-window.xml',timeout=20)
+    xml=adb('exec-out','cat','/sdcard/p24-window.xml')
+    if not UI_SNAPSHOT.exists() and ('Iniciar sesión' in xml or 'Paga con QR' in xml):
+        UI_SNAPSHOT.write_text(sanitized_ui(xml))
+    return xml
+def nodes(xml):
+    try:return list(ET.fromstring(xml).iter('node'))
+    except ET.ParseError:return []
+def locate(xml,predicate,what):
+    import re
+    for n in nodes(xml):
+        if predicate(n.attrib):
+            nums=list(map(int,re.findall(r'\d+',n.attrib.get('bounds',''))))
+            if len(nums)==4:return (nums[0]+nums[2])//2,(nums[1]+nums[3])//2
+    fail('Android UI element absent: '+what)
+def redacted_visible_text(xml, secret_values=()):
+    visible=' | '.join(n.attrib.get('text','') for n in nodes(xml) if n.attrib.get('text'))
+    return redact_debug_text(visible,secret_values)[:350]
+def wait(predicate,what,seconds=60):
+    end=time.monotonic()+seconds; latest=''
+    while time.monotonic()<end:
+        latest=ui()
+        if predicate(latest):return latest
+        time.sleep(1)
+    visible=redacted_visible_text(latest,REDACT_VALUES)
+    fail(f'timeout waiting for {what}; visible text: {visible}')
+def tap(p):adb('shell','input','tap',str(p[0]),str(p[1]))
+def main():
+    if '--verify-ui-fixture' in sys.argv:
+        fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
+        position=locate(fixture.read_text(),is_sign_in_action,'wallet sign-in accessible action')
+        if position[0]<0 or position[1]<0:fail('sign-in fixture has invalid clickable bounds')
+        print('UI LOCATOR UNIT PASS: observed sanitized dump identifies a clickable sign-in node')
+        return
+    if '--verify-chrome-skip-fixture' in sys.argv:
+        fixture=Path(sys.argv[sys.argv.index('--verify-chrome-skip-fixture')+1])
+        position=locate(fixture.read_text(),is_chrome_skip_action,'Chrome first-run skip action')
+        if position[0]<0 or position[1]<0:fail('Chrome skip fixture has invalid clickable bounds')
+        print('CHROME SKIP LOCATOR UNIT PASS: observed first-run dump exposes a clickable user-facing skip action')
+        return
+    if '--verify-visible-redaction-fixture' in sys.argv:
+        fixture=Path(sys.argv[sys.argv.index('--verify-visible-redaction-fixture')+1])
+        visible=redacted_visible_text(fixture.read_text(),('synthetic-user','synthetic-password'))
+        jwt='a'*20+'.'+'b'*10+'.'+'c'*10
+        if any(secret in visible for secret in ('synthetic-user','synthetic-password','one-time-code','secret-bearer','synthetic-account-id','synthetic-session-id',jwt)):
+            fail('visible-text diagnostic redaction left sensitive fixture content')
+        print('DIAGNOSTIC REDACTION UNIT PASS: credentials, OAuth query, bearer, identifiers, and JWT fixture values are redacted')
+        return
+    if '--prepare-only' in sys.argv: setup();return
+    if '--capture-ui-only' in sys.argv:
+        # Open Chrome directly with a reserved, non-routable test URL; no issuer or bank is needed.
+        adb('shell','am','start','-a','android.intent.action.VIEW','-d','https://invalid.invalid','-p','com.android.chrome')
+        chrome=wait(is_chrome_first_run,'Chrome first-run screen',45)
+        chrome_snapshot=EVIDENCE.parent/'chrome-first-run.xml'
+        chrome_snapshot.write_text(sanitized_ui(chrome))
+        print('SANITIZED_CHROME_SNAPSHOT_CAPTURED=1')
+        return
+    evidence=json.loads(EVIDENCE.read_text())
+    REDACT_VALUES.extend((evidence.get('username',''),evidence.get('password','')))
+    # flutter run --no-resident has already launched the app; do not relaunch it via monkey.
+    screen=wait(lambda s:any(is_sign_in_action(n.attrib) for n in nodes(s)),'wallet login action')
+    tap(locate(screen,is_sign_in_action,'wallet sign-in accessible action'))
+    screen=wait(lambda s:any('username' in n.attrib.get('resource-id','').lower() for n in nodes(s))
+                or any(is_chrome_skip_action(n.attrib) for n in nodes(s)),
+                'Keycloak login or Chrome first-run skip action',75)
+    skip_nodes=[n.attrib for n in nodes(screen) if is_chrome_skip_action(n.attrib)]
+    if skip_nodes:
+        tap(locate(screen,is_chrome_skip_action,'Chrome first-run skip action'))
+        screen=wait(lambda s:any('username' in n.attrib.get('resource-id','').lower() for n in nodes(s)),
+                    'Keycloak username field after Chrome first-run dismissal',75)
+    user=locate(screen,lambda a:'username' in a.get('resource-id','').lower(),'Keycloak username')
+    password=locate(screen,lambda a:'password' in a.get('resource-id','').lower(),'Keycloak password')
+    tap(user);adb('shell','input','text',evidence['username'])
+    tap(password);adb('shell','input','text',evidence['password'])
+    screen=ui()
+    tap(locate(screen,lambda a:'kc-login' in a.get('resource-id','').lower() or
+               a.get('text','').strip().lower() in ('sign in','iniciar sesión'),'Keycloak submit'))
+    suffix=evidence['account_suffix'];currency=evidence['currency']
+    screen=wait(lambda s:suffix in s and currency in s,'own Costa account after browser callback',90)
+    if 'Cuenta de origen' not in screen:fail('account data appeared without account-origin UI label')
+    print('ANDROID APP AUTH PASS: Keycloak system-browser login returned through the registered AppAuth callback')
+    print(f'OWN ACCOUNT UI PASS: Costa account •••• {suffix} · {currency} rendered; no token/password recorded')
+if __name__=='__main__':
+    try:main()
+    except Exception as exc:
+        print('ANDROID ACCEPTANCE FAILURE: '+str(exc),file=sys.stderr);raise SystemExit(1)
