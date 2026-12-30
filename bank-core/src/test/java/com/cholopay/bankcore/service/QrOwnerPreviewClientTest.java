@@ -50,6 +50,31 @@ class QrOwnerPreviewClientTest {
         finally { server.stop(0); }
     }
 
+    @Test void rejectsOwnerResponseWithoutVerifiableCurrency() throws Exception {
+        UUID owner = UUID.randomUUID(), key = UUID.randomUUID();
+        String payload = "payload", digest = sha(payload);
+        var currency = new java.util.concurrent.atomic.AtomicReference<String>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/qr/owner-previews", exchange -> {
+            var response = mapper.createObjectNode().put("ownerParticipantId", owner.toString())
+                    .put("qrKeyId", key.toString()).put("payloadHash", digest).put("owner", "bank-remote")
+                    .put("recipient", "••••1234").put("kind", "DYNAMIC").put("amountMinor", 725);
+            if (currency.get() != null) response.put("currency", currency.get());
+            byte[] body = mapper.writeValueAsBytes(response);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) { out.write(body); }
+        });
+        server.start();
+        try {
+            var client = client(owner, server, "/v1/qr/owner-previews");
+            assertThrows(QrOwnerPreviewClient.PreviewUnavailableException.class,
+                    () -> client.preview(owner, key, payload));
+            currency.set(" ");
+            assertThrows(QrOwnerPreviewClient.PreviewUnavailableException.class,
+                    () -> client.preview(owner, key, payload));
+        } finally { server.stop(0); }
+    }
+
     @Test void doesNotFollowRedirectsAndKeepsOwnerRejectionDistinct() throws Exception {
         UUID owner=UUID.randomUUID(), key=UUID.randomUUID(); AtomicInteger redirected=new AtomicInteger();
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);

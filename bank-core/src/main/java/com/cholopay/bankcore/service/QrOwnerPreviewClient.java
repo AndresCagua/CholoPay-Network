@@ -58,7 +58,8 @@ public class QrOwnerPreviewClient {
             if (owner.isBlank() || recipient.isBlank() || !("STATIC".equals(kind)||"DYNAMIC".equals(kind))) throw new PreviewUnavailableException();
             Long amount=body.path("amountMinor").isIntegralNumber()?body.path("amountMinor").longValue():null;
             if ("DYNAMIC".equals(kind) && (amount==null || amount<=0)) throw new PreviewUnavailableException();
-            String currency=nullableText(body,"currency"), reference=nullableText(body,"reference");
+            String currency=text(body,"currency"), reference=nullableText(body,"reference");
+            if (currency.isBlank()) throw new PreviewUnavailableException();
             return new CholoKeyService.Preview(returnedOwner,owner,returnedKey,expectedHash,recipient,kind,amount,currency,reference);
         } catch (OwnerQrRejectedException e) { throw e; }
           catch (PreviewUnavailableException e) { throw e; }
