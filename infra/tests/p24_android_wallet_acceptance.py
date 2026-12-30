@@ -34,6 +34,10 @@ def post_json(url,obj,bearer=None):
 def synthetic_login_credentials():
     suffix=secrets.token_hex(5)
     return suffix,'androidwallet'+suffix,secrets.token_hex(18)
+def create_keycloak_user(admin,username):
+    admin('create','users','-r','cholopay-local','-s','username='+username,
+          '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid',
+          '-s','firstName=Wallet','-s','lastName=Acceptance')
 def setup():
     suffix,username,password=synthetic_login_credentials()
     REDACT_VALUES.extend((username,password,ADMIN_PASSWORD,BANK_ADMIN))
@@ -52,8 +56,7 @@ def setup():
     expected_events={'LOGIN','LOGIN_ERROR','CODE_TO_TOKEN','CODE_TO_TOKEN_ERROR'}
     if event_config.get('eventsEnabled') is not True or not expected_events.issubset(set(event_config.get('enabledEventTypes') or [])):
         fail('isolated Keycloak user-event storage did not enable required event types')
-    created=kcadm('create','users','-r','cholopay-local','-s','username='+username,
-                  '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid')
+    create_keycloak_user(kcadm,username)
     try:
         matches=json.loads(kcadm('get','users','-r','cholopay-local','-q','username='+username))
         subject=matches[0]['id']
@@ -203,6 +206,8 @@ def summarize_keycloak_http(raw):
     routes={('GET',prefix+'/.well-known/openid-configuration'):'discovery',
             ('GET',prefix+'/protocol/openid-connect/auth'):'authorization',
             ('POST',prefix+'/login-actions/authenticate'):'form_post',
+            ('GET',prefix+'/login-actions/required-action'):'required_action',
+            ('POST',prefix+'/login-actions/required-action'):'required_action',
             ('POST',prefix+'/protocol/openid-connect/token'):'token_post'}
     statuses={route:set() for route in routes.values()}
     for line in raw.splitlines():
@@ -404,12 +409,22 @@ def main():
         sample=f'''P24_HTTP GET {prefix}/.well-known/openid-configuration 200
 P24_HTTP GET {prefix}/protocol/openid-connect/auth 200
 P24_HTTP POST {prefix}/login-actions/authenticate?session_code=synthetic-secret 302
+P24_HTTP GET {prefix}/login-actions/required-action?execution=VERIFY_PROFILE 200
 P24_HTTP POST {prefix}/protocol/openid-connect/token 400
 P24_HTTP POST /ignored/synthetic-secret 500'''
-        expected='discovery=200;authorization=200;form_post=302;token_post=400'
+        expected='discovery=200;authorization=200;form_post=302;required_action=200;token_post=400'
         if summarize_keycloak_http(sample)!=expected or summarize_keycloak_http('unexpected log')!='unavailable':
             fail('Keycloak HTTP summary did not isolate OIDC routes and status codes')
         print('KEYCLOAK HTTP SUMMARY UNIT PASS: route categories and status codes only')
+        return
+    if '--verify-keycloak-profile' in sys.argv:
+        from unittest.mock import Mock
+        admin=Mock()
+        create_keycloak_user(admin,'fixture-wallet')
+        admin.assert_called_once_with('create','users','-r','cholopay-local','-s','username=fixture-wallet',
+            '-s','enabled=true','-s','emailVerified=true','-s','email=fixture-wallet@example.invalid',
+            '-s','firstName=Wallet','-s','lastName=Acceptance')
+        print('KEYCLOAK PROFILE UNIT PASS: synthetic user is created with a complete named profile')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
