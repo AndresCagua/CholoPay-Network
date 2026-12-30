@@ -260,11 +260,14 @@ void main() {
     await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: FakeWalletAuthClient(token: 'customer-token'), choloKeyPaymentsClient: client));
     await tester.pumpAndSettle();
     await signInWallet(tester);
+    expect(find.bySemanticsIdentifier('wallet-qr-payload'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('qr-payload')), 'cholokey.qr.v1.dynamic-payload');
     await tester.enterText(find.byKey(const Key('qr-amount')), '2.50');
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
+    expect(find.bySemanticsIdentifier('wallet-qr-preview'), findsOneWidget);
     await reviewQr(tester);
+    expect(find.bySemanticsIdentifier('wallet-qr-confirm'), findsOneWidget);
     await tester.tap(find.byKey(const Key('submit-qr-payment')));
     await tester.pumpAndSettle();
     expect(client.paymentCalls, hasLength(1));

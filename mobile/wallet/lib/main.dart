@@ -965,19 +965,22 @@ class _QrPaymentCard extends StatelessWidget {
                       'No hay cuentas disponibles para esta sesión.'),
                 ),
               const SizedBox(height: 12),
-              TextField(
-                key: const Key('qr-payload'),
-                controller: qrPayloadController,
-                readOnly: paymentLocked || qrPreview != null,
-                onChanged: (_) => onInputChanged(),
-                minLines: 2,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Payload del QR CholoKey',
-                  helperText:
-                      'Pega el payload del QR. Este prototipo no abre la cámara.',
-                  border: OutlineInputBorder(),
-                  alignLabelWithHint: true,
+              Semantics(
+                identifier: 'wallet-qr-payload',
+                child: TextField(
+                  key: const Key('qr-payload'),
+                  controller: qrPayloadController,
+                  readOnly: paymentLocked || qrPreview != null,
+                  onChanged: (_) => onInputChanged(),
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Payload del QR CholoKey',
+                    helperText:
+                        'Pega el payload del QR. Este prototipo no abre la cámara.',
+                    border: OutlineInputBorder(),
+                    alignLabelWithHint: true,
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -1036,30 +1039,36 @@ class _QrPaymentCard extends StatelessWidget {
               else if (qrPreview == null && !retrying)
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const Key('preview-qr'),
-                    onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
-                        ? null
-                        : () => onPreview(),
-                    icon: paymentLoading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.send),
-                    label: Text(paymentLoading ? 'Verificando QR…' : 'Verificar y revisar QR'),
+                  child: Semantics(
+                    identifier: 'wallet-qr-preview',
+                    child: FilledButton.icon(
+                      key: const Key('preview-qr'),
+                      onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
+                          ? null
+                          : () => onPreview(),
+                      icon: paymentLoading
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.send),
+                      label: Text(paymentLoading ? 'Verificando QR…' : 'Verificar y revisar QR'),
+                    ),
                   ),
                 )
               else
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const Key('submit-qr-payment'),
-                    onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
-                        ? null
-                        : () => onPay(),
-                    icon: const Icon(Icons.send),
-                    label: Text(retrying ? 'Reintentar con la misma clave' : 'Confirmar pago'),
+                  child: Semantics(
+                    identifier: 'wallet-qr-confirm',
+                    child: FilledButton.icon(
+                      key: const Key('submit-qr-payment'),
+                      onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
+                          ? null
+                          : () => onPay(),
+                      icon: const Icon(Icons.send),
+                      label: Text(retrying ? 'Reintentar con la misma clave' : 'Confirmar pago'),
+                    ),
                   ),
                 ),
             ],
