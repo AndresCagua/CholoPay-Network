@@ -9,17 +9,24 @@ KC="p24-keycloak-${SUFFIX}"
 BANK="p24-costa-${SUFFIX}"
 PROBE="p24-probe-${SUFFIX}"
 IMAGE="p24-bank-core:${SUFFIX}"
+NET_IMAGE="p24-network:${SUFFIX}"
+NET_DB="p24-network-db-${SUFFIX}"
+NET_SERVICE="p24-network-api-${SUFFIX}"
+DIRECTORY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+DIRECTORY_PARTICIPANT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+OPERATOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 SUBNET="10.255.30.0/24"
 DB_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 KC_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
 cleanup() {
-  for container in "$PROBE" "$BANK" "$KC" "$DB"; do
+  for container in "$PROBE" "$BANK" "$KC" "$NET_SERVICE" "$NET_DB" "$DB"; do
     if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
   done
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then docker image rm "$IMAGE" >/dev/null; fi
+  if docker image inspect "$NET_IMAGE" >/dev/null 2>&1; then docker image rm "$NET_IMAGE" >/dev/null; fi
 }
 trap cleanup EXIT INT TERM
 
@@ -35,6 +42,23 @@ fi
 
 docker network create --driver bridge --subnet "$SUBNET" "$NETWORK" >/dev/null
 docker build -t "$IMAGE" "$ROOT/bank-core"
+docker build --target runtime -t "$NET_IMAGE" "$ROOT/network"
+docker run -d --name "$NET_DB" --network "$NETWORK" --network-alias network-db \
+  -e POSTGRES_DB=cholopay_network -e POSTGRES_USER=cholopay -e "POSTGRES_PASSWORD=$DB_PASSWORD" postgres:17-alpine >/dev/null
+for attempt in $(seq 1 30); do
+  if docker exec "$NET_DB" pg_isready -h localhost -U cholopay -d cholopay_network >/dev/null; then break; fi
+  if [ "$attempt" -eq 30 ]; then echo 'Network DB readiness timeout' >&2; exit 1; fi
+  sleep 1
+done
+docker run -d --name "$NET_SERVICE" --network "$NETWORK" --network-alias network \
+  -e "NETWORK_DB_URL=postgres://cholopay:$DB_PASSWORD@network-db:5432/cholopay_network?sslmode=disable" \
+  -e "OPERATOR_CONSOLE_TOKEN=$OPERATOR_TOKEN" -e "DIRECTORY_PORT_TOKEN=$DIRECTORY_TOKEN" \
+  -e "DIRECTORY_PARTICIPANT_TOKENS=00000000-0000-4000-8000-000000000101=$DIRECTORY_PARTICIPANT_TOKEN" "$NET_IMAGE" >/dev/null
+for attempt in $(seq 1 30); do
+  if docker run --rm --network "$NETWORK" curlimages/curl:8.12.1 --max-time 3 -fsS http://network:8080/health/live >/dev/null 2>&1; then break; fi
+  if [ "$attempt" -eq 30 ]; then docker logs "$NET_SERVICE"; echo 'Network readiness timeout' >&2; exit 1; fi
+  sleep 1
+done
 docker run -d --name "$DB" --network "$NETWORK" --network-alias costa-db \
   -e POSTGRES_DB=cholopay_costa -e POSTGRES_USER=cholopay -e "POSTGRES_PASSWORD=$DB_PASSWORD" postgres:17-alpine >/dev/null
 docker run -d --name "$KC" --network "$NETWORK" --network-alias keycloak \
@@ -54,10 +78,14 @@ done
 docker run -d --name "$BANK" --network "$NETWORK" --network-alias bank-core \
   -e DB_URL=jdbc:postgresql://costa-db:5432/cholopay_costa -e DB_USER=cholopay -e "DB_PASSWORD=$DB_PASSWORD" \
   -e PARTICIPANT_ID=BANCO_COSTA -e PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101 \
+  -e NETWORK_ID=00000000-0000-4000-8000-000000000201 \
+  -e CHOLONET_DIRECTORY_URL=http://network:8080/internal/v1/directory -e "DIRECTORY_PORT_TOKEN=$DIRECTORY_TOKEN" \
+  -e "DIRECTORY_PARTICIPANT_TOKEN=$DIRECTORY_PARTICIPANT_TOKEN" \
   -e SERVER_PORT=8080 -e "BANK_API_TOKEN=$BANK_ADMIN" \
   -e CHOLOPAY_OIDC_ISSUER=http://keycloak:8080/realms/cholopay-local -e CHOLOPAY_OIDC_AUDIENCE=bank-api \
   -e CHOLOPAY_OIDC_JWK_SET_URI=http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs \
   -e CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true \
+  -e CHOLOPAY_SANDBOX_FUNDING_ENABLED=true -e CHOLOPAY_SANDBOX_FUNDING_OPERATOR_TOKEN="$BANK_ADMIN" \
   -e SPRING_PROFILES_ACTIVE=local \
   "$IMAGE" >/dev/null
 
@@ -73,4 +101,5 @@ docker run --rm --name "$PROBE" --network "$NETWORK" \
   -e P24_TEST_ISSUER=http://keycloak:8080/realms/cholopay-local \
   -e P24_TEST_ADMIN=p24admin -e "P24_TEST_ADMIN_PASSWORD=$KC_PASSWORD" \
   -e P24_TEST_BANK=http://bank-core:8080 -e "P24_TEST_BANK_ADMIN=$BANK_ADMIN" \
+  -e "P24_TEST_OPERATOR_TOKEN=$OPERATOR_TOKEN" \
   python:3.13-alpine python /probe/p24_oidc_bank_acceptance.py

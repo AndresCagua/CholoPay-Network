@@ -53,6 +53,21 @@ def access_token(username, password):
     return tokens['access_token'],tokens['id_token'],tokens['refresh_token']
 
 
+def bank_request(opener, path, *, bearer=None, body=None, key=None):
+    headers = {'Content-Type': 'application/json'}
+    if bearer: headers['Authorization'] = 'Bearer ' + bearer
+    if key: headers['Idempotency-Key'] = key
+    req = urllib.request.Request(BANK + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers=headers, method='GET' if body is None else 'POST')
+    try:
+        with opener.open(req, timeout=15) as response: return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try: value = json.loads(raw)
+        except ValueError: value = raw.decode(errors='replace')
+        return error.code, value
+
+
 def main():
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     discovery=ISSUER+'/.well-known/openid-configuration'
@@ -108,12 +123,65 @@ def main():
     need(json.loads(body)['session_id']==session_ids[0],'session ID changed after access-token refresh')
     status,_,body=request(opener,BANK+'/v1/wallet/accounts',bearer=tokens[0])
     need(status==200 and customers[1]['accounts'][0]['account_id'] not in [a['account_id'] for a in json.loads(body)['accounts']],'actor A saw actor B account')
+
+    # Disposable owner provisions a real local CholoKey QR; the OIDC payer funds and pays it.
+    network_id = '00000000-0000-4000-8000-000000000201'
+    participant_id = '00000000-0000-4000-8000-000000000101'
+    operator_token = os.environ['P24_TEST_OPERATOR_TOKEN']
+    for path, payload in (
+        ('networks', {'network_id': network_id, 'code': 'RED_COSTA', 'kind': 'BANKING'}),
+        ('participants', {'participant_id': participant_id, 'network_id': network_id, 'code': 'BANCO_COSTA'}),
+    ):
+        req = urllib.request.Request(
+            f'http://network:8080/internal/v1/operator/{path}',
+            data=json.dumps(payload).encode(),
+            headers={'Authorization': 'Bearer ' + operator_token, 'Content-Type': 'application/json'},
+            method='POST',
+        )
+        try:
+            with opener.open(req, timeout=15) as response:
+                status = response.status
+        except urllib.error.HTTPError as error:
+            status = error.code
+        need(status == 201, f'Network {path} registration HTTP {status}')
+    owner_ref='p24-qr-owner-'+suffix
+    req=urllib.request.Request(BANK+'/v1/customers',data=json.dumps({'synthetic_reference':owner_ref}).encode(),headers={'Authorization':'Bearer '+BANK_ADMIN,'Content-Type':'application/json'},method='POST')
+    with opener.open(req,timeout=15) as response: owner=json.loads(response.read())
+    owner_account=owner['accounts'][0]['account_id']
+    owner_token=owner['access_token']
+    source_account=customers[0]['accounts'][0]['account_id']
+    fund_key='p24-fund-'+suffix
+    status,funded=bank_request(opener,'/internal/v1/sandbox/funding',bearer=BANK_ADMIN,body={'account_id':source_account,'amount_minor':1000},key=fund_key)
+    need(status==201 and funded.get('state')=='APPLIED',f'sandbox funding failed: HTTP {status} {funded}')
+    status,created=bank_request(opener,'/v1/keys',bearer=owner_token,body={'accountId':owner_account,'keyType':'RANDOM','keyValue':'p24-'+suffix,'accountKind':'PERSONAL'},key='p24-key-'+suffix)
+    need(status==201,f'owner key provisioning failed: HTTP {status} {created}')
+    key_id=created.get('keyId') or created.get('key_id')
+    need(key_id,'key provisioning response omitted key ID')
+    status,qr=bank_request(opener,f'/v1/keys/{key_id}/qr',bearer=owner_token)
+    need(status==200 and qr.get('payload'),f'static QR provisioning failed: HTTP {status} {qr}')
+    payload=qr['payload']
+    status,preview=bank_request(opener,'/v1/wallet/qr/payment-previews',bearer=tokens[0],body={'payload':payload})
+    need(status==200,f'OIDC QR preview failed: HTTP {status} {preview}')
+    need(preview.get('currency')=='USD',f'preview did not verify same-bank USD recipient: {preview}')
+    payment_key='p24-qr-payment-'+suffix
+    payment_body={'source_account_id':source_account,'payload':payload,'amount_minor':250}
+    status,paid=bank_request(opener,'/v1/wallet/qr/payments',bearer=tokens[0],body=payment_body,key=payment_key)
+    need(status==200 and paid.get('state')=='COMPLETED',f'OIDC same-bank QR payment failed: HTTP {status} {paid}')
+    replay_status,replay=bank_request(opener,'/v1/wallet/qr/payments',bearer=refreshed,body=payment_body,key=payment_key)
+    need(replay_status==200 and replay.get('transfer_id')==paid.get('transfer_id') and replay.get('journal_id')==paid.get('journal_id'),f'same-key replay differed: HTTP {replay_status} {replay}')
+    status,_,accounts_body=request(opener,BANK+'/v1/wallet/accounts',bearer=tokens[0])
+    need(status==200,f'post-payment account read failed: HTTP {status}')
+    payer_after=next((a for a in json.loads(accounts_body)['accounts'] if a['account_id']==source_account),None)
+    need(payer_after is not None and payer_after.get('balance_minor')==750,f'payer balance was not debited exactly once: {payer_after}')
+    status,owner_after=bank_request(opener,f'/v1/accounts/{owner_account}/balance',bearer=owner_token)
+    need(status==200 and owner_after.get('balance_minor')==250,'owner balance was not credited exactly once')
+    need(paid.get('amount_minor')==250,'payment amount mismatch')
     _,id_token,_=access_token(users[0],password)
     status,_,_=request(opener,BANK+'/v1/wallet/accounts',bearer=id_token)
     need(status==401,f'ID token accepted with HTTP {status}')
     unbound,_,_=access_token(users[2],password)
     status,_,_=request(opener,BANK+'/v1/wallet/accounts',bearer=unbound)
     need(status==401,f'unbound subject accepted with HTTP {status}')
-    print('P24 REAL OIDC BANK ACCEPTANCE PASS: Keycloak PKCE; two bound subjects isolated at Costa /v1/wallet/accounts; ID token and unbound subject rejected')
+    print('P24 REAL OIDC BANK ACCEPTANCE PASS: Keycloak PKCE; two bound subjects isolated at Costa /v1/wallet/accounts; ID token and unbound subject rejected; local QR preview, payment, refreshed replay and balances verified')
 
 if __name__=='__main__': main()
