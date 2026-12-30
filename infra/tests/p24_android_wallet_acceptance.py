@@ -146,6 +146,17 @@ def summarize_active_activity(dumpsys):
                 if package and activity and all(c.isalnum() or c in '._$' for c in package+activity):
                     return package+'/'+activity
     return 'unknown'
+def summarize_keycloak_input_state(xml,username,password):
+    form_nodes=nodes(xml)
+    username_values=[n.attrib.get('text','') for n in form_nodes if 'username' in n.attrib.get('resource-id','').lower()]
+    password_values=[n.attrib.get('text','') for n in form_nodes if 'password' in n.attrib.get('resource-id','').lower()]
+    masks=set('•●*·')
+    def state(values,expected,masked=False):
+        if expected in values:return 'match'
+        if masked and any(len(value)==len(expected) and value and all(char in masks for char in value) for value in values):
+            return 'masked-length-match'
+        return 'mismatch' if any(values) else 'unavailable'
+    return f'username={state(username_values,username)};password={state(password_values,password,masked=True)}'
 def summarize_login_events(raw):
     try: events=json.loads(raw)
     except (TypeError,ValueError): return 'unavailable'
@@ -244,6 +255,23 @@ def main():
             fail('synthetic Android login credentials are not limited to safe hexadecimal text')
         print('SYNTHETIC LOGIN TEXT UNIT PASS: username and password contain only lowercase letters and digits')
         return
+    if '--verify-login-input-state' in sys.argv:
+        username='androidwallet12345';password='abcdef123456'
+        masked='•'*len(password)
+        xml=f'<hierarchy><node resource-id="username" text="{username}"/><node resource-id="password" text="{masked}"/></hierarchy>'
+        summary=summarize_keycloak_input_state(xml,username,password)
+        if summary!='username=match;password=masked-length-match':
+            fail('sanitized Keycloak input state did not recognize matching username and masked password length')
+        mismatch='<hierarchy><node resource-id="username" text="someone"/><node resource-id="password" text="***"/></hierarchy>'
+        if summarize_keycloak_input_state(mismatch,username,password)!='username=mismatch;password=mismatch':
+            fail('sanitized Keycloak input state did not identify mismatched fields')
+        empty='<hierarchy><node resource-id="username" text=""/><node resource-id="password" text=""/></hierarchy>'
+        if summarize_keycloak_input_state(empty,username,password)!='username=unavailable;password=unavailable':
+            fail('empty Keycloak input state was not reported as unavailable')
+        if username in summary or password in summary:
+            fail('sanitized Keycloak input state exposed synthetic credential text')
+        print('KEYCLOAK INPUT STATE UNIT PASS: match/mask/mismatch only; credential values omitted')
+        return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
         # Open Chrome directly with a reserved, non-routable test URL; no issuer or bank is needed.
@@ -271,6 +299,9 @@ def main():
     tap(user);adb('shell','input','text',evidence['username'])
     tap(password);adb('shell','input','text',evidence['password'])
     screen=ui()
+    input_state=summarize_keycloak_input_state(screen,evidence['username'],evidence['password'])
+    print(f'KEYCLOAK_INPUT_STATE={input_state}')
+    if 'mismatch' in input_state:fail('Keycloak form input did not match the synthetic credential shape')
     locate(screen,is_keycloak_submit_action,'visible Keycloak submit action')
     print('KEYCLOAK_SUBMIT_ACTION=ready')
     adb('shell','input','keyevent','66')
