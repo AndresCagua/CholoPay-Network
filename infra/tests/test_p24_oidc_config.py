@@ -12,8 +12,27 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertTrue(realm['enabled'])
         self.assertFalse(realm.get('users'))
         clients = {client['clientId']: client for client in realm['clients']}
-        self.assertEqual({'wallet-mobile', 'wallet-web'}, set(clients))
-        for client in clients.values():
+        self.assertEqual({'wallet-mobile', 'wallet-web', 'operator-web'}, set(clients))
+        operator = clients['operator-web']
+        self.assertTrue(operator['publicClient'])
+        self.assertTrue(operator['standardFlowEnabled'])
+        self.assertFalse(operator['implicitFlowEnabled'])
+        self.assertFalse(operator['directAccessGrantsEnabled'])
+        self.assertFalse(operator.get('serviceAccountsEnabled', False))
+        self.assertNotIn('secret', operator)
+        self.assertEqual('S256', operator['attributes']['pkce.code.challenge.method'])
+        self.assertEqual(['http://localhost:3004/oidc/callback'], operator['redirectUris'])
+        self.assertEqual(['http://localhost:3004'], operator['webOrigins'])
+        operator_mappers = {mapper['name']: mapper for mapper in operator['protocolMappers']}
+        self.assertEqual('operator-api', operator_mappers['operator-api-audience']['config']['included.custom.audience'])
+        self.assertEqual('false', operator_mappers['operator-api-audience']['config']['id.token.claim'])
+        self.assertEqual('true', operator_mappers['access-token-use']['config']['access.token.claim'])
+        self.assertEqual('false', operator_mappers['access-token-use']['config']['id.token.claim'])
+        self.assertEqual('token_use', operator_mappers['access-token-use']['config']['claim.name'])
+        self.assertEqual('access', operator_mappers['access-token-use']['config']['claim.value'])
+        self.assertEqual('operator', realm['roles']['realm'][0]['name'])
+        self.assertFalse(realm.get('users'))
+        for client in (clients['wallet-mobile'], clients['wallet-web']):
             self.assertTrue(client['publicClient'])
             self.assertTrue(client['standardFlowEnabled'])
             self.assertFalse(client['implicitFlowEnabled'])

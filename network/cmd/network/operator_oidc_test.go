@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+)
+
+func TestOperatorSessionRequiresVerifiedOperatorRole(t *testing.T) {
+	for _, roles := range [][]string{nil, {"READ_ONLY"}, {"SETTLEMENT_OPERATOR"}} {
+		if operatorRoleAllowed(roles) {
+			t.Fatalf("roles %v must not authorize operator session", roles)
+		}
+	}
+	if !operatorRoleAllowed([]string{"operator"}) {
+		t.Fatal("explicit operator role should authorize operator session")
+	}
+}
+
+type staticOperatorVerifier struct {
+	token *operatorVerifiedToken
+	err   error
+}
+
+func (v staticOperatorVerifier) Verify(context.Context, string) (*operatorVerifiedToken, error) { return v.token, v.err }
+
+func TestOperatorOIDCSessionRejectsRoleBearingIDToken(t *testing.T) {
+	token := &operatorVerifiedToken{Subject: "subject-1", Roles: []string{"operator"}, TokenUse: "id", Expiry: time.Now().Add(time.Hour)}
+	request := httptest.NewRequest("GET", "/oidc/v1/operator/session", nil)
+	request.Header.Set("Authorization", "Bearer signed")
+	response := httptest.NewRecorder()
+	operatorOIDCSessionHandler(staticOperatorVerifier{token: token}).ServeHTTP(response, request)
+	if response.Code != 401 {
+		t.Fatalf("role-bearing ID token must be rejected, got %d", response.Code)
+	}
+}
+
+func TestOperatorOIDCSessionRequiresExplicitOperatorRole(t *testing.T) {
+	for _, roles := range [][]string{nil, {"READ_ONLY"}, {"SETTLEMENT_OPERATOR"}} {
+		token := &operatorVerifiedToken{Subject: "subject-1", Roles: roles, TokenUse: "access", Expiry: time.Now().Add(time.Hour)}
+		request := httptest.NewRequest("GET", "/oidc/v1/operator/session", nil)
+		request.Header.Set("Authorization", "Bearer signed")
+		response := httptest.NewRecorder()
+		operatorOIDCSessionHandler(staticOperatorVerifier{token: token}).ServeHTTP(response, request)
+		if response.Code != 403 {
+			t.Fatalf("roles %v: expected 403, got %d", roles, response.Code)
+		}
+	}
+	token := &operatorVerifiedToken{Subject: "subject-1", Roles: []string{"operator"}, TokenUse: "access", Expiry: time.Now().Add(time.Hour)}
+	request := httptest.NewRequest("GET", "/oidc/v1/operator/session", nil)
+	request.Header.Set("Authorization", "Bearer signed")
+	response := httptest.NewRecorder()
+	operatorOIDCSessionHandler(staticOperatorVerifier{token: token}).ServeHTTP(response, request)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"subject":"subject-1"`) {
+		t.Fatalf("expected authenticated operator session, got %d: %s", response.Code, response.Body)
+	}
+}
+
+func TestNewOperatorOIDCVerifierAcceptsInternalJWKSWithoutIssuerDiscovery(t *testing.T) {
+	verifier, err := newOperatorOIDCVerifier(context.Background(), "https://public.example/realm", "operator-api", "http://keycloak:8080/realm/keys")
+	if err != nil || verifier == nil {
+		t.Fatalf("expected direct internal JWKS verifier, got %v", err)
+	}
+}
+
+func TestOperatorOIDCVerifierRejectsInvalidJWKSURL(t *testing.T) {
+	if _, err := newOperatorOIDCVerifier(context.Background(), "https://public.example/realm", "operator-api", "file:///etc/passwd"); err == nil {
+		t.Fatal("non-HTTP JWKS URL must be rejected")
+	}
+}
+
+func TestOperatorOIDCHTTPClientBoundsRequestsAndRefusesRedirects(t *testing.T) {
+	if operatorOIDCHTTPClient().Timeout <= 0 {
+		t.Fatal("OIDC HTTP client must have a bounded timeout")
+	}
+	followed := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Redirect(w, &http.Request{}, target.URL, http.StatusFound)
+	}))
+	defer redirect.Close()
+	response, err := operatorOIDCHTTPClient().Get(redirect.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusFound || followed {
+		t.Fatalf("redirect must not be followed: status=%d followed=%v", response.StatusCode, followed)
+	}
+}
+
+func TestOperatorOIDCSessionFailsClosedWithoutBearer(t *testing.T) {
+	handler := operatorOIDCSessionHandler(nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest("GET", "/oidc/v1/operator/session", nil))
+	if response.Code != 401 {
+		t.Fatalf("expected 401 without bearer, got %d", response.Code)
+	}
+}
