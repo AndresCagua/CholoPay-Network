@@ -85,6 +85,11 @@ def is_chrome_skip_action(attrs):
     label=normalized(attrs.get('text'))+' '+normalized(attrs.get('content-desc'))
     phrases=('use without an account','usar sin una cuenta')
     return any(phrase in label for phrase in phrases) and attrs.get('clickable')=='true' and attrs.get('enabled','true')!='false'
+def is_keycloak_submit_action(attrs):
+    return ('kc-login' in attrs.get('resource-id','').lower()
+            and attrs.get('clickable')=='true'
+            and attrs.get('enabled','true')!='false'
+            and attrs.get('visible-to-user','true')!='false')
 def is_chrome_first_run(xml):
     content=normalized(xml)
     return 'make chrome your own' in content and ('use without an account' in content or 'add account to device' in content)
@@ -216,7 +221,19 @@ def main():
             fail('login-event summary exposed identity or error details')
         if summarize_login_events('[]')!='all=none;wallet=none;unmatched=0' or summarize_login_events('{invalid')!='unavailable':
             fail('login-event summary empty/invalid cases are incorrect')
-        print('LOGIN EVENT SUMMARY UNIT PASS: types only, filtered client, empty and invalid handling')
+        print('LOGIN EVENT SUMMARY UNIT PASS: type-only client split, empty and invalid handling')
+        return
+    if '--verify-keycloak-submit' in sys.argv:
+        valid={'resource-id':'kc-login','clickable':'true','enabled':'true','visible-to-user':'true','bounds':'[100,400][800,500]'}
+        if not is_keycloak_submit_action(valid):
+            fail('visible Keycloak submit action was rejected')
+        invalid=({'resource-id':'kc-login','clickable':'false'},
+                 {'resource-id':'kc-login','clickable':'true','enabled':'false'},
+                 {'resource-id':'kc-login','clickable':'true','visible-to-user':'false'},
+                 {'resource-id':'other','clickable':'true'})
+        if any(is_keycloak_submit_action(attrs) for attrs in invalid):
+            fail('hidden, disabled, or unrelated Keycloak node was accepted as submit')
+        print('KEYCLOAK SUBMIT LOCATOR UNIT PASS: only visible, enabled, clickable kc-login is accepted')
         return
     if '--prepare-only' in sys.argv: setup();return
     if '--capture-ui-only' in sys.argv:
@@ -245,8 +262,9 @@ def main():
     tap(user);adb('shell','input','text',evidence['username'])
     tap(password);adb('shell','input','text',evidence['password'])
     screen=ui()
-    tap(locate(screen,lambda a:'kc-login' in a.get('resource-id','').lower() or
-               a.get('text','').strip().lower() in ('sign in','iniciar sesión'),'Keycloak submit'))
+    locate(screen,is_keycloak_submit_action,'visible Keycloak submit action')
+    print('KEYCLOAK_SUBMIT_ACTION=ready')
+    adb('shell','input','keyevent','66')
     suffix=evidence['account_suffix'];currency=evidence['currency']
     screen=wait(lambda s:suffix in s and currency in s,'own Costa account after browser callback',90)
     if 'Cuenta de origen' not in screen:fail('account data appeared without account-origin UI label')
