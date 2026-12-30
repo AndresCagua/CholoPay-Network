@@ -17,7 +17,8 @@ ISSUER = os.environ['P24_TEST_ISSUER'].rstrip('/')
 ADMIN = os.environ['P24_TEST_ADMIN']
 PASSWORD = os.environ['P24_TEST_ADMIN_PASSWORD']
 TOKEN_URL = ISSUER + '/protocol/openid-connect/token'
-REDIRECT = 'http://localhost:3001/oidc/callback'
+WEB_REDIRECT = 'http://localhost:3001/oidc/callback'
+MOBILE_REDIRECT = 'dev.cholopay.wallet:/oauth2redirect'
 
 
 class LoginForm(HTMLParser):
@@ -64,13 +65,13 @@ def create_user(opener, admin_token, username, password):
         assert response.status == 201, 'could not create isolated test user'
 
 
-def exchange(username, password, wrong_verifier=False):
+def exchange(username, password, *, client_id='wallet-web', redirect=WEB_REDIRECT, wrong_verifier=False):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect())
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
     state = secrets.token_urlsafe(20)
     nonce = secrets.token_urlsafe(20)
-    params = {'client_id': 'wallet-web', 'response_type': 'code', 'scope': 'openid', 'redirect_uri': REDIRECT,
+    params = {'client_id': client_id, 'response_type': 'code', 'scope': 'openid', 'redirect_uri': redirect,
               'state': state, 'nonce': nonce, 'code_challenge': challenge, 'code_challenge_method': 'S256'}
     status, _, page = request(opener, ISSUER + '/protocol/openid-connect/auth?' + urllib.parse.urlencode(params))
     assert status == 200, f'authorization page returned {status}'
@@ -81,8 +82,9 @@ def exchange(username, password, wrong_verifier=False):
     assert status in (302, 303), f'login returned {status}'
     for _ in range(5):
         callback = urllib.parse.urlsplit(headers['Location'])
-        target = callback.scheme + '://' + callback.netloc + callback.path
-        if target == REDIRECT:
+        target = callback._replace(query='', fragment='').geturl()
+        # Compare components because urlsplit normalizes some URI scheme spellings.
+        if callback[:3] == urllib.parse.urlsplit(redirect)[:3]:
             break
         assert target.startswith(ISSUER + '/'), 'unexpected login redirect destination'
         status, headers, _ = request(opener, headers['Location'])
@@ -91,8 +93,8 @@ def exchange(username, password, wrong_verifier=False):
         raise AssertionError('login redirect limit exceeded')
     values = urllib.parse.parse_qs(callback.query)
     assert values.get('state') == [state] and 'code' in values, 'authorization response invalid'
-    status, _, body = request(opener, TOKEN_URL, {'grant_type': 'authorization_code', 'client_id': 'wallet-web',
-        'redirect_uri': REDIRECT, 'code': values['code'][0], 'code_verifier': secrets.token_urlsafe(48) if wrong_verifier else verifier})
+    status, _, body = request(opener, TOKEN_URL, {'grant_type': 'authorization_code', 'client_id': client_id,
+        'redirect_uri': redirect, 'code': values['code'][0], 'code_verifier': secrets.token_urlsafe(48) if wrong_verifier else verifier})
     if wrong_verifier:
         assert status == 400, f'wrong PKCE verifier returned {status}'
         return None
@@ -104,7 +106,7 @@ def exchange(username, password, wrong_verifier=False):
     assert access['sub'] == identity['sub'] and identity['nonce'] == nonce
     assert 'bank-api' in access['aud'] and access['token_use'] == 'access'
     assert identity.get('token_use') != 'access' and 'bank-api' not in identity['aud']
-    status, _, refreshed = request(opener, TOKEN_URL, {'grant_type': 'refresh_token', 'client_id': 'wallet-web',
+    status, _, refreshed = request(opener, TOKEN_URL, {'grant_type': 'refresh_token', 'client_id': client_id,
                                                         'refresh_token': tokens['refresh_token']})
     assert status == 200, f'refresh returned {status}'
     next_access = claims(json.loads(refreshed)['access_token'])
@@ -140,7 +142,8 @@ def main():
     second = exchange(users[1], password)
     assert first != second, 'test users share a subject'
     exchange(users[0], password, wrong_verifier=True)
-    print('Keycloak: discovery, two distinct users, authorization code + PKCE S256, claims, refresh and wrong verifier passed')
+    assert exchange(users[0], password, client_id='wallet-mobile', redirect=MOBILE_REDIRECT) == first
+    print('Keycloak: discovery, two subjects, web/mobile client PKCE S256, claims, refresh and wrong verifier passed')
 
 
 if __name__ == '__main__':
