@@ -106,13 +106,27 @@ class PublicAccountIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.next_cursor").isEmpty());
+        String journalPath = "/v1/accounts/" + accountId + "/journals";
+        String firstJournal = mvc.perform(get(journalPath)
+                        .param("limit", "1").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.next_cursor").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String journalCursor = objectMapper.readTree(firstJournal).path("next_cursor").asText();
+        mvc.perform(get(journalPath).param("limit", "1").param("cursor", journalCursor)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.next_cursor").isEmpty());
+        mvc.perform(get(journalPath).param("limit", "1").param("cursor", cursor)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_cursor"));
         mvc.perform(get("/v1/accounts/" + accountId + "/movements")
                         .param("limit", "0").header("Authorization", "Bearer " + token))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_limit"))
                 .andExpect(jsonPath("$.detail").value("el límite debe estar entre 1 y 100"));
         mvc.perform(get("/v1/accounts/" + accountId + "/movements")
                         .header("Authorization", "Bearer " + token + "-tampered"))
-                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("unauthorized"));
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("account_not_found"));
     }
 
     private void insertJournal(UUID accountId, String key, long amount) {

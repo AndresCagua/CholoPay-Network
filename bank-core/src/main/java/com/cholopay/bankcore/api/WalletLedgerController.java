@@ -31,7 +31,9 @@ public class WalletLedgerController {
 
     @GetMapping("/v1/wallet/accounts/{accountId}/balance")
     public ResponseEntity<?> balance(@PathVariable UUID accountId, @RequestHeader(value = "Authorization", required = false) String authorization) {
-        UUID customer = customer(authorization);
+        UUID customer;
+        try { customer = customer(authorization); }
+        catch (org.springframework.dao.DataAccessException ex) { return identityUnavailable(); }
         if (customer == null) return unavailableOrUnauthorized(authorization);
         try {
             var result = accounts.balance(participant, customer, accountId);
@@ -79,7 +81,9 @@ public class WalletLedgerController {
 
     private ResponseEntity<?> readLedger(UUID accountId, int limit, String cursor, String authorization, String kind) {
         if (limit < 1 || limit > 100) return problem(400, "invalid_limit", "el límite debe estar entre 1 y 100");
-        UUID customer = customer(authorization);
+        UUID customer;
+        try { customer = customer(authorization); }
+        catch (org.springframework.dao.DataAccessException ex) { return identityUnavailable(); }
         if (customer == null) return unavailableOrUnauthorized(authorization);
         try {
             Object page = switch (kind) {
@@ -104,10 +108,11 @@ public class WalletLedgerController {
     }
 
     private ResponseEntity<?> unavailableOrUnauthorized(String authorization) {
-        if (authorization != null && participant != null && !participant.isBlank() && identities.getIfAvailable() == null)
-            return problem(503, "identity_unavailable", "la identidad de cliente no está disponible");
+        if (authorization != null && (participant == null || participant.isBlank() || identities.getIfAvailable() == null))
+            return identityUnavailable();
         return unauthorized();
     }
+    private ResponseEntity<?> identityUnavailable() { return problem(503, "identity_unavailable", "la identidad de cliente no está disponible"); }
     private ResponseEntity<?> unauthorized() { return problem(401, "unauthorized", "la autorización del cliente no es válida"); }
     private ResponseEntity<?> storageUnavailable() { return problem(503, "storage_unavailable", "la consulta del ledger no está disponible"); }
     private ResponseEntity<PublicAccountController.Problem> problem(int status, String code, String detail) {

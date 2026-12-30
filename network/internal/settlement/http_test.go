@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,9 +72,10 @@ func TestOperatorFundingExistingSettlementAccountIsAuthorizedAuditedAndIdempoten
 	mux := http.NewServeMux()
 	NewHandler(store).Register(mux)
 	idempotencyKey := "fund-existing-" + uuid.NewString()
+	reason := "synthetic QR settlement test"
 	fund := func(amount int64, key, authorization string) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(operatorFundingRequest{AmountMinor: amount, Currency: "USD", Reason: "synthetic QR settlement test"})
+		body, err := json.Marshal(operatorFundingRequest{AmountMinor: amount, Currency: "USD", Reason: reason})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,6 +98,11 @@ func TestOperatorFundingExistingSettlementAccountIsAuthorizedAuditedAndIdempoten
 	if response := fund(maxOperatorFundingMinor+1, "fund-limit-"+uuid.NewString(), "Bearer operator-test-token"); response.Code != http.StatusBadRequest {
 		t.Fatalf("funding over the configured cap: expected 400, got %d", response.Code)
 	}
+	reason = strings.Repeat("á", 257)
+	if response := fund(100000, idempotencyKey, "Bearer operator-test-token"); response.Code != http.StatusBadRequest {
+		t.Fatalf("257-character funding reason: expected 400, got %d: %s", response.Code, response.Body.String())
+	}
+	reason = strings.Repeat("á", 256)
 	createdResponse := fund(100000, idempotencyKey, "Bearer operator-test-token")
 	if createdResponse.Code != http.StatusCreated {
 		t.Fatalf("operator funding: expected 201, got %d: %s", createdResponse.Code, createdResponse.Body.String())

@@ -279,8 +279,18 @@ class _WalletShellState extends State<WalletShell> {
                 accountsLoaded = true;
               });
               return;
-            } catch (_) {
-              // Fall through to the expired-session message.
+            } catch (retryError) {
+              if (!mounted || requestGeneration != _accountsRequestGeneration) return;
+              if (retryError is WalletHttpException && retryError.statusCode == 401) {
+                // A second authentication rejection means the refreshed session expired.
+              } else {
+                setState(() {
+                  accountsError = 'No se pudieron cargar las cuentas. Inténtalo de nuevo.';
+                  accountsLoading = false;
+                  accountsLoaded = false;
+                });
+                return;
+              }
             }
           }
         } catch (_) {
@@ -293,7 +303,8 @@ class _WalletShellState extends State<WalletShell> {
             selectedAccount = null;
             accountsLoading = false;
             accountsLoaded = false;
-            accountsError = 'La sesión venció. Inicia sesión de nuevo.';
+            accountsError = null;
+            _authError = 'La sesión venció. Inicia sesión de nuevo.';
           });
           return;
         }

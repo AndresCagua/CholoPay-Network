@@ -135,7 +135,7 @@ class PaymentCall {
 }
 
 class FakeWalletAuthClient implements WalletAuthClient {
-  FakeWalletAuthClient({this.token = 'oidc-access-token', this.refreshedToken});
+  FakeWalletAuthClient({this.token = 'oidc-access-token', this.refreshedToken, this.pendingRefresh});
 
   final String token;
   final String? refreshedToken;
@@ -149,10 +149,12 @@ class FakeWalletAuthClient implements WalletAuthClient {
     return token;
   }
 
+  final Completer<String?>? pendingRefresh;
+
   @override
   Future<String?> refreshAccessToken() async {
     refreshCalls++;
-    return refreshedToken ?? token;
+    return pendingRefresh?.future ?? refreshedToken ?? token;
   }
 
   @override
@@ -572,6 +574,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.values['bank-session-a']?.payload, 'uncertain-qr');
     expect(store.values['bank-session-a']?.idempotencyKey, client.paymentCalls.single.idempotencyKey);
+  });
+
+  testWidgets('un 503 después del refresh conserva sesión y permite reintentar', (tester) async {
+    final auth = FakeWalletAuthClient(token: 'old-token', refreshedToken: 'new-token');
+    final client = FakeCholoKeyPaymentsClient(accountErrors: [
+      const WalletHttpException(401, 'expired'),
+      const WalletHttpException(503, 'unavailable'),
+    ]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await signInWallet(tester);
+    expect(find.byKey(const Key('wallet-sign-out')), findsOneWidget);
+    expect(find.text('No se pudieron cargar las cuentas. Inténtalo de nuevo.'), findsOneWidget);
+    expect(find.text('La sesión venció. Inicia sesión de nuevo.'), findsNothing);
+    expect(client.fetchedTokens, ['old-token', 'new-token']);
+    await tester.tap(find.text('Reintentar carga de cuentas'));
+    await tester.pumpAndSettle();
+    expect(client.fetchedTokens.last, 'new-token');
+    expect(find.byKey(const Key('wallet-sign-out')), findsOneWidget);
+  });
+
+  testWidgets('una cuenta desconectada después del refresh conserva la sesión', (tester) async {
+    final auth = FakeWalletAuthClient(token: 'old-token', refreshedToken: 'new-token');
+    final client = FakeCholoKeyPaymentsClient(accountErrors: [
+      const WalletHttpException(401, 'expired'),
+      Exception('connection lost'),
+    ]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await signInWallet(tester);
+    expect(find.byKey(const Key('wallet-sign-out')), findsOneWidget);
+    expect(find.text('No se pudieron cargar las cuentas. Inténtalo de nuevo.'), findsOneWidget);
+    expect(find.text('La sesión venció. Inicia sesión de nuevo.'), findsNothing);
+  });
+
+  testWidgets('refresh rechazado muestra expiración en la pantalla de sign-in', (tester) async {
+    final auth = FakeWalletAuthClient(token: 'old-token', refreshedToken: '');
+    final client = FakeCholoKeyPaymentsClient(accountErrors: [const WalletHttpException(401, 'expired')]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await signInWallet(tester);
+    expect(find.byKey(const Key('wallet-sign-in')), findsOneWidget);
+    expect(find.text('La sesión venció. Inicia sesión de nuevo.'), findsOneWidget);
+    expect(find.byKey(const Key('wallet-sign-out')), findsNothing);
+  });
+
+  testWidgets('refresh completado tras logout no restaura la sesión', (tester) async {
+    final refresh = Completer<String?>();
+    final auth = FakeWalletAuthClient(token: 'old-token', pendingRefresh: refresh);
+    final client = FakeCholoKeyPaymentsClient(accountErrors: [const WalletHttpException(401, 'expired')]);
+    await tester.pumpWidget(CholoPayWalletApp(walletAuthClient: auth, choloKeyPaymentsClient: client));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('wallet-sign-in')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('wallet-sign-out')));
+    await tester.pump();
+    refresh.complete('late-token');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('wallet-sign-in')), findsOneWidget);
+    expect(find.byKey(const Key('wallet-sign-out')), findsNothing);
+    expect(client.fetchedTokens, ['old-token']);
   });
 
   testWidgets('renueva access token vencido para cargar cuentas sin pedir token', (tester) async {

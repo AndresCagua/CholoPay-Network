@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/cholopay/network/internal/instruction"
+	"github.com/cholopay/network/internal/routing"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"os"
@@ -32,6 +33,9 @@ func testStore(t *testing.T) (*sql.DB, *Store) {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := routing.NewStore(db).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, "TRUNCATE reconciliation_difference, reconciliation_run, settlement_delivery, settlement_entry, settlement_journal, settlement_account, qr_instruction_link, qr_source_binding, transfer_instruction CASCADE"); err != nil {
@@ -68,6 +72,16 @@ func TestMaterializedQRLinkIsVerifiedAndCopiedToJournal(t *testing.T) {
 	destinationAccount, clearingAccount, transferID, correlationID, sourceAccount := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	qrPayloadID, qrKeyID := uuid.New(), uuid.New()
 	qrExpiresAt := time.Date(2099, 1, 2, 3, 4, 5, 6, time.UTC)
+	routingStore := routing.NewStore(db)
+	networkID := uuid.New()
+	if err := routingStore.RegisterNetwork(ctx, routing.Network{ID: networkID, Code: "qr-link-" + networkID.String(), Kind: "BANKING"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, participantID := range []uuid.UUID{source, destination} {
+		if err := routingStore.RegisterParticipant(ctx, routing.Participant{ID: participantID, NetworkID: networkID, Code: "qr-link-" + participantID.String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := store.CreateAccount(ctx, source, 500); err != nil {
 		t.Fatal(err)
 	}

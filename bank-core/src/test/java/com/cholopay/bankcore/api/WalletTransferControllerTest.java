@@ -57,6 +57,15 @@ class WalletTransferControllerTest {
         verify(service).transferForCustomerId(eq("BANCO_SIERRA"), eq(customer), eq(source), eq(destination), eq(25L), eq("USD"), eq("legacy-key"), any(UUID.class));
     }
 
+    @Test void identityBindingDatabaseFailureReturnsServiceUnavailable() throws Exception {
+        when(identity.resolve("valid", "BANCO_SIERRA"))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("database unavailable"));
+        mvc.perform(post("/v1/wallet/transfers").header("Authorization", "Bearer valid")
+                        .header("Idempotency-Key", "wallet-1").contentType("application/json").content(body))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("storage_unavailable"));
+        verifyNoInteractions(service);
+    }
+
     @Test void missingIdempotencyKeyIsRejected() throws Exception {
         when(identity.resolve("valid", "BANCO_SIERRA")).thenReturn(customer);
         mvc.perform(post("/v1/wallet/transfers").header("Authorization", "Bearer valid").contentType("application/json").content(body))

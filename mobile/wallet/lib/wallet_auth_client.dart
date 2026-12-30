@@ -27,6 +27,7 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
   final FlutterAppAuth _appAuth;
   String? _refreshToken;
   String? _idToken;
+  int _sessionGeneration = 0;
 
   bool get isConfigured => issuer.isNotEmpty;
 
@@ -73,6 +74,7 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
   Future<String?> refreshAccessToken() async {
     final refreshToken = _refreshToken;
     if (refreshToken == null) return null;
+    final sessionGeneration = _sessionGeneration;
     final result = await _appAuth.token(
       TokenRequest(
         clientId,
@@ -83,6 +85,7 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
         allowInsecureConnections: localHttp,
       ),
     );
+    if (sessionGeneration != _sessionGeneration) return null;
     _refreshToken = result.refreshToken ?? refreshToken;
     _idToken = result.idToken ?? _idToken;
     return result.accessToken;
@@ -112,6 +115,7 @@ class AppAuthWalletAuthClient implements WalletAuthClient {
   }
 
   void _clearTokens() {
+    ++_sessionGeneration;
     _refreshToken = null;
     _idToken = null;
   }
