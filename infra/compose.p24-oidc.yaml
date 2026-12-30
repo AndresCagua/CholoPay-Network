@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:${P24_OIDC_PORT:-8180}:8080"
     volumes:
       - ./oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro
+      - ./oidc/themes/cholopay:/opt/keycloak/themes/cholopay:ro
 
   bank-core:
     environment: &wallet-oidc

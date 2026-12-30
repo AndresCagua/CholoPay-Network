@@ -1,6 +1,6 @@
 # P24: proveedor OIDC local de desarrollo
 
-Esta configuración es **solo para un entorno local aislado**. No implementa todavía el inicio de sesión de Flutter o de las aplicaciones web y no debe utilizarse en producción. `compose.p24-oidc.yaml` es un overlay opt-in: no cambia el stack base ni contiene contraseñas. Usa Keycloak `26.4.7`, un realm efímero y clientes públicos con Authorization Code y PKCE S256. La aplicación nunca recibe la contraseña administrativa del proveedor ni un secreto de cliente.
+Esta configuración es **solo para un entorno local aislado** y no debe utilizarse en producción. `compose.p24-oidc.yaml` es un overlay opt-in: no cambia el stack base ni contiene contraseñas. Usa Keycloak `26.4.7`, un realm efímero, el tema de login CholoPay y clientes públicos con Authorization Code y PKCE S256. La aplicación nunca recibe la contraseña administrativa del proveedor ni un secreto de cliente.
 
 ## Preparar el proveedor
 
@@ -13,6 +13,8 @@ Esta configuración es **solo para un entorno local aislado**. No implementa tod
    ```
 
 Keycloak se publica solo en `127.0.0.1:${P24_OIDC_PORT:-8180}`. Los tres bancos validan el issuer público, pero obtienen las claves desde `http://keycloak:8080` dentro de la red de Compose. El comando solo inicia Costa; si necesitas pruebas web con Sierra y Oriente, agrega los servicios `bank-core-sierra` y `bank-core-oriente` al comando de arranque correspondiente. El perfil `local` permite HTTP únicamente para esta configuración de desarrollo. El puerto base `127.0.0.1:8081` de Costa se conserva. El proxy de wallet no debe exponer las rutas administrativas de Keycloak o del banco.
+
+El tema `cholopay` extiende el tema de login `keycloak.v2`, conserva sus formularios y aplica la paleta violeta oscura de la wallet. Se monta en modo solo lectura; el realm nuevo lo selecciona mediante `loginTheme`. Keycloak importa el JSON del realm solo cuando ese realm todavía no existe. Si ya tienes un realm activo, selecciona **Realm settings → Themes → Login theme → cholopay** en la consola administrativa después de que el contenedor tenga montado el tema. Recrear el contenedor local puede borrar los usuarios del realm efímero; no lo hagas si necesitas conservarlos.
 
 ## Clientes y vínculos
 

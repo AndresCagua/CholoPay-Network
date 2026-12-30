@@ -1,6 +1,9 @@
 {
   "realm": "cholopay-local",
   "enabled": true,
+  "displayName": "CholoPay",
+  "displayNameHtml": "<div class=\"kc-logo-text\"><span>CholoPay</span></div>",
+  "loginTheme": "cholopay",
   "sslRequired": "none",
   "roles": {"realm": [{"name": "operator", "description": "Acceso explícito a vistas de operador"}]},
   "clients": [
