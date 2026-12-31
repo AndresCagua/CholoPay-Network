@@ -35,7 +35,7 @@ func SignedReceiverRequest(method, url, secret string, p ReceiverCreditPayload, 
 		return nil, err
 	}
 	ts := strconv.FormatInt(now.Unix(), 10)
-	requestID := p.DeliveryID.String()
+	requestID := uuid.NewString()
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(ts + "." + requestID + "." + p.Canonical()))
 	req, err := http.NewRequest(method, url, bytes.NewReader(body))
