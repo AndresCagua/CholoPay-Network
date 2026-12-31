@@ -189,7 +189,7 @@ public class JdbcPublicLedgerService {
         } catch (Exception e) { throw new InvalidCursorException(); }
     }
     private String encode(Cursor c) {
-        try { return Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(java.util.Map.of("created_at", c.createdAt, "id", c.id, "account_id", c.accountId, "scope", c.scope))); }
+        try { return Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(java.util.Map.of("created_at", c.createdAt.toString(), "id", c.id, "account_id", c.accountId, "scope", c.scope))); }
         catch (Exception e) { throw new IllegalStateException(e); }
     }
     public static class AccountNotAccessibleException extends RuntimeException {}

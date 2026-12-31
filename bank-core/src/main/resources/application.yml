@@ -22,6 +22,7 @@ cholopay:
   qr-owner:
     routes: ${QR_OWNER_ROUTES:}
     http-timeout: ${QR_OWNER_HTTP_TIMEOUT:2s}
+    allow-insecure-local: ${CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL:false}
   qr-network:
     base-url: ${QR_NETWORK_BASE_URL:}
     participant-token: ${QR_NETWORK_PARTICIPANT_TOKEN:}

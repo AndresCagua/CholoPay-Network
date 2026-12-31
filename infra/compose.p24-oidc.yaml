@@ -1,21 +1,43 @@
 # Opt-in local development only. Never use this overlay for production identity.
 services:
+  keycloak-volume-init:
+    image: quay.io/keycloak/keycloak:26.4.7
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        entries=$$(ls -A /opt/keycloak/data/h2)
+        if [ -z "$$entries" ]; then
+          chown 1000:0 /opt/keycloak/data/h2
+        fi
+    volumes:
+      - keycloak-data:/opt/keycloak/data/h2
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.4.7
     command: ["start-dev", "--import-realm"]
+    depends_on:
+      keycloak-volume-init: {condition: service_completed_successfully}
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${P24_KEYCLOAK_ADMIN:?Set P24_KEYCLOAK_ADMIN for local identity administration}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${P24_KEYCLOAK_ADMIN_PASSWORD:?Set P24_KEYCLOAK_ADMIN_PASSWORD for local identity administration}
-      KC_HOSTNAME: ${P24_OIDC_PUBLIC_URL:-http://10.0.2.2:8180}
+      KC_HOSTNAME: ${P24_OIDC_PUBLIC_URL:-http://localhost:8180}
     ports:
       - "127.0.0.1:${P24_OIDC_PORT:-8180}:8080"
     volumes:
       - ./oidc/realm-cholopay-local.json:/opt/keycloak/data/import/realm-cholopay-local.json:ro
+      - ./oidc/themes/cholopay:/opt/keycloak/themes/cholopay:ro
+      - keycloak-data:/opt/keycloak/data/h2
 
   bank-core:
     environment: &wallet-oidc
       SPRING_PROFILES_ACTIVE: local
-      CHOLOPAY_OIDC_ISSUER: ${P24_OIDC_PUBLIC_URL:-http://10.0.2.2:8180}/realms/cholopay-local
+      CHOLOPAY_OIDC_ISSUER: ${P24_OIDC_PUBLIC_URL:-http://localhost:8180}/realms/cholopay-local
       CHOLOPAY_OIDC_AUDIENCE: bank-api
       CHOLOPAY_OIDC_JWK_SET_URI: http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs
       CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL: "true"
@@ -28,7 +50,7 @@ services:
 
   network:
     environment:
-      OIDC_OPERATOR_ISSUER: ${P24_OIDC_PUBLIC_URL:-http://10.0.2.2:8180}/realms/cholopay-local
+      OIDC_OPERATOR_ISSUER: ${P24_OIDC_PUBLIC_URL:-http://localhost:8180}/realms/cholopay-local
       OIDC_OPERATOR_AUDIENCE: operator-api
       OIDC_OPERATOR_WEB_ORIGIN: http://localhost:3004
       OIDC_OPERATOR_JWKS_URL: http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs
@@ -42,3 +64,8 @@ services:
       - ./oidc/operator-proxy.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       network: {condition: service_healthy}
+
+volumes:
+  keycloak-data:
+    external: true
+    name: ${COMPOSE_PROJECT_NAME:-cholopay_phase1}_keycloak_data

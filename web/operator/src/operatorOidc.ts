@@ -25,11 +25,30 @@ const apiBase = env.VITE_OPERATOR_API_BASE_URL ?? "http://localhost:8181";
 
 export interface OperatorSession { subject: string; roles: string[]; expires_at: number; }
 
+export function singleFlight<T>(operation: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () => {
+    if (pending) return pending;
+    let current: Promise<T>;
+    try {
+      current = operation();
+    } catch (error) {
+      current = Promise.reject(error);
+    }
+    pending = current;
+    current.then(
+      () => { if (pending === current) pending = undefined; },
+      () => { if (pending === current) pending = undefined; },
+    );
+    return current;
+  };
+}
+
 export async function beginOperatorLogin(): Promise<void> {
   await manager.signinRedirect();
 }
 
-export async function finishOperatorLogin(): Promise<OperatorSession> {
+export const finishOperatorLogin = singleFlight(async (): Promise<OperatorSession> => {
   const user = await manager.signinRedirectCallback();
   if (user.expired || !user.access_token) throw new Error("La sesión del proveedor venció o no contiene un token de acceso.");
   const response = await fetch(`${apiBase}/oidc/v1/operator/session`, {
@@ -40,7 +59,7 @@ export async function finishOperatorLogin(): Promise<OperatorSession> {
     ? "Esta identidad no tiene el rol de operador asignado."
     : "No fue posible validar la sesión del operador.");
   return await response.json() as OperatorSession;
-}
+});
 
 export async function endOperatorLogin(): Promise<void> {
   await manager.removeUser();

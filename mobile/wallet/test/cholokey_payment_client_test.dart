@@ -29,6 +29,27 @@ class FakePaymentTransport implements WalletHttpTransport {
 }
 
 void main() {
+  test('fetches the bank-issued wallet session ID without decoding the bearer', () async {
+    final transport = FakePaymentTransport(const WalletHttpResponse(
+      200, '{"session_id":"opaque-session-1"}',
+    ));
+    final client = HttpCholoKeyPaymentsClient(
+      baseUri: Uri.parse('https://wallet.example'), transport: transport,
+    );
+    expect(await client.fetchWalletSessionId(customerToken: 'opaque-access-token'), 'opaque-session-1');
+    expect(transport.method, 'GET');
+    expect(transport.uri!.path, '/api/v1/wallet/session');
+    expect(transport.headers!['Authorization'], 'Bearer opaque-access-token');
+  });
+
+  test('rejects invalid wallet session response', () async {
+    final transport = FakePaymentTransport(const WalletHttpResponse(200, '{"session_id":" "}'));
+    final client = HttpCholoKeyPaymentsClient(
+      baseUri: Uri.parse('https://wallet.example'), transport: transport,
+    );
+    await expectLater(client.fetchWalletSessionId(customerToken: 'token'), throwsFormatException);
+  });
+
   test('loads only the authenticated customer accounts through the same-origin API proxy', () async {
     final transport = FakePaymentTransport(WalletHttpResponse(200, jsonEncode({
       'accounts': [
@@ -48,10 +69,61 @@ void main() {
     final accounts = await client.fetchAccounts(customerToken: 'customer-token');
 
     expect(transport.method, 'GET');
-    expect(transport.uri!.path, '/api/v1/accounts');
+    expect(transport.uri!.path, '/api/v1/wallet/accounts');
     expect(transport.headers!['Authorization'], 'Bearer customer-token');
     expect(accounts.single.id, '11111111-1111-4111-8111-111111111111');
     expect(accounts.single.availableBalanceMinor, 1100);
+  });
+
+  test('requests an authoritative QR preview with the OIDC customer bearer', () async {
+    final transport = FakePaymentTransport(WalletHttpResponse(200, jsonEncode({
+      'ownerParticipantId': 'owner-1',
+      'qrKeyId': 'key-1',
+      'payloadHash': 'a' * 64,
+      'owner': 'Banco Costa',
+      'recipient': '•••• 1234',
+      'kind': 'DYNAMIC',
+      'amountMinor': 250,
+      'currency': 'USD',
+      'reference': 'pedido-1',
+    })));
+    final client = HttpCholoKeyPaymentsClient(
+      baseUri: Uri.parse('http://127.0.0.1:3001'),
+      transport: transport,
+    );
+
+    final preview = await client.previewQr(
+      customerToken: 'oidc-access-token',
+      payload: 'qr-payload',
+    );
+
+    expect(transport.method, 'POST');
+    expect(transport.uri!.path, '/api/v1/wallet/qr/payment-previews');
+    expect(transport.headers!['Authorization'], 'Bearer oidc-access-token');
+    expect(jsonDecode(transport.body!)['payload'], 'qr-payload');
+    expect(preview.recipient, '•••• 1234');
+    expect(preview.owner, 'Banco Costa');
+    expect(preview.kind, 'DYNAMIC');
+    expect(preview.amountMinor, 250);
+    expect(preview.currency, 'USD');
+  });
+
+  test('blocks QR previews without a verified supported currency or fixed dynamic amount', () {
+    final base = {
+      'ownerParticipantId': 'owner-1',
+      'qrKeyId': 'key-1',
+      'payloadHash': 'a' * 64,
+      'owner': 'Banco Costa',
+      'recipient': '•••• 1234',
+      'kind': 'DYNAMIC',
+      'amountMinor': 250,
+      'currency': 'EUR',
+    };
+    expect(() => QrPaymentPreview.fromJson(base), throwsFormatException);
+    expect(
+      () => QrPaymentPreview.fromJson({...base, 'currency': 'USD', 'amountMinor': null}),
+      throwsFormatException,
+    );
   });
 
   test('submits QR payment with the same customer bearer and stable idempotency key', () async {
@@ -77,7 +149,7 @@ void main() {
     );
 
     expect(transport.method, 'POST');
-    expect(transport.uri!.path, '/api/v1/qr/payments');
+    expect(transport.uri!.path, '/api/v1/wallet/qr/payments');
     expect(transport.headers!['Authorization'], 'Bearer customer-token');
     expect(transport.headers!['Idempotency-Key'], 'wallet-qr-stable-1');
     final body = jsonDecode(transport.body!) as Map<String, dynamic>;
@@ -99,6 +171,7 @@ void main() {
     });
 
     expect(result.isLocalCompleted, isTrue);
+    expect(result.isCompleted, isTrue);
     expect(result.eventId, isNull);
   });
 
@@ -113,6 +186,7 @@ void main() {
     });
 
     expect(result.isLocalCompleted, isFalse);
+    expect(result.isCompleted, isTrue);
   });
 
   test('rejects a completed response without local journal evidence', () async {

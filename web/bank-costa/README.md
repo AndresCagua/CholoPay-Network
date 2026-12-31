@@ -1,15 +1,15 @@
 # Panel web de Banco Costa
 
-El panel usa el token de cliente sintético ingresado en pantalla para consultar `GET /v1/accounts`, `GET /v1/accounts/{accountId}/balance` y páginas de `GET /v1/accounts/{accountId}/movements`. El token queda en memoria de la página y no se escribe en almacenamiento persistente. El cliente web llama a `/api`; Next.js reenvía la ruta desde el servidor al `BANK_API_ORIGIN` de Docker. El navegador no necesita resolver nombres DNS de Compose ni acceder a PostgreSQL.
+La sesión de cliente usa OIDC Authorization Code con PKCE S256. El cliente público `wallet-web` usa el callback exacto `http://localhost:3001/oidc/callback`. La interfaz no pide pegar tokens: el access token queda en memoria y los datos del cliente se limpian al salir o al vencer la sesión.
 
-Las lecturas mantienen el alcance del cliente que presenta el bearer: un token administrativo o de otro banco no habilita las cuentas. Los cursores se reenvían sin interpretarlos. La sección de transferencias usa `GET /v1/accounts/{accountId}/transfers` y `POST /v1/transfers` por el proxy `/api`, con clave de idempotencia estable para reintentos inciertos; el backend exige ambas cuentas del mismo cliente. El historial muestra el estado local `COMPLETED`, no interbank ni settlement. La interfaz no accede a PostgreSQL ni modifica directamente el ledger.
+Next.js reenvía `/api` al banco dentro de Compose. Las cuentas, sus lecturas, las transferencias entre cuentas propias y los pagos usan las rutas `/v1/wallet/*`. La vista previa QR requiere datos verificables del banco propietario y no modifica el saldo. Un estado pendiente no confirma el pago; los reintentos inciertos conservan la misma clave mientras el intento siga disponible en la sesión.
 
-Para levantar las tres interfaces con publicación opcional y solo en loopback:
+Para desarrollo, sigue la [configuración OIDC de P24](../../infra/oidc/README.md) y usa `P24_OIDC_PUBLIC_URL=http://localhost:8180`. Proporciona las variables obligatorias del stack, incluidas `CHOLONET_HMAC_SECRET` y `OPERATOR_CONSOLE_TOKEN`, mediante el entorno local. Desde la raíz:
 
 ```sh
-CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.env.template \
-  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
-  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml -f infra/compose.p24-oidc.yaml --profile ui \
+  up -d --build keycloak bank-costa-web
 ```
 
-Abre `http://127.0.0.1:3001` para Costa. `infra/compose.yaml` permanece sin puertos publicados; `infra/compose.ui.yaml` es el overlay local opcional. La aceptación Docker-only de este recorrido es `infra/tests/p22_accounts_acceptance.sh`.
+Abre `http://localhost:3001`, no `http://127.0.0.1:3001`, para que coincida el callback registrado. Aprovisiona el vínculo del usuario de prueba con el banco correspondiente antes de iniciar sesión.

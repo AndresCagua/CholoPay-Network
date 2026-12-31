@@ -1,6 +1,8 @@
 package com.cholopay.bankcore;
 
 import com.cholopay.bankcore.service.CholoKeyDirectoryClient;
+import com.cholopay.bankcore.service.CholoKeyService;
+import com.cholopay.bankcore.service.QrOwnerPreviewClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -57,6 +61,7 @@ class QrInterbankPaymentIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
     @MockBean CholoKeyDirectoryClient directory;
+    @MockBean QrOwnerPreviewClient ownerPreviews;
 
     private final List<UUID> customers = new ArrayList<>();
     private final List<UUID> accounts = new ArrayList<>();
@@ -175,6 +180,9 @@ class QrInterbankPaymentIntegrationTest {
                 keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "random", "static-qr",
                 destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
 
+        when(ownerPreviews.preview(DESTINATION_PARTICIPANT, keyId, payload)).thenReturn(
+                new CholoKeyService.Preview(DESTINATION_PARTICIPANT, "BANCO_SIERRA", keyId, sha256(payload),
+                        "static-qr", "STATIC", null, "USD", null));
         String idempotencyKey = "wallet-qr-interbank-static-" + UUID.randomUUID();
         idempotencyKeys.add(idempotencyKey);
         var response = mvc.perform(post("/v1/qr/payments").header("Authorization", "Bearer " + customerToken)
@@ -192,6 +200,50 @@ class QrInterbankPaymentIntegrationTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE transfer_id=? AND qr_kind='STATIC' AND qr_payload_hash=?",
                 Integer.class, transferId, sha256(payload)));
         assertEquals(250L, jdbc.queryForObject("SELECT reserved_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+        verify(ownerPreviews).preview(DESTINATION_PARTICIPANT, keyId, payload);
+
+        doThrow(new QrOwnerPreviewClient.PreviewUnavailableException())
+                .when(ownerPreviews).preview(DESTINATION_PARTICIPANT, keyId, payload);
+        var replay = mvc.perform(post("/v1/qr/payments").header("Authorization", "Bearer " + customerToken)
+                        .header("Idempotency-Key", idempotencyKey).contentType("application/json")
+                        .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
+                                "payload", payload, "amount_minor", 250))))
+                .andExpect(status().isAccepted()).andReturn();
+        assertEquals(transferId, UUID.fromString(mapper.readTree(replay.getResponse().getContentAsString())
+                .path("transfer_id").asText()));
+        verify(ownerPreviews).preview(DESTINATION_PARTICIPANT, keyId, payload);
+    }
+
+    @Test
+    void rejectedOrUnavailableRemoteStaticQrDoesNotReserveFunds() throws Exception {
+        JsonNode payer = onboard("qr-interbank-static-validation-payer-" + UUID.randomUUID());
+        String customerToken = payer.path("access_token").asText();
+        UUID sourceAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        jdbc.update("UPDATE ledger_account SET posted_balance_minor=1000 WHERE id=?", sourceAccount);
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?, 'USD',0,0,'BANCO_COSTA') ON CONFLICT (id) DO NOTHING",
+                PAYER_CLEARING_ACCOUNT, "synthetic-qr-interbank-clearing-costa");
+        UUID destinationAccount = UUID.randomUUID();
+        jdbc.update("INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) VALUES (?,?,'USD',0,0,'BANCO_SIERRA')",
+                destinationAccount, "qr-interbank-static-validation-destination-" + destinationAccount);
+        accounts.add(destinationAccount);
+        UUID keyId = UUID.randomUUID();
+        String payload = staticPayload(keyId);
+        when(directory.get(any(UUID.class))).thenReturn(new CholoKeyDirectoryClient.DirectoryEntry(
+                keyId, DESTINATION_NETWORK, DESTINATION_PARTICIPANT, "random", "static-qr",
+                destinationAccount.toString(), "PERSONAL", "ACTIVE", 1));
+        when(ownerPreviews.preview(DESTINATION_PARTICIPANT, keyId, payload))
+                .thenThrow(new QrOwnerPreviewClient.OwnerQrRejectedException())
+                .thenThrow(new QrOwnerPreviewClient.PreviewUnavailableException());
+
+        mvc.perform(staticPay(customerToken, "wallet-qr-static-rejected-" + UUID.randomUUID(), sourceAccount, payload))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("qr_invalid"));
+        mvc.perform(staticPay(customerToken, "wallet-qr-static-unavailable-" + UUID.randomUUID(), sourceAccount, payload))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("preview_unavailable"));
+
+        assertEquals(1000L, jdbc.queryForObject("SELECT posted_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+        assertEquals(0L, jdbc.queryForObject("SELECT reserved_balance_minor FROM ledger_account WHERE id=?", Long.class, sourceAccount));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM balance_reservation WHERE account_id=?", Integer.class, sourceAccount));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM qr_interbank_work WHERE source_account_id=?", Integer.class, sourceAccount));
     }
 
     @Test
@@ -221,6 +273,13 @@ class QrInterbankPaymentIntegrationTest {
                 (rs, row) -> rs.getTimestamp(1).toInstant(), payloadId);
 
         assertEquals(durableExpiry, payloadExpiry, "QR payload expiry must exactly match its durable owner-bank value");
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder staticPay(String token, String key, UUID sourceAccount, String payload) throws Exception {
+        return post("/v1/qr/payments").header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", key).contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
+                        "payload", payload, "amount_minor", 250)));
     }
 
     private org.springframework.test.web.servlet.ResultActions pay(String token, String key, UUID sourceAccount, String payload) throws Exception {

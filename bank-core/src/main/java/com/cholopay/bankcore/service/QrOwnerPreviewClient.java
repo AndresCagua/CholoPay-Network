@@ -11,6 +11,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -20,12 +21,20 @@ public class QrOwnerPreviewClient {
     private final ObjectMapper mapper;
     private final String routesJson;
     private final Duration timeout;
+    private final boolean allowInsecureLocal;
     private final HttpClient http;
 
+    public QrOwnerPreviewClient(ObjectMapper mapper, String routesJson, Duration timeout) {
+        this(mapper, routesJson, timeout, false);
+    }
+
+    @Autowired
     public QrOwnerPreviewClient(ObjectMapper mapper,
             @Value("${cholopay.qr-owner.routes:}") String routesJson,
-            @Value("${cholopay.qr-owner.http-timeout:2s}") Duration timeout) {
+            @Value("${cholopay.qr-owner.http-timeout:2s}") Duration timeout,
+            @Value("${cholopay.qr-owner.allow-insecure-local:false}") boolean allowInsecureLocal) {
         this.mapper=mapper; this.routesJson=routesJson==null?"":routesJson; this.timeout=timeout;
+        this.allowInsecureLocal=allowInsecureLocal;
         this.http=HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).build();
     }
 
@@ -38,7 +47,7 @@ public class QrOwnerPreviewClient {
                 throw new PreviewUnavailableException();
             String base=route.path("url").asText().replaceAll("/$", "");
             URI uri=URI.create(base+"/v1/qr/owner-previews");
-            if (!uri.isAbsolute() || uri.getHost()==null || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())))
+            if (!QrOwnerRoutePolicy.accepts(uri, allowInsecureLocal))
                 throw new PreviewUnavailableException();
             HttpRequest request=HttpRequest.newBuilder(uri).timeout(timeout)
                     .header("Authorization","Bearer "+route.path("token").asText())

@@ -1,5 +1,6 @@
 import json
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,8 +53,47 @@ class P24OidcConfigTest(unittest.TestCase):
             self.assertEqual('token_use', mappers['access-token-use']['config']['claim.name'])
             self.assertEqual('access', mappers['access-token-use']['config']['claim.value'])
         self.assertEqual(['dev.cholopay.wallet:/oauth2redirect'], clients['wallet-mobile']['redirectUris'])
-        self.assertEqual(['http://localhost:3001/oidc/callback', 'http://localhost:3002/oidc/callback',
-                          'http://localhost:3003/oidc/callback'], clients['wallet-web']['redirectUris'])
+        self.assertEqual(
+            [
+                'http://localhost:3001/oidc/callback',
+                'http://localhost:3002/oidc/callback',
+                'http://localhost:3003/oidc/callback',
+                'http://127.0.0.1:3001/oidc/callback',
+                'http://127.0.0.1:3002/oidc/callback',
+                'http://127.0.0.1:3003/oidc/callback',
+            ],
+            clients['wallet-web']['redirectUris'],
+        )
+        self.assertEqual(
+            [
+                'http://localhost:3001',
+                'http://localhost:3002',
+                'http://localhost:3003',
+                'http://127.0.0.1:3001',
+                'http://127.0.0.1:3002',
+                'http://127.0.0.1:3003',
+            ],
+            clients['wallet-web']['webOrigins'],
+        )
+
+    def test_wallet_main_activity_inherits_task_affinity_for_appauth_callback(self):
+        manifest = ET.parse(ROOT / 'mobile/wallet/android/app/src/main/AndroidManifest.xml')
+        attr = '{http://schemas.android.com/apk/res/android}'
+        app = manifest.getroot().find('application')
+        self.assertIsNotNone(app)
+        activities = {activity.get(attr + 'name'): activity for activity in app.findall('activity')}
+        self.assertNotIn(attr + 'taskAffinity', activities['.MainActivity'].attrib)
+        self.assertNotIn(attr + 'taskAffinity', app.attrib)
+        receiver = activities['net.openid.appauth.RedirectUriReceiverActivity']
+        self.assertEqual('true', receiver.get(attr + 'exported'))
+        self.assertEqual('${appAuthRedirectScheme}', receiver.find('intent-filter/data').get(attr + 'scheme'))
+
+    def test_interbank_acceptance_explicitly_allows_local_owner_http_only(self):
+        runner = (ROOT / 'infra/tests/run_p24_oidc_bank_acceptance.sh').read_text()
+        setting = '-e CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL=true \\\n  -e QR_PROTOCOL_RESERVATIONS_ENABLED=true'
+        self.assertEqual(runner.count('CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL=true'), 1)
+        self.assertIn(setting, runner)
+        self.assertIn('http://bank-core-sierra:8080', runner)
 
     def test_overlay_is_opt_in_and_local_only(self):
         overlay = (ROOT / 'infra/compose.p24-oidc.yaml').read_text()
@@ -63,6 +103,55 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertIn('CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL: "true"', overlay)
         self.assertIn('http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs', overlay)
         self.assertIn('P24_KEYCLOAK_ADMIN_PASSWORD:?', overlay)
+        self.assertIn('keycloak-data:/opt/keycloak/data/h2', overlay)
+
+    def test_keycloak_volume_init_is_isolated_and_limited_to_empty_volume(self):
+        overlay = (ROOT / 'infra/compose.p24-oidc.yaml').read_text()
+        init, keycloak = overlay.split('  keycloak-volume-init:\n', 1)[1].split('  keycloak:\n', 1)
+        for setting in ('network_mode: none', 'read_only: true', 'cap_drop: [ALL]',
+                        'cap_add: [CHOWN]', 'no-new-privileges:true'):
+            self.assertIn(setting, init)
+        self.assertIn('entries=$$(ls -A /opt/keycloak/data/h2)', init)
+        self.assertIn('if [ -z "$$entries" ]; then\n          chown 1000:0 /opt/keycloak/data/h2', init)
+        self.assertNotIn('chown -R', init)
+        self.assertIn('keycloak-volume-init: {condition: service_completed_successfully}', keycloak)
+
+    def test_local_oidc_startup_includes_interbank_qr_overlay(self):
+        readme = (ROOT / 'infra/oidc/README.md').read_text()
+        self.assertIn('-f infra/compose.qr-interbank.yaml', readme)
+        overlay = (ROOT / 'infra/compose.qr-interbank.yaml').read_text()
+        base = (ROOT / 'infra/compose.yaml').read_text()
+        template = (ROOT / 'infra/config.env.template').read_text()
+        self.assertIn('CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL: "true"', overlay)
+        self.assertIn('QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}', base)
+        self.assertIn('QR_OWNER_ROUTES=', template)
+
+    def test_persisted_realm_operator_client_repair_is_documented(self):
+        readme = (ROOT / 'infra/oidc/README.md').read_text()
+        self.assertIn('realm existente', readme)
+        self.assertIn('operator-web', readme)
+        self.assertIn('actualízalo', readme.lower())
+
+    def test_qr_owner_http_rejection_fixture_is_valid_json(self):
+        source = (ROOT / 'bank-core/src/test/java/com/cholopay/bankcore/service/QrOwnerPreviewClientTest.java').read_text()
+        self.assertIn('assertNotNull(mapper.readTree(routes)', source)
+        routes_line = next(line for line in source.splitlines() if 'String routes=' in line)
+        self.assertNotIn(r'\\\"', routes_line)
+
+    def test_costa_localhost_canonicalization_is_copied_and_preserves_path(self):
+        dockerfile = (ROOT / 'web/bank-costa/Dockerfile').read_text()
+        middleware = (ROOT / 'web/bank-costa/middleware.ts').read_text()
+        self.assertIn('COPY middleware.ts ./', dockerfile)
+        self.assertIn('canonicalUrl.hostname = "localhost"', middleware)
+        self.assertIn('canonicalUrl.port = port', middleware)
+        self.assertIn('NextResponse.redirect(canonicalUrl, 307)', middleware)
+        self.assertIn('matcher: "/:path*"', middleware)
+
+    def test_oriente_and_sierra_localhost_redirects_preserve_port_and_request_uri(self):
+        for bank in ('oriente', 'sierra'):
+            nginx = (ROOT / f'web/bank-{bank}/nginx.conf').read_text()
+            self.assertIn('^127[.]0[.]0[.]1(:[0-9]+)?$', nginx)
+            self.assertIn('return 307 http://localhost$1$request_uri;', nginx)
 
 
 if __name__ == '__main__':

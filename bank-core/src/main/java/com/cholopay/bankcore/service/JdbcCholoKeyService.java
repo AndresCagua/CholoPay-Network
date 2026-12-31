@@ -2,6 +2,7 @@ package com.cholopay.bankcore.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -23,14 +24,24 @@ public class JdbcCholoKeyService implements CholoKeyService {
     private final JdbcInternalTransferService localTransfers;
     private final JdbcQrReservationService qrReservations;
     private final JdbcQrInterbankWorkRepository interbankWork;
+    private final QrOwnerPreviewClient ownerPreviews;
     private final boolean qrReservationsEnabled; private final String qrOwnerClaimToken;
     public JdbcCholoKeyService(JdbcTemplate jdbc, CholoKeyDirectoryClient directory, ObjectMapper mapper,
                                JdbcInternalTransferService localTransfers, JdbcQrReservationService qrReservations,
                                JdbcQrInterbankWorkRepository interbankWork,
                                @Value("${cholopay.qr-reservations-enabled:false}") boolean qrReservationsEnabled,
                                @Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken) {
+        this(jdbc,directory,mapper,localTransfers,qrReservations,interbankWork,null,qrReservationsEnabled,qrOwnerClaimToken);
+    }
+    @Autowired
+    public JdbcCholoKeyService(JdbcTemplate jdbc, CholoKeyDirectoryClient directory, ObjectMapper mapper,
+                               JdbcInternalTransferService localTransfers, JdbcQrReservationService qrReservations,
+                               JdbcQrInterbankWorkRepository interbankWork, QrOwnerPreviewClient ownerPreviews,
+                               @Value("${cholopay.qr-reservations-enabled:false}") boolean qrReservationsEnabled,
+                               @Value("${QR_OWNER_CLAIM_TOKEN:}") String qrOwnerClaimToken) {
         this.jdbc=jdbc; this.directory=directory; this.mapper=mapper; this.localTransfers=localTransfers;
-        this.qrReservations=qrReservations; this.interbankWork=interbankWork; this.qrReservationsEnabled=qrReservationsEnabled; this.qrOwnerClaimToken=qrOwnerClaimToken==null?"":qrOwnerClaimToken;
+        this.qrReservations=qrReservations; this.interbankWork=interbankWork; this.ownerPreviews=ownerPreviews;
+        this.qrReservationsEnabled=qrReservationsEnabled; this.qrOwnerClaimToken=qrOwnerClaimToken==null?"":qrOwnerClaimToken;
     }
     private void own(String participant, String token, UUID account) {
         if (token == null || token.isBlank()) throw new SecurityException();
@@ -116,6 +127,17 @@ public class JdbcCholoKeyService implements CholoKeyService {
                 Integer known = jdbc.queryForObject("SELECT COUNT(*) FROM public_cholokey_qr_static WHERE payload_hash=? AND key_id=?",
                         Integer.class, hash(payload), qr.keyId());
                 if (known == null || known != 1) throw invalidQr();
+            }
+            if (!localOwner && "STATIC".equals(qr.kind()) && interbankWork.find(transferId) == null) {
+                try {
+                    if (ownerPreviews == null) throw new QrOwnerPreviewClient.PreviewUnavailableException();
+                    CholoKeyService.Preview ownerPreview = ownerPreviews.preview(receiver.participantId(), qr.keyId(), payload);
+                    if (ownerPreview == null || !"STATIC".equals(ownerPreview.kind())) throw invalidQr();
+                } catch (QrOwnerPreviewClient.OwnerQrRejectedException rejected) {
+                    throw invalidQr();
+                } catch (QrOwnerPreviewClient.PreviewUnavailableException unavailable) {
+                    throw new PaymentException(503, "preview_unavailable", "la validación del QR no está disponible");
+                }
             }
             amount = requestedAmount;
             reference = null;

@@ -30,6 +30,79 @@ class WalletPaymentAccount {
       );
 }
 
+class QrPaymentPreview {
+  const QrPaymentPreview({
+    required this.ownerParticipantId,
+    required this.qrKeyId,
+    required this.payloadHash,
+    required this.owner,
+    required this.recipient,
+    required this.kind,
+    this.amountMinor,
+    this.currency,
+    this.reference,
+  });
+
+  final String ownerParticipantId;
+  final String qrKeyId;
+  final String payloadHash;
+  final String owner;
+  final String recipient;
+  final String kind;
+  final int? amountMinor;
+  final String? currency;
+  final String? reference;
+
+  factory QrPaymentPreview.fromJson(Map<String, dynamic> json) {
+    String requiredString(String key) {
+      final value = json[key];
+      if (value is! String || value.trim().isEmpty) {
+        throw FormatException('La vista previa no incluye $key válido.');
+      }
+      return value;
+    }
+
+    final kind = requiredString('kind');
+    if (kind != 'STATIC' && kind != 'DYNAMIC') {
+      throw const FormatException('La vista previa incluye un tipo QR inválido.');
+    }
+    final payloadHash = requiredString('payloadHash');
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(payloadHash)) {
+      throw const FormatException('La vista previa incluye una huella QR inválida.');
+    }
+    final amount = json['amountMinor'];
+    final currency = json['currency'];
+    if ((amount != null && (amount is! int || amount <= 0)) ||
+        (currency != null && (currency is! String || currency.trim().isEmpty))) {
+      throw const FormatException('La vista previa incluye importe o moneda inválidos.');
+    }
+    if (amount != null && currency == null) {
+      throw const FormatException('La vista previa no verifica la moneda del importe.');
+    }
+    if (currency != null && currency != 'USD') {
+      throw const FormatException('La moneda de la vista previa no está soportada.');
+    }
+    if (kind == 'DYNAMIC' && (amount == null || currency == null)) {
+      throw const FormatException('El QR dinámico no incluye importe y moneda verificados.');
+    }
+    final reference = json['reference'];
+    if (reference != null && (reference is! String || reference.trim().isEmpty)) {
+      throw const FormatException('La vista previa incluye una referencia inválida.');
+    }
+    return QrPaymentPreview(
+      ownerParticipantId: requiredString('ownerParticipantId'),
+      qrKeyId: requiredString('qrKeyId'),
+      payloadHash: payloadHash,
+      owner: requiredString('owner'),
+      recipient: requiredString('recipient'),
+      kind: kind,
+      amountMinor: amount as int?,
+      currency: currency as String?,
+      reference: reference as String?,
+    );
+  }
+}
+
 class QrPaymentResult {
   const QrPaymentResult({
     required this.transferId,
@@ -51,6 +124,7 @@ class QrPaymentResult {
 
   bool get isLocalCompleted =>
       state == 'COMPLETED' && journalId != null && eventId == null;
+  bool get isCompleted => state == 'COMPLETED' && journalId != null;
   bool get isInterbankPending => state == 'PENDING';
   bool get isUnknownPendingReconciliation =>
       state == 'UNKNOWN_PENDING_RECONCILIATION';
@@ -125,8 +199,15 @@ class QrPaymentResult {
 }
 
 abstract interface class CholoKeyPaymentsClient {
+  Future<String> fetchWalletSessionId({required String customerToken});
+
   Future<List<WalletPaymentAccount>> fetchAccounts({
     required String customerToken,
+  });
+
+  Future<QrPaymentPreview> previewQr({
+    required String customerToken,
+    required String payload,
   });
 
   Future<QrPaymentResult> payQr({
@@ -230,18 +311,49 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
   }
 
   @override
+  Future<String> fetchWalletSessionId({required String customerToken}) async {
+    final json = await _request(
+      'GET',
+      _uri('/v1/wallet/session'),
+      customerToken: customerToken,
+    );
+    final sessionId = json['session_id'];
+    if (sessionId is! String || sessionId.trim().isEmpty) {
+      throw const FormatException('La sesión del banco no incluye un identificador válido.');
+    }
+    return sessionId;
+  }
+
+  @override
   Future<List<WalletPaymentAccount>> fetchAccounts({
     required String customerToken,
   }) async {
     final json = await _request(
       'GET',
-      _uri('/v1/accounts'),
+      _uri('/v1/wallet/accounts'),
       customerToken: customerToken,
     );
     return (json['accounts'] as List<dynamic>)
         .map((account) =>
             WalletPaymentAccount.fromJson(account as Map<String, dynamic>))
         .toList(growable: false);
+  }
+
+  @override
+  Future<QrPaymentPreview> previewQr({
+    required String customerToken,
+    required String payload,
+  }) async {
+    if (payload.trim().isEmpty) {
+      throw ArgumentError.value(payload, 'payload', 'must not be empty');
+    }
+    final json = await _request(
+      'POST',
+      _uri('/v1/wallet/qr/payment-previews'),
+      customerToken: customerToken,
+      body: jsonEncode({'payload': payload}),
+    );
+    return QrPaymentPreview.fromJson(json);
   }
 
   @override
@@ -267,7 +379,7 @@ class HttpCholoKeyPaymentsClient implements CholoKeyPaymentsClient {
     };
     final json = await _request(
       'POST',
-      _uri('/v1/qr/payments'),
+      _uri('/v1/wallet/qr/payments'),
       customerToken: customerToken,
       idempotencyKey: idempotencyKey,
       body: jsonEncode(request),

@@ -1,15 +1,15 @@
 # Panel web de Banco Sierra
 
-El panel autentica con el token de cliente sintético ingresado en la pantalla y consulta `GET /v1/accounts`, saldos y páginas de movimientos. La cuenta se selecciona desde la lista devuelta por el banco; el cursor se reenvía opacamente. El token queda solo en memoria. La ruta same-origin `/api` es proxied por Nginx a `bank-core-sierra` dentro de la red privada de Compose.
+La sesión de cliente usa OIDC Authorization Code con PKCE S256. El cliente público `wallet-web` usa el callback exacto `http://localhost:3002/oidc/callback`. La interfaz no pide pegar tokens: el access token queda en memoria y los datos del cliente se limpian al salir o al vencer la sesión.
 
-La sección existente de journals sigue limitada a la cuenta autenticada y usa el mismo token. `createReceiverApi` conserva el adaptador `synthetic://receiver-read` como valor predeterminado para compatibilidad; la interfaz real le pasa explícitamente `/api`. El CSV se genera en el navegador a partir de las páginas recorridas para esa cuenta, no representa un ledger global. El historial de transferencias usa `GET /v1/accounts/{accountId}/transfers` y el formulario usa `POST /v1/transfers` vía `/api`; el bearer y la clave de idempotencia se conservan para reintentos de la misma solicitud. El estado local `COMPLETED` no representa liquidación interbancaria.
+Nginx reenvía `/api` al banco dentro de Compose. El CSV de journals corresponde solo a la página solicitada. Las cuentas, sus lecturas, las transferencias entre cuentas propias y los pagos usan las rutas `/v1/wallet/*`. La vista previa QR requiere datos verificables del banco propietario y no modifica el saldo. Un estado pendiente no confirma el pago; los reintentos inciertos conservan la misma clave mientras el intento siga disponible en la sesión.
 
-Para levantar las tres interfaces con publicación opcional y solo en loopback:
+Para desarrollo, sigue la [configuración OIDC de P24](../../infra/oidc/README.md) y usa `P24_OIDC_PUBLIC_URL=http://localhost:8180`. Proporciona las variables obligatorias del stack, incluidas `CHOLONET_HMAC_SECRET` y `OPERATOR_CONSOLE_TOKEN`, mediante el entorno local. Desde la raíz:
 
 ```sh
-CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.env.template \
-  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
-  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml -f infra/compose.p24-oidc.yaml --profile ui \
+  up -d --build keycloak bank-sierra-web
 ```
 
-Abre `http://127.0.0.1:3002` para Sierra. El Compose base no publica puertos; el proxy no agrega CORS ni expone los servicios bancarios al host. La aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.
+Abre `http://localhost:3002`, no `http://127.0.0.1:3002`, para que coincida el callback registrado. Aprovisiona el vínculo del usuario de prueba con el banco correspondiente antes de iniciar sesión.

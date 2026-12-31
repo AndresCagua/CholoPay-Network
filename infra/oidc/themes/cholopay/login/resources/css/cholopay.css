@@ -1,0 +1,67 @@
+:root,
+.pf-v5-theme-dark {
+    --keycloak-logo-url: url("../img/cholopay-wordmark.svg");
+    --keycloak-logo-height: 56px;
+    --keycloak-logo-width: 232px;
+    --keycloak-card-top-color: #c5a3ff;
+    --keycloak-bg-logo-url: none;
+    --pf-v5-global--primary-color--100: #c5a3ff;
+    --pf-v5-global--primary-color--200: #b38aff;
+    --pf-v5-global--primary-color--300: #d8c0ff;
+    --pf-v5-global--Color--100: #f7f2ff;
+    --pf-v5-global--Color--200: #d7cce8;
+    --pf-v5-global--BackgroundColor--100: #2b2241;
+    --pf-v5-global--BackgroundColor--200: #221a36;
+    --pf-v5-global--BorderColor--100: #4a3b62;
+}
+
+.login-pf body {
+    min-height: 100vh;
+    color: #f7f2ff;
+    background: #221a36;
+}
+
+.pf-v5-c-login__main {
+    overflow: hidden;
+    border: 1px solid #4a3b62;
+    border-radius: 18px;
+    background: #2b2241;
+    box-shadow: none;
+}
+
+.pf-v5-c-login__main-header {
+    border-top-color: #c5a3ff;
+}
+
+.pf-v5-c-form-control {
+    color: #f7f2ff;
+    border-color: #55466d;
+    background-color: #221a36;
+}
+
+.pf-v5-c-form-control:focus {
+    border-color: #c5a3ff;
+    box-shadow: 0 0 0 1px #c5a3ff;
+}
+
+.pf-v5-c-button.pf-m-primary {
+    color: #221a36;
+    background-color: #c5a3ff;
+}
+
+.pf-v5-c-button.pf-m-primary:hover {
+    background-color: #d2b8ff;
+}
+
+:focus-visible {
+    outline: 2px solid #c5a3ff;
+    outline-offset: 3px;
+}
+
+@media (max-width: 767px) {
+    :root,
+    .pf-v5-theme-dark {
+        --keycloak-logo-width: 208px;
+        --keycloak-logo-height: 50px;
+    }
+}

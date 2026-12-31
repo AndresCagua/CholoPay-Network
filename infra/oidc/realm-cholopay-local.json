@@ -1,6 +1,9 @@
 {
   "realm": "cholopay-local",
   "enabled": true,
+  "displayName": "CholoPay",
+  "displayNameHtml": "<div class=\"kc-logo-text\"><span>CholoPay</span></div>",
+  "loginTheme": "cholopay",
   "sslRequired": "none",
   "roles": {"realm": [{"name": "operator", "description": "Acceso explícito a vistas de operador"}]},
   "clients": [
@@ -49,8 +52,8 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "attributes": {"pkce.code.challenge.method": "S256"},
-      "redirectUris": ["http://localhost:3001/oidc/callback", "http://localhost:3002/oidc/callback", "http://localhost:3003/oidc/callback"],
-      "webOrigins": ["http://localhost:3001", "http://localhost:3002", "http://localhost:3003"],
+      "redirectUris": ["http://localhost:3001/oidc/callback", "http://localhost:3002/oidc/callback", "http://localhost:3003/oidc/callback", "http://127.0.0.1:3001/oidc/callback", "http://127.0.0.1:3002/oidc/callback", "http://127.0.0.1:3003/oidc/callback"],
+      "webOrigins": ["http://localhost:3001", "http://localhost:3002", "http://localhost:3003", "http://127.0.0.1:3001", "http://127.0.0.1:3002", "http://127.0.0.1:3003"],
       "protocolMappers": [
         {"name": "bank-api-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "consentRequired": false,
          "config": {"included.custom.audience": "bank-api", "access.token.claim": "true", "id.token.claim": "false"}},

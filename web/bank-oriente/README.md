@@ -1,15 +1,15 @@
 # Panel web de Banco Oriente
 
-El panel usa el token de cliente sintético ingresado en pantalla para consultar `GET /v1/accounts`, `GET /v1/accounts/{accountId}/balance` y páginas de `GET /v1/accounts/{accountId}/movements`. El token queda en memoria y no se persiste. El cursor de movimientos se reenvía como valor opaco.
+La sesión de cliente usa OIDC Authorization Code con PKCE S256. El cliente público `wallet-web` usa el callback exacto `http://localhost:3003/oidc/callback`. La interfaz no pide pegar tokens: el access token queda en memoria y los datos del cliente se limpian al salir o al vencer la sesión.
 
-El navegador llama a `/api` en el mismo origen. Nginx reenvía esa ruta a `bank-core-oriente` dentro de Compose y conserva el bearer de cliente; no hay acceso directo a PostgreSQL ni a nombres DNS privados desde el navegador. La autorización sigue siendo customer-scoped y fail-closed. El historial usa `GET /v1/accounts/{accountId}/transfers` y el formulario usa `POST /v1/transfers`; el cliente conserva la clave de idempotencia al reintentar una solicitud incierta. `COMPLETED` describe el estado local de esta transferencia intra-bancaria sintética, no settlement interbancario.
+Nginx reenvía `/api` al banco dentro de Compose. Las cuentas, sus lecturas, las transferencias entre cuentas propias y los pagos usan las rutas `/v1/wallet/*`. La vista previa QR requiere datos verificables del banco propietario y no modifica el saldo. Un estado pendiente no confirma el pago; los reintentos inciertos conservan la misma clave mientras el intento siga disponible en la sesión.
 
-Para levantar las tres interfaces con publicación opcional y solo en loopback:
+Para desarrollo, sigue la [configuración OIDC de P24](../../infra/oidc/README.md) y usa `P24_OIDC_PUBLIC_URL=http://localhost:8180`. Proporciona las variables obligatorias del stack, incluidas `CHOLONET_HMAC_SECRET` y `OPERATOR_CONSOLE_TOKEN`, mediante el entorno local. Desde la raíz:
 
 ```sh
-CHOLONET_HMAC_SECRET=p22-local-test-only docker compose --env-file infra/config.env.template \
-  -f infra/compose.yaml -f infra/compose.ui.yaml --profile ui \
-  up -d --build bank-costa-web bank-sierra-web bank-oriente-web
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml -f infra/compose.ui.yaml -f infra/compose.p24-oidc.yaml --profile ui \
+  up -d --build keycloak bank-oriente-web
 ```
 
-Abre `http://127.0.0.1:3003` para Oriente. El Compose base no publica puertos; la aceptación Docker-only del recorrido es `infra/tests/p22_accounts_acceptance.sh`.
+Abre `http://localhost:3003`, no `http://127.0.0.1:3003`, para que coincida el callback registrado. Aprovisiona el vínculo del usuario de prueba con el banco correspondiente antes de iniciar sesión.
