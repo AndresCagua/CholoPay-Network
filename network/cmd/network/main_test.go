@@ -9,11 +9,39 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cholopay/network/internal/adapterauth"
 )
+
+func TestAdapterHMACKeyFileReloadsAndFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	if err := os.WriteFile(path, []byte(`{"active":"key-one","previous":"legacy"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := adapterauth.Load(path, "must-not-fallback")
+	if err != nil || string(keys.Active) != "key-one" || len(keys.Previous) != 1 || string(keys.Previous[0]) != "legacy" {
+		t.Fatalf("unexpected initial key set: %+v/%v", keys, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"active":"key-two"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = adapterauth.Load(path, "must-not-fallback")
+	if err != nil || string(keys.Active) != "key-two" || len(keys.Previous) != 0 {
+		t.Fatalf("rotation or retirement not observed: %+v/%v", keys, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"active":" "}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapterauth.Load(path, "must-not-fallback"); err == nil {
+		t.Fatal("invalid configured file must fail closed")
+	}
+}
 
 func TestDeliveryLeaseFromEnvValidatesBounds(t *testing.T) {
 	for _, test := range []struct {
@@ -229,7 +257,7 @@ func (c *operatorTestConn) QueryContext(_ context.Context, query string, _ []dri
 	}
 	if strings.Contains(query, "COUNT(*) FROM payment_network") {
 		return &operatorTestRows{
-				columns: []string{"networks_total", "networks_active", "networks_suspended", "participants_total", "participants_active", "participants_suspended", "active_keys", "suspended_keys", "difference_count"},
+			columns: []string{"networks_total", "networks_active", "networks_suspended", "participants_total", "participants_active", "participants_suspended", "active_keys", "suspended_keys", "difference_count"},
 			values:  [][]driver.Value{{int64(1), int64(1), int64(0), int64(3), int64(2), int64(1), int64(2), int64(1), nil}},
 		}, nil
 	}

@@ -48,6 +48,26 @@ func TestReceiverTargetUsesParticipantRouteAndRejectsUnknownParticipant(t *testi
 	}
 }
 
+func TestApplyReceiverKeyFilesRejectsInvalidMappingsAndKeepsRoutesIndependent(t *testing.T) {
+	first := uuid.MustParse("00000000-0000-4000-8000-000000000101")
+	second := uuid.MustParse("00000000-0000-4000-8000-000000000102")
+	routes, err := ParseReceiverRoutes(first.String() + "=http://one|one-secret," + second.String() + "=http://two|two-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped, err := ApplyReceiverKeyFiles(routes, first.String()+"=/tmp/one.json")
+	if err != nil || mapped[first].SecretFile != "/tmp/one.json" || mapped[second].SecretFile != "" || mapped[first].Secret != "one-secret" {
+		t.Fatalf("mapping changed unrelated route or legacy secret: %+v/%v", mapped, err)
+	}
+	for _, invalid := range []string{
+		"broken", first.String() + "=relative.json", first.String() + "=/tmp/a," + first.String() + "=/tmp/b", uuid.NewString() + "=/tmp/unknown",
+	} {
+		if _, err := ApplyReceiverKeyFiles(routes, invalid); err == nil {
+			t.Fatalf("expected to reject mapping %q", invalid)
+		}
+	}
+}
+
 func TestReceiverTargetKeepsLegacySingleReceiverFallback(t *testing.T) {
 	dispatcher := &DeliveryDispatcher{ReceiverURL: "http://bank-core/internal/v1/receiver-credits", Secret: "legacy-secret"}
 	target, err := dispatcher.receiverTarget(uuid.New())

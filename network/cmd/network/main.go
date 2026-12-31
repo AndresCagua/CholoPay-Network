@@ -203,7 +203,7 @@ func main() {
 	mux := http.NewServeMux()
 	serviceMetrics := newMetrics()
 	mux.HandleFunc("GET /metrics", serviceMetrics.handler)
-	instruction.NewHandler(instruction.NewStore(db), os.Getenv("CHOLONET_HMAC_SECRET")).Register(mux)
+	instruction.NewHandlerWithHMACKeyFile(instruction.NewStore(db), os.Getenv("CHOLONET_HMAC_SECRET"), os.Getenv("CHOLONET_HMAC_KEY_FILE")).Register(mux)
 	settlementStore := settlement.NewStore(db)
 	settlement.NewHandler(settlementStore).Register(mux)
 	go func() {
@@ -235,11 +235,14 @@ func main() {
 			os.Exit(1)
 		}
 		receiverRoutes, routesErr := settlement.ParseReceiverRoutes(os.Getenv("BANK_RECEIVER_ROUTES"))
+		if routesErr == nil {
+			receiverRoutes, routesErr = settlement.ApplyReceiverKeyFiles(receiverRoutes, os.Getenv("BANK_RECEIVER_KEY_FILES"))
+		}
 		if routesErr != nil {
 			slog.Error("configuración inválida de rutas receptoras", "error", routesErr)
 			os.Exit(1)
 		}
-		dispatcher := &settlement.DeliveryDispatcher{Store: settlementStore, ReceiverURL: receiverURL, Secret: os.Getenv("NETWORK_ADAPTER_SECRET"), ReceiverTargets: receiverRoutes, Lease: lease}
+		dispatcher := &settlement.DeliveryDispatcher{Store: settlementStore, ReceiverURL: receiverURL, Secret: os.Getenv("NETWORK_ADAPTER_SECRET"), LegacySecretFile: os.Getenv("NETWORK_ADAPTER_HMAC_KEY_FILE"), ReceiverTargets: receiverRoutes, Lease: lease}
 		go func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
@@ -266,7 +269,7 @@ func main() {
 		os.Exit(1)
 	}
 	message.NewHandler(messageStore).Register(mux)
-	orchestration.NewHandler(orchestration.NewService(instruction.NewStore(db), routingStore, messageStore), os.Getenv("CHOLONET_HMAC_SECRET")).Register(mux)
+	orchestration.NewHandlerWithHMACKeyFile(orchestration.NewService(instruction.NewStore(db), routingStore, messageStore), os.Getenv("CHOLONET_HMAC_SECRET"), os.Getenv("CHOLONET_HMAC_KEY_FILE")).Register(mux)
 	mux.HandleFunc("GET /internal/v1/operator/overview", operatorOverviewHandler(db))
 	var operatorVerifier operatorTokenVerifier
 	if issuer := os.Getenv("OIDC_OPERATOR_ISSUER"); issuer != "" || os.Getenv("OIDC_OPERATOR_AUDIENCE") != "" {

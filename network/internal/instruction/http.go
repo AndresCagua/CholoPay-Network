@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/cholopay/network/internal/adapterauth"
 )
 
 type Handler struct {
-	store      *Store
-	hmacSecret string
+	store       *Store
+	hmacSecret  string
+	hmacKeyFile string
 }
 
 func NewHandler(store *Store, secret ...string) *Handler {
@@ -24,6 +27,11 @@ func NewHandler(store *Store, secret ...string) *Handler {
 		configured = secret[0]
 	}
 	return &Handler{store: store, hmacSecret: configured}
+}
+
+// NewHandlerWithHMACKeyFile configures a live-read, authoritative rotation file.
+func NewHandlerWithHMACKeyFile(store *Store, secret, keyFile string) *Handler {
+	return &Handler{store: store, hmacSecret: secret, hmacKeyFile: keyFile}
 }
 
 // QRParticipantAuthorized exposes the same fail-closed participant-scoped
@@ -198,7 +206,8 @@ func (h *Handler) readyForSettlement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) validSignature(r *http.Request, body []byte) bool {
-	if h.hmacSecret == "" {
+	keys, err := adapterauth.Load(h.hmacKeyFile, h.hmacSecret)
+	if err != nil {
 		return false
 	}
 	ts, err := strconv.ParseInt(r.Header.Get("X-CholoPay-Timestamp"), 10, 64)
@@ -213,9 +222,15 @@ func (h *Handler) validSignature(r *http.Request, body []byte) bool {
 	if err != nil {
 		return false
 	}
-	mac := hmac.New(sha256.New, []byte(h.hmacSecret))
-	_, _ = mac.Write([]byte(strconv.FormatInt(ts, 10) + "." + requestID.String() + "." + string(body)))
-	return hmac.Equal(provided, mac.Sum(nil))
+	message := []byte(strconv.FormatInt(ts, 10) + "." + requestID.String() + "." + string(body))
+	for _, key := range append([][]byte{keys.Active}, keys.Previous...) {
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write(message)
+		if hmac.Equal(provided, mac.Sum(nil)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request) {
