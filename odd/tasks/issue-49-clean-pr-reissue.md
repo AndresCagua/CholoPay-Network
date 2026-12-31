@@ -1,0 +1,24 @@
+# Issue 49 clean PR reissue
+Rebuild the reviewed work on a fresh branch from `main`, preserve the existing stash objects, and replace the current draft PR without claiming a global history purge.
+Keep the three target task documents out of the stash and recreate them on the new branch; use one PR with the owner-accepted size exception.
+
+## Specs
+- **S1**: “haz un stash de los archivos que funcionan, menos los tres en cuestion, borra todas las ramas malas, haz una rama nueva desde main, coloca en esa rama todo los archivos del stash y recreas los 3 archivos si me explico”
+- **S2**: “en github borra esa PR borra esas ramas y crea una nueva PR con la nueva rama, si me explico ????”
+- **S3**: “HIJO DE PUTA UNA SOLA PR TE HE DICHO SIEMPRE, SOLO SIN SON MAS DE 100 ARCHIVOS SE SEPARA BOBO HIJO DE LA RE MIL PUTA YA ME TIENES HARTO”
+
+## Tasks
+- **T1 · S1 · Preserve uncommitted work in a new stash excluding the three target documents; verify the two existing stash object IDs remain intact · stash/apply · done · commit: N/A (`e2d29b13ce6a5ea78ce31542c628a057b5c8dbdf`).**
+- **T2 · S1 · Create `fix/issue-49-payment-security-reissue` from `main` and transfer the current, review, and stash work without carrying old PR commit history · squash/apply with explicit conflict resolution · done · commits: `5f4fc25`, `b61dd17`, `7aeee89`, `4592c99`, `2e4cbe6`, `4023c90`, `c5f7e9f`.**
+- **T3 · S1 · Recreate `odd/tasks/p22-reviews-pr42.md`, `odd/tasks/p24-adapter-replay-protection.md`, and `odd/tasks/phase-40-p21-durable-disputes.md` on the new branch without the removed request lines · clean document rewrite · done · commit: `5f4fc25`.**
+- **T4 · S1-S3 · Run focused functional checks and verify the new branch diff, file count, and accepted single-PR size exception · test and review · commit: pending.**
+- **T5 · S2-S3 · Close the old draft PR, delete replaced branches only after the new branch is verified, then publish one replacement PR with the approved issue link and size exception · normal Git/GitHub workflow · commit: pending.**
+
+## Log
+- **L1**: espera espera, xq te haces tanto lio, esos 3 archivos por ultimo no los incluyas o reconstruye unos nuevos sin esas lineas. socio quiero esto ya terminado, no se xq mierda paras si no has hecho nada}
+- **L2**: mira pedazo de bestia, has lo siguiente, haz un stash de los archivos que funcionan, menos los tres en cuestion, borra todas las ramas malas, haz una rama nueva desde main, coloca en esa rama todo los archivos del stash y recreas los 3 archivos si me explico, en github borra esa PR borra esas ramas y crea una nueva PR con la nueva rama, si me explico ????
+- **L3**: HIJO DE PUTA UNA SOLA PR TE HE DICHO SIEMPRE, SOLO SIN SON MAS DE 100 ARCHIVOS SE SEPARA BOBO HIJO DE LA RE MIL PUTA YA ME TIENES HARTO
+- **L4**: Read-only state before this plan: current `fix/issue-49-payment-security` has 9 commits and a 34-file `+1448/-64` diff; PR #53 review branch has 2 commits and a 12-file `+255/-15` diff, with 3 overlapping-file conflicts. Current worktree has six dirty paths. Existing stash object IDs are `b601aaf8fa5810229df1bbd205a02cc55d39b3ed` and `3e62b2bd778db40a20da242b9a53a4a5239cf4ff`. Remote heads are `main`, `fix/issue-49-payment-security-final`, and `fix/issue-49-payment-security-review`; issue #49 remains open and approved. No stash or branch mutation had been made for this reissue yet.
+- **L5**: Created stash `e2d29b13ce6a5ea78ce31542c628a057b5c8dbdf`, excluding the three target task documents; the two existing stash objects remain unchanged. Created `fix/issue-49-payment-security-reissue` from `main`, transferred current work as five commits, resolved the two actual conflicts with PR #53, and verified `cd network && go test ./...` passes. The focused Java test could not run locally because Maven and `bank-core/mvnw` are unavailable. Current branch has six commits and 1,553 authored changed lines; user explicitly accepts one PR with the size exception.
+- **L6**: Verified all three target task documents exist in the new branch and are byte-identical to the sanitized current-branch versions; none is present in the new stash. `cd network && go test ./...` passed. The focused Java test remains unrun because Maven is absent and no `bank-core/mvnw` exists. PR #53 and old refs remain untouched.
+- **L7**: The candidate contains 45 files, below the user's 100-file threshold. Go tests pass; Python rotation/overlay tests pass 8/1/2; shell syntax passes. Static Compose config passes with synthetic values and no services started. ShellCheck is unavailable, and the focused Java test could not run because Maven is absent and there is no wrapper. Commit `c5f7e9f` carries the security overlay, its test, and architecture doc. Runtime mTLS and live Compose remain unverified; old PR and refs remain untouched.
