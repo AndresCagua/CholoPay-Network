@@ -10,14 +10,15 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "oidc-client-ts": "^3.3.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "oidc-client-ts": "^3.3.0"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "playwright": "1.66.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   }

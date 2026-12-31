@@ -33,3 +33,51 @@ test("journal and transfer failures are isolated from balance and movements with
   assert.match(app, /loadGeneration\.current\+\+/);
   assert.doesNotMatch(app, /Ingrese un token de cliente|Ingresa un token sintético/);
 });
+
+test("an unresolved QR attempt keeps its original key and blocks account or transfer changes", () => {
+  assert.match(app, /disabled=\{[^}]*qrPaymentInput !== null/);
+  assert.match(app, /pendingTransfer !== null \|\| qrPaymentInput !== null/);
+  const accountLoader = app.match(/async function loadAccount[\s\S]*?\n  \}/)?.[0] ?? "";
+  assert.doesNotMatch(accountLoader, /setQrPaymentInput\(null\)|setQrPaymentKey\(null\)/);
+});
+
+test("preview responses are applied only while their payload request remains current", () => {
+  assert.match(app, /previewGeneration/);
+  assert.match(app, /requestId === previewGeneration\.current && payload === qrPayload/);
+  assert.match(app, /previewGeneration\.current\+\+/);
+});
+
+test("a confirmed QR result survives a later account-list refresh failure", () => {
+  assert.match(app, /setQrPayment\(result\);[\s\S]*?try \{[\s\S]*?listAccounts\(\)[\s\S]*?catch/);
+  assert.match(app, /catch \(reason\) \{\s*setAccountError\(reason instanceof Error/);
+});
+
+test("definitely rejected transfers release the pending form for correction", () => {
+  assert.match(app, /WalletApiError/);
+  assert.match(app, /reason\.status >= 400 && reason\.status < 500/);
+  assert.match(app, /setPendingTransfer\(null\)/);
+  assert.match(app, /setPendingTransferKey\(null\)/);
+});
+
+test("account changes clear all prior-account data and cursors before loading the new account", () => {
+  const accountLoader = app.match(/async function loadAccount[\s\S]*?\n  \}/)?.[0] ?? "";
+  const clearPriorAccountState = accountLoader.match(/const requestId = \+\+loadGeneration\.current;[\s\S]*?try \{/)?.[0] ?? "";
+  assert.ok(clearPriorAccountState, "prior-account state must be cleared before requests start");
+  for (const setter of [
+    "setBalance(null)", "setMovements([])", "setNextCursor(null)",
+    "setJournals([])", "setJournalCursor(null)", "setTransfers(null)", "setTransferNextCursor(null)",
+  ]) assert.ok(clearPriorAccountState.includes(setter), `${setter} must not remain visible during the new account request`);
+});
+
+test("late pagination responses cannot append to another account or replace its cursor", () => {
+  assert.match(app, /const pageRequestId = loadGeneration\.current/);
+  assert.match(app, /if \(pageRequestId !== loadGeneration\.current\) return/);
+  assert.match(app, /if \(pageRequestId === loadGeneration\.current\) setMoreLoading\(false\)/);
+  assert.match(app, /if \(pageRequestId === loadGeneration\.current\) setTransferLoading\(false\)/);
+});
+
+test("StrictMode shares OIDC callback completion and lets the live effect load accounts", () => {
+  assert.match(app, /customerCallbackPromise/);
+  assert.match(app, /completeCustomerCallback/);
+  assert.match(app, /if \(live\) await loadCustomerSession\(\)/);
+});
