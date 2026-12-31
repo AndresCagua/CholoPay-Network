@@ -1,6 +1,7 @@
 package com.cholopay.bankcore.api;
 
 import com.cholopay.bankcore.security.AdapterRequestAuthenticator;
+import com.cholopay.bankcore.security.AdapterRequestReplayStore;
 import com.cholopay.bankcore.service.InterNetworkTransferService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
@@ -54,7 +55,10 @@ class InterNetworkTransferControllerTest {
     @Test
     void acceptsSignedOrderAndRejectsTamperedOrder() throws Exception {
         var service = mock(InterNetworkTransferService.class);
-        var authenticator = new AdapterRequestAuthenticator("synthetic-secret");
+        var replayStore = mock(AdapterRequestReplayStore.class);
+        org.mockito.Mockito.when(replayStore.consume(any(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
+        var authenticator = new AdapterRequestAuthenticator("synthetic-secret", replayStore);
         var request = new InterNetworkTransferController.Request(null, null, null, null, null, null,
                 125, "USD", null, null, "trace", null);
         String timestamp = Long.toString(java.time.Instant.now().getEpochSecond());

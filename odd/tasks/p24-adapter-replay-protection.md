@@ -1,0 +1,25 @@
+# P24 follow-up — Protección durable contra replay de adaptadores
+Estado: **implementado y verificado localmente**; no publicado. Cambia la admisión de comandos firmados en el banco y la identidad de transporte del emisor, sin cambiar la identidad durable de la entrega.
+Objetivo: rechazar reutilización de una solicitud HMAC aceptada sin confundir el nonce de transporte con la clave de idempotencia del pago.
+
+## Specs
+
+- **S1. Objeción de replay y autenticación:** el usuario citó el feedback: «validar timestamps y UUID no garantiza protección contra ataques replay, HMAC no implica autenticación mutua y la rotación automática de claves no está demostrada» y pidió: «si falta eso es prioridad y ahorita mismo lo solucionamos».
+- **S2. Nonce de adapter durable:** cada identificador de solicitud autenticada con HMAC se puede consumir una sola vez en el banco dentro de su ventana válida, incluso después de reinicio o entre réplicas. La repetición se rechaza antes de tocar journal, reservas, inbox de receiver o estado de operación. Una repetición legítima de negocio que use un request ID nuevo y la `Idempotency-Key` original conserva el resultado idempotente existente y no duplica efectos.
+- **S3. Limpieza acotada y fallo cerrado:** los request IDs se retienen hasta que el timestamp original ya no pueda pasar la ventana de skew, considerando timestamps futuros que actualmente también se aceptan. La purga no elimina IDs todavía válidos. Si no se puede persistir el consumo, la solicitud no llega al efecto financiero.
+- **S4. Límites que requieren evidencia externa:** el HMAC compartido autentica y protege la integridad del mensaje para quien conoce el secreto; por sí solo no demuestra autenticación mutua del canal. Este repositorio no demuestra mTLS productivo ni rotación automática del secreto/certificados; no añadir una configuración productiva inventada ni afirmar esas garantías sin evidencia del despliegue.
+- **Fuera de alcance:** cambiar reglas de liquidación/captura/liberación, prometer transporte exactly-once, debilitar la idempotencia existente o modificar endpoints productivos sin una configuración de despliegue autorizada.
+
+## Tasks
+
+- **T1 · S2–S3 · Guard durable para todos los límites bank-core que usan `AdapterRequestAuthenticator` · completado · commit: `e94f7d0`** Implementar consumo atómico y persistente de request ID compartido entre procesos, purga segura de expirados, rechazo previo a mutaciones y pruebas públicas de repetición HTTP frente a replay de negocio con request ID nuevo. Preservar respuestas/idempotencia vigentes y documentar la semántica. **Riesgos: 1, 2 y 4 (estado financiero, autenticación y concurrencia).**
+
+## Log
+
+- **L2 (revisión fuente, sin pruebas):** el autenticador valida formato UUID, skew de 300 s y HMAC, pero no registra request IDs usados (`bank-core/src/main/java/com/cholopay/bankcore/security/AdapterRequestAuthenticator.java`). Su test solo comprueba aceptación firmada, timestamp vencido/tampered y formato de timestamp (`bank-core/src/test/java/com/cholopay/bankcore/security/AdapterRequestAuthenticatorTest.java`); no contiene una aserción de replay. Los servicios de operación y receiver mantienen deduplicación financiera separada; esto evita afirmar que el replay de transporte produzca por sí solo un segundo pago.
+- **L3 (límites revisados):** ADR 0011 describe seguimiento de request ID y requiere mTLS para el entorno production-like, pero la autenticación de aplicación solo usa `NETWORK_ADAPTER_SECRET`. No se inspeccionó ni probó ninguna configuración productiva. La rotación automática del secreto/certificados no está demostrada en este repositorio.
+- **L4 (RED):** `job-5` devolvió `200` en lugar de `401` para la segunda solicitud del mismo intento, con el mismo asiento; `job-7` confirmó que el emisor repetía el ID de transporte para la misma entrega.
+- **L5 (GREEN funcional):** `job-10` pasó 8/8 integraciones en PostgreSQL aislado por clase y 91 pruebas unitarias (2 omitidas); `job-9` pasó la prueba del emisor y `go test ./...` sin PostgreSQL. La primera corrida bancaria conjunta (`job-8`) chocó con fixtures que comparten tablas; bases independientes resolvieron la contaminación sin modificar las aserciones.
+- **L6 (despliegue):** actualizar primero los emisores para generar IDs nuevos por intento y después los bancos. No se publicó ni se probó contra servicios productivos; no se vuelve a disparar CodeRabbit.
+- **L7 (verificación independiente):** el comando focal aislado terminó con salida `0`; 8/8 pruebas y migración V29 aplicada. No identificó bloqueos; su ejecución no incluyó réplicas, reinicio, purga ni validación de despliegue. `job-11` pasó adicionalmente el paquete Go `internal/settlement` con PostgreSQL temporal.
+- **L8 (cierre):** `job-12` pasó 10/10 integraciones bancarias, incluyendo admisión concurrente desde dos instancias del guard sobre la misma base y purga de un ID vencido sin eliminar uno vigente. Pasaron 91 unitarias (2 omitidas). No se probó el reinicio de un despliegue real ni un corte físico. V29 y el emisor se guardaron juntos en `e94f7d0`.

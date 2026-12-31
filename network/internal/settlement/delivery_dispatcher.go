@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/cholopay/network/internal/adapterauth"
 )
 
 type ReceiverCreditPayload struct {
@@ -35,7 +37,7 @@ func SignedReceiverRequest(method, url, secret string, p ReceiverCreditPayload, 
 		return nil, err
 	}
 	ts := strconv.FormatInt(now.Unix(), 10)
-	requestID := p.DeliveryID.String()
+	requestID := uuid.NewString()
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(ts + "." + requestID + "." + p.Canonical()))
 	req, err := http.NewRequest(method, url, bytes.NewReader(body))
@@ -56,15 +58,16 @@ func defaultReceiverHTTPClient() *http.Client {
 }
 
 type DeliveryDispatcher struct {
-	Store           *Store
-	Client          *http.Client
-	ReceiverURL     string
-	Secret          string
-	ReceiverTargets map[uuid.UUID]ReceiverTarget
-	Lease           time.Duration
-	MaxAttempts     int
-	Backoff         func(int) time.Duration
-	Now             func() time.Time
+	Store            *Store
+	Client           *http.Client
+	ReceiverURL      string
+	Secret           string
+	LegacySecretFile string
+	ReceiverTargets  map[uuid.UUID]ReceiverTarget
+	Lease            time.Duration
+	MaxAttempts      int
+	Backoff          func(int) time.Duration
+	Now              func() time.Time
 }
 
 func (d *DeliveryDispatcher) DispatchOnce(ctx context.Context) (bool, error) {
@@ -104,7 +107,11 @@ func (d *DeliveryDispatcher) DispatchOnce(ctx context.Context) (bool, error) {
 		return true, d.recordFailure(ctx, delivery, owner, "RECEIVER_ROUTE_NOT_FOUND", err.Error())
 	}
 	p := ReceiverCreditPayload{delivery.DeliveryID, delivery.EventID, delivery.TransferID, delivery.DestinationAccountID, delivery.ClearingAccountID, delivery.AmountMinor}
-	req, err := SignedReceiverRequest(http.MethodPost, target.URL, target.Secret, p, d.Now())
+	keys, err := adapterauth.Load(target.SecretFile, target.Secret)
+	if err != nil {
+		return true, d.recordFailure(ctx, delivery, owner, "RECEIVER_KEY_INVALID", err.Error())
+	}
+	req, err := SignedReceiverRequest(http.MethodPost, target.URL, string(keys.Active), p, d.Now())
 	if err != nil {
 		return true, d.recordFailure(ctx, delivery, owner, "CONTRACT", err.Error())
 	}
@@ -142,15 +149,15 @@ func (d *DeliveryDispatcher) recordFailure(ctx context.Context, delivery Deliver
 func (d *DeliveryDispatcher) receiverTarget(participantID uuid.UUID) (ReceiverTarget, error) {
 	if len(d.ReceiverTargets) > 0 {
 		target, ok := d.ReceiverTargets[participantID]
-		if !ok || target.URL == "" || target.Secret == "" {
+		if !ok || target.URL == "" || (target.Secret == "" && target.SecretFile == "") {
 			return ReceiverTarget{}, fmt.Errorf("no existe una ruta de entrega para el participante %s", participantID)
 		}
 		return target, nil
 	}
-	if d.ReceiverURL == "" || d.Secret == "" {
+	if d.ReceiverURL == "" || (d.Secret == "" && d.LegacySecretFile == "") {
 		return ReceiverTarget{}, errors.New("la ruta de entrega del receptor no está configurada")
 	}
-	return ReceiverTarget{URL: d.ReceiverURL, Secret: d.Secret}, nil
+	return ReceiverTarget{URL: d.ReceiverURL, Secret: d.Secret, SecretFile: d.LegacySecretFile}, nil
 }
 
 var ErrNoDelivery = errors.New("no hay entrega pendiente")

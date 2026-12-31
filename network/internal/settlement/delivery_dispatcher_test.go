@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"testing"
@@ -40,11 +41,24 @@ func TestSignedReceiverRequestUsesStableDeliveryIdentityAndCanonicalPayload(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Header.Get("X-CholoPay-Request-Id") != p.DeliveryID.String() {
-		t.Fatalf("request id changed: %s", req.Header.Get("X-CholoPay-Request-Id"))
+	requestID := req.Header.Get("X-CholoPay-Request-Id")
+	if _, err := uuid.Parse(requestID); err != nil {
+		t.Fatalf("invalid request ID: %v", err)
+	}
+	retry, err := SignedReceiverRequest(http.MethodPost, req.URL.String(), "secret", p, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = retry.Body.Close() })
+	if retry.Header.Get("X-CholoPay-Request-Id") == requestID {
+		t.Fatal("delivery retry must use a fresh transport request ID")
+	}
+	var retried ReceiverCreditPayload
+	if err := json.NewDecoder(retry.Body).Decode(&retried); err != nil || retried != p {
+		t.Fatalf("delivery payload changed on retry: %+v, %v", retried, err)
 	}
 	mac := hmac.New(sha256.New, []byte("secret"))
-	mac.Write([]byte("1700000000." + p.DeliveryID.String() + "." + p.Canonical()))
+	mac.Write([]byte("1700000000." + requestID + "." + p.Canonical()))
 	if req.Header.Get("X-CholoPay-Signature") != base64.StdEncoding.EncodeToString(mac.Sum(nil)) {
 		t.Fatal("signature does not cover timestamp, request id, and canonical payload")
 	}
