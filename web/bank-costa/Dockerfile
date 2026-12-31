@@ -5,6 +5,7 @@ ENV BANK_API_ORIGIN=${BANK_API_ORIGIN}
 WORKDIR /app
 COPY package.json tsconfig.json next-env.d.ts next.config.mjs ./
 COPY app ./app
+COPY middleware.ts ./
 COPY tests ./tests
 RUN npm install --no-audit --no-fund && npm run test && npm run build
 
