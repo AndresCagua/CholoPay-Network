@@ -171,6 +171,7 @@ void main() {
     });
 
     expect(result.isLocalCompleted, isTrue);
+    expect(result.isCompleted, isTrue);
     expect(result.eventId, isNull);
   });
 
@@ -185,6 +186,7 @@ void main() {
     });
 
     expect(result.isLocalCompleted, isFalse);
+    expect(result.isCompleted, isTrue);
   });
 
   test('rejects a completed response without local journal evidence', () async {

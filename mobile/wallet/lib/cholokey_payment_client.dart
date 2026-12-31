@@ -124,6 +124,7 @@ class QrPaymentResult {
 
   bool get isLocalCompleted =>
       state == 'COMPLETED' && journalId != null && eventId == null;
+  bool get isCompleted => state == 'COMPLETED' && journalId != null;
   bool get isInterbankPending => state == 'PENDING';
   bool get isUnknownPendingReconciliation =>
       state == 'UNKNOWN_PENDING_RECONCILIATION';
