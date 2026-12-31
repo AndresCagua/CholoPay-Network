@@ -2,6 +2,14 @@
 
 Todos los runners de esta página se ejecutan dentro de Docker o son wrappers externos que orquestan `docker compose`. No requieren runtimes, clientes PostgreSQL ni sockets Docker dentro de contenedores. Los resultados históricos no sustituyen una ejecución fresca.
 
+## P24 — Android host prerequisites
+
+The Android acceptance runner requires Flutter installed and available on `PATH`, Docker, GNU `timeout` (to bound ADB cleanup), and Android SDK command-line tools. Install the Android 36.1 Google APIs Play Store x86_64 system image plus `emulator`, `adb`, `avdmanager`, and `sdkmanager`; set `ANDROID_SDK_ROOT` (or `ANDROID_HOME`) to that SDK. The runner creates its own disposable AVD and uses a dedicated ADB server port. It waits for Android Package Manager, builds a debug x86_64 APK, and installs it explicitly without ADB streaming before launching the wallet. These prerequisites are for host setup; do not run the runner against a shared emulator or service.
+
+The bank acceptance wrapper defaults to `10.255.30.0/24`. If that subnet conflicts with an existing Docker network or host route, set `P24_BANK_ACCEPTANCE_SUBNET` to an unused RFC 1918 IPv4 CIDR. The wrapper refuses overlapping networks without changing them.
+
+Host-side wallet tools that target `localhost:8081` require `infra/compose.wallet.yaml` alongside the base Compose file; the base stack intentionally publishes no bank API ports. The P24 Android acceptance runner is independent of that overlay: it creates an isolated bank and assigns its own ephemeral loopback port.
+
 ## P22 — T1
 
 - Para ejecutar el recorrido P24 con un QR dinámico local en el emulador, usa `P24_RUN_ANDROID_QR=1 bash infra/tests/run_p24_oidc_bank_acceptance.sh`. El recorrido Android reutiliza únicamente el directorio desechable del runner bancario. Crea dos cuentas sintéticas, comprueba que la vista previa no cambie los saldos y verifica el estado `COMPLETED` y el débito/crédito después de confirmar en la wallet. Para probar también la reapertura, el aislamiento de una segunda identidad y el reintento tras una respuesta perdida, añade `P24_ANDROID_QR_RECOVERY=1` a ese comando. Un proxy desechable oculta la primera respuesta de pago local `COMPLETED`. El recorrido comprueba que la segunda identidad no retome el pago y que la identidad original recupere el mismo pago sin otro débito o crédito.

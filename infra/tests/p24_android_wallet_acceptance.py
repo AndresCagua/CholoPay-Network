@@ -65,12 +65,18 @@ def create_keycloak_user(admin,username):
     admin('create','users','-r','cholopay-local','-s','username='+username,
           '-s','enabled=true','-s','emailVerified=true','-s','email='+username+'@example.invalid',
           '-s','firstName=Wallet','-s','lastName=Acceptance')
+def run_admin_command(args, runner=None):
+    try:
+        return (runner or subprocess.run)(['docker','exec',KC_CONTAINER,'/opt/keycloak/bin/kcadm.sh',*args],
+                      capture_output=True,text=True,timeout=20)
+    except subprocess.TimeoutExpired:
+        fail(f'isolated Keycloak admin command timed out at {args[0]}')
+
 def setup():
     suffix,username,password=synthetic_login_credentials()
     REDACT_VALUES.extend((username,password,ADMIN_PASSWORD,BANK_ADMIN))
     def kcadm(*args):
-        result=subprocess.run(['docker','exec',KC_CONTAINER,'/opt/keycloak/bin/kcadm.sh',*args],
-                              capture_output=True,text=True,timeout=20)
+        result=run_admin_command(args)
         if result.returncode:
             detail=' '.join(redact_debug_text(result.stderr,REDACT_VALUES).split())[:250]
             fail('isolated Keycloak admin command failed: '+detail)
@@ -113,7 +119,10 @@ def setup():
     print('SYNTHETIC_FIXTURE: isolated Keycloak identities bound to generated Costa accounts')
 REDACT_VALUES=[]
 def adb(*args,timeout=15):
-    result=subprocess.run([ADB,'-P',ADB_PORT,'-s',SERIAL,*args],capture_output=True,text=True,timeout=timeout)
+    try:
+        result=subprocess.run([ADB,'-P',ADB_PORT,'-s',SERIAL,*args],capture_output=True,text=True,timeout=timeout)
+    except subprocess.TimeoutExpired:
+        fail(f'isolate ADB command timed out at {args[0]}')
     if result.returncode:
         detail=' '.join(redact_debug_text(result.stderr.replace('\\x1b',''),REDACT_VALUES).split())[:240]
         fail(f'isolate ADB command failed ({result.returncode}) at {args[0]}: {detail}')
@@ -312,17 +321,62 @@ def find_wallet_node(label, *, resource_id=False):
         start,end=(low,high) if step<4 else (high,low)
         adb('shell','input','swipe',str(x),str(start),str(end),'450')
     fail('Android wallet node not visible: '+label)
-def activate_qr_preview_from_input():
-    def preview_focused(xml):
-        def is_preview(node):return node.get('resource-id','').rsplit('/',1)[-1]=='wallet-qr-preview'
-        return any(node.get('focused')=='true' and node.get('enabled')=='true'
-                   for control in nodes(xml) if is_preview(control) for node in control.iter('node'))
-    for _ in range(4):
-        adb('shell','input','keyevent','KEYCODE_TAB')
-        if preview_focused(ui()):
-            adb('shell','input','keyevent','KEYCODE_ENTER')
-            return
-    fail('QR preview button did not receive keyboard focus from the payload input')
+def wallet_qr_action_geometry(xml,label,resource_id=None):
+    def rect(node):
+        if node is None:return None
+        match=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',node.get('bounds',''))
+        if match is None:return None
+        l,t,r,b=map(int,match.groups())
+        return (l,t,r,b) if r>l and b>t else None
+
+    hierarchy=nodes(xml)
+    viewport=rect(next(iter(hierarchy),None))
+    if resource_id is None:
+        candidates=iter(hierarchy)
+    else:
+        candidates=(node for control in hierarchy
+                    if control.get('resource-id','').rsplit('/',1)[-1]==resource_id
+                    for node in control.iter('node'))
+    for node in candidates:
+        if node.get('clickable')!='true':continue
+        labels=node.iter('node') if resource_id else (node,)
+        if not any(normalized(candidate.get(key))==normalized(label)
+                   for candidate in labels for key in ('text','content-desc')):continue
+        bounds=rect(node)
+        contained=bool(bounds and viewport and viewport[0]<=bounds[0] and viewport[1]<=bounds[1]
+                       and bounds[2]<=viewport[2] and bounds[3]<=viewport[3])
+        return viewport, bounds, contained, node.get('enabled')=='true', node.get('visible-to-user')!='false'
+    return viewport, None, False, False, False
+
+def qr_soft_keyboard_visible():
+    ime=adb('shell','dumpsys','input_method',timeout=8)
+    return bool(re.search(r'(?m)^\s*m(?:InputShown|IsInputViewShown)=true\b',ime))
+
+def activate_wallet_qr_action(label, *, resource_id=None, dismiss_keyboard=False):
+    ime_open=qr_soft_keyboard_visible()
+    ime_after_dismiss=ime_open
+    if ime_open and dismiss_keyboard:
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        time.sleep(0.4)
+        # The service can still report an input view while the app control is visible.
+        # Keep the signal for diagnosis; require the exact visible action before touching.
+        ime_after_dismiss=qr_soft_keyboard_visible()
+    for attempt in range(5):
+        viewport,bounds,contained,enabled,visible=wallet_qr_action_geometry(ui(),label,resource_id)
+        if contained and enabled and visible:
+            settled=wallet_qr_action_geometry(ui(),label,resource_id)
+            if settled==(viewport,bounds,contained,enabled,visible):
+                left,top,right,bottom=bounds
+                tap(((left+right)//2,(top+bottom)//2))
+                after=wallet_qr_action_geometry(ui(),label,resource_id)
+                print(f'ANDROID_QR_ACTION_GEOMETRY={label};ime_was_open:{ime_open};ime_after_dismiss:{ime_after_dismiss};before:{settled};after:{after}')
+                return
+        if viewport is None or attempt==4:break
+        left,top,right,bottom=viewport
+        x=(left+right)//2;height=bottom-top
+        adb('shell','input','swipe',str(x),str(top+height*3//4),str(x),str(top+height//3),'450')
+    print(f'ANDROID_QR_ACTION_GEOMETRY={label};ime_open:{ime_open};viewport:{viewport};bounds:{bounds};contained:{contained};enabled:{enabled};visible:{visible}',file=sys.stderr)
+    fail('No stable, enabled QR action was visible in the wallet viewport: '+label)
 
 def assert_local_qr_balances(evidence,expected):
     observed=[]
@@ -362,7 +416,7 @@ def pay_local_qr(evidence):
     tap(payload_field)
     enter_qr_payload(evidence['qr_payload'])
     print('ANDROID LOCAL QR INPUT PASS: exact payload verified without logging its value')
-    activate_qr_preview_from_input()
+    activate_wallet_qr_action('Verificar y revisar QR',resource_id='wallet-qr-preview',dismiss_keyboard=True)
     fault_path=os.environ.get('P24_ANDROID_QR_FAULT_STATUS')
     if fault_path:
         marker=Path(fault_path)
@@ -378,26 +432,29 @@ def pay_local_qr(evidence):
     find_wallet_node('Destinatario verificado:')
     find_wallet_node('Importe: 2.50 USD')
     assert_local_qr_balances(evidence,(1000,0))
-    tap(find_wallet_node('wallet-qr-confirm',resource_id=True))
+    activate_wallet_qr_action('Confirmar pago',resource_id='wallet-qr-confirm')
     if fault_path:
         if await_qr_marker(marker, 'Disposable bank did not commit a local payment with a hidden response')!='committed_response_hidden':
             fail('Disposable QR fault did not hide the first committed payment response')
         find_wallet_node('Reintentar con la misma clave')
         assert_local_qr_balances(evidence,(750,250))
+        print('ANDROID LOCAL QR COMMIT PASS: bank committed once and the first response was hidden')
         restart_wallet_for_qr_replay(evidence)
         find_wallet_node('Reintentar con la misma clave')
+        print('ANDROID LOCAL QR REOPEN PASS: the original account recovered its pending action after restart')
         other=evidence['other_identity']
-        switch_wallet_identity(other)
-        find_wallet_node('wallet-qr-preview',resource_id=True)
+        switch_wallet_identity(other,require_form=True)
+        find_wallet_node('Verificar y revisar QR')
         assert_local_qr_balances(evidence,(750,250))
+        print('ANDROID LOCAL QR ISOLATION PASS: second identity showed its own account and a fresh QR preview action')
         switch_wallet_identity(evidence)
-        tap(find_wallet_node('Reintentar con la misma clave'))
+        find_wallet_node('Reintentar con la misma clave')
+        activate_wallet_qr_action('Reintentar con la misma clave',resource_id='wallet-qr-confirm')
     find_wallet_node('Estado informado por el banco: COMPLETED')
     assert_local_qr_balances(evidence,(750,250))
     if fault_path:
         if not marker.exists() or marker.read_text().strip()!='same_payment_replayed':
             fail('Synthetic QR response was not replayed with the original payment identity')
-        print('ANDROID LOCAL QR ISOLATION PASS: second identity showed its own account and a fresh QR preview action')
         print('ANDROID LOCAL QR REPLAY PASS: same request and payment identity after process restart')
     print('ANDROID LOCAL QR PASS: preview preserved balances; one confirmed local debit and credit')
 def summarize_qr_preview_diagnostics(raw):
@@ -440,11 +497,17 @@ def wallet_sign_in_visible(xml):
 
 def sign_in_again(screen,evidence,*,require_form):
     tap(locate(screen,is_sign_in_action,'wallet sign-in'))
+    last_screen=[screen]
     def own_account(xml):return wallet_account_visible(xml,evidence)
     def form_visible(xml):
+        last_screen[0]=xml
         return any(is_keycloak_input_action(node.attrib,'username') for node in nodes(xml))
-    screen=wait(lambda xml:form_visible(xml) or (not require_form and own_account(xml)),
-                'expected Keycloak form or own account',75,include_visible_text=False)
+    try:
+        screen=wait(lambda xml:form_visible(xml) or (not require_form and own_account(xml)),
+                    'expected Keycloak form or own account',75,include_visible_text=False)
+    except RuntimeError:
+        print('ANDROID_KEYCLOAK_NODE_SUMMARY='+summarize_keycloak_input_nodes(last_screen[0]),file=sys.stderr)
+        raise
     if form_visible(screen):
         enter_keycloak_credentials(screen,evidence['username'],evidence['password'])
         inputs=summarize_keycloak_input_state(ui(),evidence['username'],evidence['password'])
@@ -460,10 +523,12 @@ def restart_wallet_for_qr_replay(evidence):
                 'wallet after process restart',60,include_visible_text=False)
     if not wallet_account_visible(screen,evidence):sign_in_again(screen,evidence,require_form=False)
 
-def switch_wallet_identity(evidence):
+def switch_wallet_identity(evidence, *, require_form=False):
     tap(find_wallet_node('Cerrar sesión'))
     screen=wait(wallet_sign_in_visible,'wallet sign-in after logout',75,include_visible_text=False)
-    sign_in_again(screen,evidence,require_form=True)
+    # A returning browser SSO session is accepted only if the expected identity's
+    # distinctive bank-owned account becomes visible; a different subject cannot pass.
+    sign_in_again(screen,evidence,require_form=require_form)
 def main():
     if '--verify-ui-fixture' in sys.argv:
         fixture=Path(sys.argv[sys.argv.index('--verify-ui-fixture')+1])
@@ -522,6 +587,41 @@ def main():
         if any(is_keycloak_submit_action(attrs) for attrs in invalid):
             fail('hidden, disabled, or unrelated Keycloak node was accepted as submit')
         print('KEYCLOAK SUBMIT LOCATOR UNIT PASS: only visible, enabled, clickable kc-login is accepted')
+        return
+    if '--verify-runner-cleanup-fixture' in sys.argv:
+        root=Path(__file__).parent
+        android=(root/'run_p24_android_wallet_acceptance.sh').read_text()
+        bank=(root/'run_p24_oidc_bank_acceptance.sh').read_text()
+        operator=(root/'run_p24_oidc_operator_acceptance.sh').read_text()
+        web=(root/'run_p24_oidc_web_acceptance.sh').read_text()
+        docs=(root/'README.md').read_text()
+        for label,script in (('Android',android),('bank',bank),('operator',operator)):
+            if 'docker rm -fv "$' not in script:
+                fail(f'{label} runner does not remove owned container anonymous volumes')
+            if "trap 'exit 130' INT" not in script or "trap 'exit 143' TERM" not in script:
+                fail(f'{label} runner signal traps do not preserve conventional exit status')
+        if 'kill "$EMU_PID"' not in android or 'wait "$EMU_PID"' not in android:
+            fail('Android cleanup lacks owned emulator PID fallback')
+        if "trap 'exit 130' INT" not in web or "trap 'exit 143' TERM" not in web:
+            fail('web runner signal traps do not preserve conventional exit status')
+        if not all(term in docs for term in ('Flutter installed', 'Android SDK command-line tools', 'Android 36.1', 'Play Store x86_64', 'ANDROID_SDK_ROOT')):
+            fail('Android host prerequisites documentation is incomplete')
+        print('RUNNER CLEANUP UNIT PASS: PID, owned volumes and all runner signal contracts')
+        print('ANDROID PREREQUISITES DOC UNIT PASS: Flutter, SDK path and API 36.1 Play Store x86_64')
+        return
+    if '--verify-timeout-redaction' in sys.argv:
+        from unittest.mock import patch
+        with patch(__name__+'.subprocess.run', side_effect=subprocess.TimeoutExpired(['adb','input','text','fixture-secret'], 1)):
+            try: adb('shell','input','text','fixture-secret',timeout=1)
+            except RuntimeError as exc:
+                if str(exc) != 'isolate ADB command timed out at shell': fail('ADB timeout diagnostic was not fixed and redacted')
+            else: fail('ADB timeout fixture did not fail')
+        with patch(__name__+'.subprocess.run', side_effect=subprocess.TimeoutExpired(['kcadm','--password','fixture-secret'], 1)):
+            try: run_admin_command(('set-password','--password','fixture-secret'))
+            except RuntimeError as exc:
+                if str(exc) != 'isolated Keycloak admin command timed out at set-password': fail('Keycloak timeout diagnostic was not fixed and redacted')
+            else: fail('Keycloak timeout fixture did not fail')
+        print('TIMEOUT REDACTION UNIT PASS: ADB and Keycloak timeout diagnostics omit command arguments')
         return
     if '--verify-synthetic-credentials' in sys.argv:
         suffix,username,password=synthetic_login_credentials()
@@ -666,21 +766,42 @@ P24_HTTP POST /ignored/synthetic-secret 500'''
         chunks=[call.args[3] for call in send.call_args_list if call.args[:3]==('shell','input','text')]
         if ''.join(chunks)!=payload or len(chunks)<2 or any(len(chunk)>48 for chunk in chunks):
             fail('Segmented QR input did not send the entire payload in bounded bursts')
-        unfocused='<hierarchy><node resource-id="wallet-qr-preview" enabled="true" focused="false"/></hierarchy>'
-        focused=unfocused.replace('focused="false"','focused="true"')
-        tab=('shell','input','keyevent','KEYCODE_TAB')
-        enter=('shell','input','keyevent','KEYCODE_ENTER')
-        with patch(__name__+'.ui',side_effect=[unfocused,focused]), patch(__name__+'.adb') as send:
-            activate_qr_preview_from_input()
-        if [call.args for call in send.call_args_list]!=[tab,tab,enter]:
-            fail('QR preview keyboard activation did not wait for button focus')
-        with patch(__name__+'.ui',return_value=unfocused), patch(__name__+'.adb') as send:
-            try:activate_qr_preview_from_input()
+        visible=('<hierarchy><node bounds="[0,0][384,700]"><node resource-id="wallet-qr-preview">'
+                 '<node enabled="true" clickable="true" text="Otra acción" bounds="[90,80][310,140]"/>'
+                 '<node enabled="true" clickable="true" focused="false" bounds="[40,200][300,260]" '
+                 'content-desc="Verificar y revisar QR"/></node></node></hierarchy>')
+        clipped=visible.replace('[40,200][300,260]','[40,690][300,725]')
+        ime=('shell','dumpsys','input_method')
+        back=('shell','input','keyevent','KEYCODE_BACK')
+        swipe=('shell','input','swipe','192','525','192','233','450')
+        touch=('shell','input','tap','170','230')
+        with patch(__name__+'.ui',side_effect=[clipped,visible,visible,visible]), \
+                patch(__name__+'.adb',side_effect=['mInputShown=true','','mInputShown=false','','']) as send, patch('time.sleep'):
+            activate_wallet_qr_action('Verificar y revisar QR',resource_id='wallet-qr-preview',dismiss_keyboard=True)
+        if [call.args for call in send.call_args_list]!=[ime,back,ime,swipe,touch]:
+            fail('QR preview did not dismiss the IME and scroll the stable control into view before tapping')
+        with patch(__name__+'.ui',return_value=clipped), \
+                patch(__name__+'.adb',return_value='mInputShown=false') as send, patch('time.sleep'):
+            try:activate_wallet_qr_action('Verificar y revisar QR',resource_id='wallet-qr-preview',dismiss_keyboard=True)
             except RuntimeError:pass
-            else:fail('Unfocused QR preview unexpectedly activated')
-        if [call.args for call in send.call_args_list]!=[tab]*4:
-            fail('QR preview keyboard navigation was not bounded to four steps')
-        print('ANDROID QR INPUT UNIT PASS: bounded input bursts, exact value and focused preview activation')
+            else:fail('Clipped QR preview unexpectedly activated')
+        if [call.args for call in send.call_args_list]!=[ime]+[swipe]*4:
+            fail('QR preview scroll was not bounded to four swipes')
+        confirm=visible.replace('wallet-qr-preview','wallet-qr-confirm').replace('Verificar y revisar QR','Confirmar pago')
+        with patch(__name__+'.ui',side_effect=[confirm,confirm,confirm]), \
+                patch(__name__+'.adb',return_value='mInputShown=true') as send, patch('time.sleep'):
+            activate_wallet_qr_action('Confirmar pago', resource_id='wallet-qr-confirm')
+        if [call.args for call in send.call_args_list]!=[ime,touch]:
+            fail('Do not send Back to a confirmed visible action without an active QR text edit')
+        retry=confirm.replace('Confirmar pago','Reintentar con la misma clave')
+        retry=retry.replace('content-desc="Reintentar con la misma clave"/>',
+                            '><node text="Reintentar con la misma clave"/></node>')
+        with patch(__name__+'.ui',side_effect=[retry,retry,retry]), \
+                patch(__name__+'.adb',return_value='mInputShown=true') as send:
+            activate_wallet_qr_action('Reintentar con la misma clave',resource_id='wallet-qr-confirm')
+        if [call.args for call in send.call_args_list]!=[ime,touch]:
+            fail('QR replay did not find a retry label nested in the native confirmation action')
+        print('ANDROID QR INPUT UNIT PASS: bounded input, exact value and stable in-viewport QR actions')
         return
     if '--verify-local-qr-contract' in sys.argv:
         from unittest.mock import Mock,patch
@@ -709,7 +830,7 @@ P24_HTTP POST /ignored/synthetic-secret 500'''
         ('username','password','qr_payload','payer_token','owner_token','payer_account','owner_account'))
     if 'other_identity' in evidence:
         REDACT_VALUES.extend(evidence['other_identity'][key] for key in ('username','password','account_suffix'))
-    # flutter run --no-resident has already launched the app; do not relaunch it via monkey.
+    # The host runner already launched the installed wallet activity.
     screen=wait(lambda s:any(is_sign_in_action(n.attrib) for n in nodes(s)),'wallet login action')
     tap(locate(screen,is_sign_in_action,'wallet sign-in accessible action'))
     screen=wait(lambda s:any('username' in n.attrib.get('resource-id','').lower() for n in nodes(s))

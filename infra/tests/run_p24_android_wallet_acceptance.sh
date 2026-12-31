@@ -13,6 +13,7 @@ mkdir -p "$SCRATCH/android-user" "$SCRATCH/avd" "$SCRATCH/evidence"
 export ANDROID_USER_HOME="$SCRATCH/android-user" ANDROID_EMULATOR_HOME="$SCRATCH/avd" ANDROID_AVD_HOME="$SCRATCH/avd" ANDROID_SDK_ROOT="$SDK"
 fail(){ printf 'P24 Android acceptance blocked: %s\n' "$*" >&2; exit 1; }
 [ -x "$EMU" ] && [ -x "$ADB" ] && [ -x "$AVDMANAGER" ] && [ -x "$SDKMANAGER" ] || fail 'required Android SDK tools unavailable'
+command -v timeout >/dev/null || fail 'GNU timeout unavailable'
 docker info >/dev/null 2>&1 || fail 'Docker daemon unavailable'
 WALLET="$ROOT/mobile/wallet"
 [ -f "$WALLET/pubspec.yaml" ] || fail 'worktree wallet source missing'
@@ -49,7 +50,7 @@ PY
 )"
 mapfile -t PORTS <<< "$PORT_DATA"
 EMU_PORT="${PORTS[0]}"; ADB_PORT="${PORTS[1]}"; KC_PORT="${PORTS[2]}"; BANK_PORT="${PORTS[3]}"; PROXY_PORT="${PORTS[4]}"
-export ANDROID_ADB_SERVER_PORT="$ADB_PORT"
+export ANDROID_ADB_SERVER_PORT="$ADB_PORT" ADB_SERVER_SOCKET="tcp:127.0.0.1:$ADB_PORT"
 SUBNET="$(python3 - <<'PY'
 import ipaddress,subprocess
 used=set()
@@ -79,22 +80,61 @@ DB_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 KC_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 created_net=0;created_db=0;created_kc=0;created_bank=0;created_image=0;emulator_started=0;adb_started=0;proxy_pid=''
-cleanup(){ set +e
+cleanup(){ local status=$?; trap - EXIT; set +e
  if [ "$adb_started" = 1 ] && [ -n "${SERIAL:-}" ];then
-  diagnostics=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -v raw 2>/dev/null | grep -F 'P24_ANDROID_DIAG' | tail -20)
+  diagnostics=$(timeout --kill-after=2s 8s "$ADB" -P "$ADB_PORT" -s "$SERIAL" logcat -d -v raw 2>/dev/null | grep -F 'P24_ANDROID_DIAG' | tail -20)
   if [ -n "$diagnostics" ];then printf 'P24_ANDROID_DIAGNOSTICS_BEGIN\n%s\nP24_ANDROID_DIAGNOSTICS_END\n' "$diagnostics" >&2;fi
  fi
- if [ "$emulator_started" = 1 ];then "$ADB" -P "$ADB_PORT" -s "emulator-$EMU_PORT" emu kill >/dev/null 2>&1;fi
- if [ "$adb_started" = 1 ];then "$ADB" -P "$ADB_PORT" kill-server >/dev/null 2>&1;fi
- [ "$created_bank" = 0 ]||docker rm -f "$BANK" >/dev/null 2>&1
- [ "$created_kc" = 0 ]||docker rm -f "$KC" >/dev/null 2>&1
- [ "$created_db" = 0 ]||docker rm -f "$DB" >/dev/null 2>&1
+ if [ "$emulator_started" = 1 ];then
+  timeout --kill-after=2s 5s "$ADB" -P "$ADB_PORT" -s "emulator-$EMU_PORT" emu kill >/dev/null 2>&1
+  if [ -n "${EMU_PID:-}" ];then
+   kill "$EMU_PID" >/dev/null 2>&1
+   for _ in 1 2 3 4 5;do kill -0 "$EMU_PID" >/dev/null 2>&1 || break; sleep 1;done
+   kill -KILL "$EMU_PID" >/dev/null 2>&1
+   wait "$EMU_PID" >/dev/null 2>&1
+  fi
+ fi
+ if [ "$adb_started" = 1 ];then timeout --kill-after=2s 5s "$ADB" -P "$ADB_PORT" kill-server >/dev/null 2>&1;fi
+ [ "$created_bank" = 0 ]||docker rm -fv "$BANK" >/dev/null 2>&1
+ [ "$created_kc" = 0 ]||docker rm -fv "$KC" >/dev/null 2>&1
+ [ "$created_db" = 0 ]||docker rm -fv "$DB" >/dev/null 2>&1
  [ "$created_net" = 0 ]||docker network rm "$NETWORK" >/dev/null 2>&1
  [ "$created_image" = 0 ]||docker image rm "$IMAGE" >/dev/null 2>&1
  [ -z "$proxy_pid" ]||kill "$proxy_pid" >/dev/null 2>&1
  rm -rf -- "$SCRATCH"
+ return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+wallet_device() {
+ timeout --kill-after=3s 15s "$ADB" -P "$ADB_PORT" -s "$SERIAL" "$@"
+}
+
+wallet_package_manager_ready() {
+ [ "$(wallet_device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] &&
+  wallet_device shell pm path android 2>/dev/null | grep -q '^package:'
+}
+
+install_and_launch_wallet() {
+ local apk="$WALLET/build/app/outputs/flutter-apk/app-debug.apk"
+ # Interact with the app using the disposable AVD's hardware keyboard, without an IME overlay.
+ wallet_device shell settings put secure show_ime_with_hard_keyboard 0
+ (
+  cd "$WALLET"
+  timeout --kill-after=20s 420s flutter build apk --debug --target-platform android-x64 \
+   --dart-define="CHOLONET_OIDC_ISSUER=$P24_TEST_ISSUER" \
+   --dart-define=CHOLONET_OIDC_CLIENT_ID=wallet-mobile --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true \
+   --dart-define=CHOLONET_P24_ANDROID_DIAGNOSTICS=true \
+   --dart-define="CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:$PROXY_PORT/api"
+ )
+ [ -s "$apk" ] || fail 'debug APK missing after build'
+ timeout --kill-after=5s 100s "$ADB" -P "$ADB_PORT" -s "$SERIAL" install --no-streaming "$apk" || fail 'debug APK install failed on disposable emulator'
+ wallet_device shell pm path com.example.cholopay_wallet | grep -q '^package:' || fail 'wallet package unavailable after installation'
+ wallet_device shell am start -W -n com.example.cholopay_wallet/.MainActivity | tr -d '\r' | grep -Fxq 'Status: ok' || fail 'wallet activity failed to start'
+}
+
 qr_env=()
 if [ "${P24_ANDROID_LOCAL_QR:-0}" = 1 ]; then
  [[ "${P24_ANDROID_DIRECTORY_NETWORK:-}" =~ ^p24-bank-([a-f0-9]{10})$ ]] || fail 'local QR requires the disposable bank acceptance directory'
@@ -115,7 +155,20 @@ done
 "$AVDMANAGER" create avd --name "$AVD" --package 'system-images;android-36.1;google_apis_playstore;x86_64' --device pixel_2 </dev/null >/dev/null
 AVD_DIR="$ANDROID_AVD_HOME/$AVD.avd";[ -d "$AVD_DIR" ]||fail 'new AVD directory missing'
 printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/%s.avd\ntarget=android-36.1\n' "$AVD_DIR" "$AVD" > "$ANDROID_AVD_HOME/$AVD.ini"
-printf '\nimage.sysdir.1=system-images/android-36.1/google_apis_playstore/x86_64/\ntag.id=google_apis_playstore\nabi.type=x86_64\nhw.cpu.arch=x86_64\n' >> "$AVD_DIR/config.ini"
+python3 - "$AVD_DIR/config.ini" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+settings = {
+    'image.sysdir.1': 'system-images/android-36.1/google_apis_playstore/x86_64/',
+    'tag.id': 'google_apis_playstore', 'abi.type': 'x86_64', 'hw.cpu.arch': 'x86_64',
+    'hw.keyboard': 'yes',
+}
+lines = [line for line in path.read_text().splitlines() if line.partition('=')[0].strip() not in settings]
+lines.extend(f'{key}={value}' for key, value in settings.items())
+path.write_text('\n'.join(lines) + '\n')
+PY
 
 if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
  "$ADB" -P "$ADB_PORT" start-server >/dev/null;adb_started=1
@@ -123,20 +176,14 @@ if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
  SERIAL="emulator-$EMU_PORT";booted=0
  for _ in $(seq 1 150);do
   kill -0 "$EMU_PID" 2>/dev/null||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'disposable emulator exited';}
-  if "$ADB" -P "$ADB_PORT" -s "$SERIAL" get-state 2>/dev/null|grep -Fxq device && [ "$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null|tr -d '\r')" = 1 ];then booted=1;break;fi
+  if wallet_package_manager_ready;then booted=1;break;fi
   sleep 2
  done
  [ "$booted" = 1 ]||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'Android API 36.1 boot timeout';}
  export P24_TEST_ISSUER="http://10.0.2.2:$KC_PORT/realms/cholopay-local" P24_TEST_KEYCLOAK_CONTAINER=unused
  export P24_TEST_ADMIN=unused P24_TEST_ADMIN_PASSWORD=unused P24_TEST_BANK=http://127.0.0.1 P24_TEST_BANK_ADMIN=unused
  export P24_TEST_ADB="$ADB" P24_TEST_ADB_SERVER_PORT="$ADB_PORT" P24_TEST_SERIAL="$SERIAL" P24_TEST_EVIDENCE="$SCRATCH/evidence/session.json"
- (
-  cd "$WALLET"
-  flutter run --no-resident -d "$SERIAL" --dart-define="CHOLONET_OIDC_ISSUER=$P24_TEST_ISSUER" \
-   --dart-define=CHOLONET_OIDC_CLIENT_ID=wallet-mobile --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true \
-   --dart-define=CHOLONET_P24_ANDROID_DIAGNOSTICS=true \
-   --dart-define="CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:$PROXY_PORT/api"
- )
+ install_and_launch_wallet
  python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --capture-ui-only
  exit 0
 fi
@@ -170,7 +217,7 @@ sleep .3;kill -0 "$proxy_pid" 2>/dev/null||{ cat "$SCRATCH/proxy.log" >&2;fail '
 "$ADB" -P "$ADB_PORT" start-server >/dev/null;adb_started=1
 "$EMU" -avd "$AVD" -port "$EMU_PORT" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -memory 3072 >"$SCRATCH/emulator.log" 2>&1 & EMU_PID=$!;emulator_started=1
 SERIAL="emulator-$EMU_PORT";booted=0
-for _ in $(seq 1 150);do kill -0 "$EMU_PID" 2>/dev/null||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'disposable emulator exited';};if "$ADB" -P "$ADB_PORT" -s "$SERIAL" get-state 2>/dev/null|grep -Fxq device && [ "$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null|tr -d '\r')" = 1 ];then booted=1;break;fi;sleep 2;done
+for _ in $(seq 1 150);do kill -0 "$EMU_PID" 2>/dev/null||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'disposable emulator exited';};if wallet_package_manager_ready;then booted=1;break;fi;sleep 2;done
 [ "$booted" = 1 ]||{ tail -60 "$SCRATCH/emulator.log" >&2;fail 'Android API 36.1 boot timeout';}
 export PYTHONPATH="$ROOT/infra/tests${PYTHONPATH:+:$PYTHONPATH}"
 export P24_TEST_ISSUER="$ISSUER" P24_TEST_KEYCLOAK_CONTAINER="$KC" P24_TEST_ADMIN=p24admin P24_TEST_ADMIN_PASSWORD="$KC_PASS"
@@ -179,14 +226,7 @@ export P24_TEST_ADB="$ADB" P24_TEST_ADB_SERVER_PORT="$ADB_PORT" P24_TEST_SERIAL=
 if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" != 1 ]; then
  python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --prepare-only
 fi
-(
- cd "$WALLET"
- flutter run --no-resident -d "$SERIAL" \
-  --dart-define="CHOLONET_OIDC_ISSUER=$ISSUER" --dart-define=CHOLONET_OIDC_CLIENT_ID=wallet-mobile \
-  --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true \
-  --dart-define=CHOLONET_P24_ANDROID_DIAGNOSTICS=true \
-  --dart-define="CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:$PROXY_PORT/api"
-)
+install_and_launch_wallet
 if [ "${P24_ANDROID_CAPTURE_UI_ONLY:-0}" = 1 ]; then
  python3 "$ROOT/infra/tests/p24_android_wallet_acceptance.py" --capture-ui-only
  exit 0
