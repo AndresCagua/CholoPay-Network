@@ -30,6 +30,25 @@ def main():
     assert bank["openapi"] == "3.1.0"
     assert network["openapi"] == "3.1.0"
 
+    wallet_session = bank["paths"]["/v1/wallet/session"]["get"]
+    assert_security(wallet_session, [{"oidcCustomerBearer": []}])
+    assert {"200", "401", "503"} <= set(wallet_session["responses"])
+    session_success = wallet_session["responses"]["200"]
+    assert session_success["headers"]["Cache-Control"]["schema"]["const"] == "no-store"
+    assert session_success["content"]["application/json"]["schema"]["required"] == ["session_id"]
+
+    for suffix in ("balance", "movements", "journals", "journals/export", "transfers"):
+        operation = bank["paths"][f"/v1/wallet/accounts/{{accountId}}/{suffix}"]["get"]
+        assert_security(operation, [{"oidcCustomerBearer": []}])
+        assert {"200", "401", "404", "503"} <= set(operation["responses"])
+
+    wallet_transfer = bank["paths"]["/v1/wallet/transfers"]["post"]
+    assert_security(wallet_transfer, [{"oidcCustomerBearer": []}])
+    assert wallet_transfer["parameters"][0]["name"] == "Idempotency-Key"
+    assert wallet_transfer["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("PublicTransferInput")
+    assert ref(wallet_transfer, "PublicTransferResult")
+    assert_problem(wallet_transfer, [400, 401, 404, 409, 422, 503])
+
     transfer = bank["paths"]["/v1/transfers"]["post"]
     assert_security(transfer, [{"customerBearer": []}])
     assert transfer["parameters"][0]["name"] == "Idempotency-Key"

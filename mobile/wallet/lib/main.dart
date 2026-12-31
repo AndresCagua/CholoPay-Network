@@ -2,14 +2,29 @@ import 'dart:developer' as developer;
 
 import 'package:flutter/material.dart';
 import 'cholokey_payment_client.dart';
+import 'wallet_auth_client.dart';
 import 'obligations_client.dart';
 
 void main() {
   const apiBaseUrl = String.fromEnvironment('CHOLONET_WALLET_API_BASE_URL');
-  final CholoKeyPaymentsClient? paymentsClient = apiBaseUrl.isEmpty
+  const allowLocalHttp = bool.fromEnvironment(
+    'CHOLONET_OIDC_ALLOW_LOCAL_HTTP',
+    defaultValue: false,
+  );
+  final apiUri = apiBaseUrl.isEmpty ? null : Uri.parse(apiBaseUrl);
+  const localHosts = {'localhost', '127.0.0.1', '10.0.2.2'};
+  if (apiUri != null &&
+      apiUri.scheme != 'https' &&
+      !(allowLocalHttp && apiUri.scheme == 'http' && localHosts.contains(apiUri.host))) {
+    throw StateError('La API de la wallet requiere HTTPS, salvo en desarrollo local aislado.');
+  }
+  final CholoKeyPaymentsClient? paymentsClient = apiUri == null
       ? null
-      : HttpCholoKeyPaymentsClient(baseUri: Uri.parse(apiBaseUrl));
-  runApp(CholoPayWalletApp(choloKeyPaymentsClient: paymentsClient));
+      : HttpCholoKeyPaymentsClient(baseUri: apiUri);
+  runApp(CholoPayWalletApp(
+    choloKeyPaymentsClient: paymentsClient,
+    walletAuthClient: AppAuthWalletAuthClient(),
+  ));
 }
 
 class CholoPayWalletApp extends StatelessWidget {
@@ -17,22 +32,29 @@ class CholoPayWalletApp extends StatelessWidget {
     super.key,
     this.obligationsClient = const SyntheticObligationsClient(),
     this.choloKeyPaymentsClient,
+    this.walletAuthClient,
   });
 
   final ObligationsClient obligationsClient;
   final CholoKeyPaymentsClient? choloKeyPaymentsClient;
+  final WalletAuthClient? walletAuthClient;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Billetera CholoPay',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff185c50)),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xffc5a3ff),
+          brightness: Brightness.dark,
+        ),
+        scaffoldBackgroundColor: const Color(0xff221a36),
         useMaterial3: true,
       ),
       home: WalletShell(
         obligationsClient: obligationsClient,
         choloKeyPaymentsClient: choloKeyPaymentsClient,
+        walletAuthClient: walletAuthClient,
       ),
     );
   }
@@ -64,19 +86,23 @@ class WalletShell extends StatefulWidget {
     super.key,
     required this.obligationsClient,
     this.choloKeyPaymentsClient,
+    this.walletAuthClient,
   });
 
   final ObligationsClient obligationsClient;
   final CholoKeyPaymentsClient? choloKeyPaymentsClient;
+  final WalletAuthClient? walletAuthClient;
 
   @override
   State<WalletShell> createState() => _WalletShellState();
 }
 
 class _WalletShellState extends State<WalletShell> {
-  final TextEditingController _customerTokenController =
-      TextEditingController();
   final TextEditingController _qrPayloadController = TextEditingController();
+  String? _accessToken;
+  bool _authenticating = false;
+  Object? _authError;
+  bool get _isSignedIn => _accessToken != null && _accessToken!.isNotEmpty;
   final TextEditingController _amountController = TextEditingController();
   List<WalletPaymentAccount> sourceAccounts = const [];
   WalletPaymentAccount? selectedAccount;
@@ -106,7 +132,6 @@ class _WalletShellState extends State<WalletShell> {
 
   @override
   void dispose() {
-    _customerTokenController.dispose();
     _qrPayloadController.dispose();
     _amountController.dispose();
     super.dispose();
@@ -131,20 +156,59 @@ class _WalletShellState extends State<WalletShell> {
     }
   }
 
+  Future<void> _signIn() async {
+    final auth = widget.walletAuthClient;
+    if (auth == null || _authenticating) return;
+    setState(() { _authenticating = true; _authError = null; });
+    try {
+      final token = await auth.signIn();
+      if (!mounted) return;
+      if (token == null || token.isEmpty) {
+        setState(() { _authenticating = false; });
+        return;
+      }
+      setState(() { _accessToken = token; _authenticating = false; });
+      await _loadAccounts();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _authenticating = false;
+        _authError = 'No se pudo iniciar sesión. Inténtalo de nuevo.';
+      });
+    }
+  }
+
+  Future<void> _signOut() async {
+    final auth = widget.walletAuthClient;
+    ++_accountsRequestGeneration;
+    setState(() {
+      _accessToken = null;
+      _retryToken = null;
+      _retryAccountId = null;
+      _retryPayload = null;
+      _retryAmountMinor = null;
+      pendingIdempotencyKey = null;
+      paymentResult = null;
+      paymentError = null;
+      sourceAccounts = const [];
+      selectedAccount = null;
+      accountsLoaded = false;
+      accountsLoading = false;
+      accountsError = null;
+    });
+    await auth?.signOut();
+  }
+
   Future<void> _loadAccounts() async {
     final client = widget.choloKeyPaymentsClient;
-    final token = _customerTokenController.text.trim();
+    final token = _accessToken ?? '';
     final requestGeneration = ++_accountsRequestGeneration;
     if (client == null) {
       setState(() => accountsError =
           'Configura CHOLONET_WALLET_API_BASE_URL para usar el pago QR.');
       return;
     }
-    if (token.isEmpty) {
-      setState(() => accountsError =
-          'Ingresa el token de cliente para cargar tus cuentas.');
-      return;
-    }
+    if (token.isEmpty) return;
     setState(() {
       accountsLoading = true;
       accountsLoaded = false;
@@ -164,26 +228,48 @@ class _WalletShellState extends State<WalletShell> {
         accountsLoaded = true;
       });
     } catch (error) {
+      if (error is WalletHttpException && error.statusCode == 401) {
+        try {
+          final refreshed = await widget.walletAuthClient?.refreshAccessToken();
+          if (refreshed != null && refreshed.isNotEmpty && mounted &&
+              requestGeneration == _accountsRequestGeneration) {
+            setState(() => _accessToken = refreshed);
+            try {
+              final result = await client.fetchAccounts(customerToken: refreshed);
+              if (!mounted || requestGeneration != _accountsRequestGeneration) return;
+              setState(() {
+                sourceAccounts = result;
+                selectedAccount = result.isEmpty ? null : result.first;
+                accountsLoading = false;
+                accountsLoaded = true;
+              });
+              return;
+            } catch (_) {
+              // Fall through to the expired-session message.
+            }
+          }
+        } catch (_) {
+          // Expired sessions return to the explicit sign-in path below.
+        }
+        if (mounted && requestGeneration == _accountsRequestGeneration) {
+          setState(() {
+            _accessToken = null;
+            sourceAccounts = const [];
+            selectedAccount = null;
+            accountsLoading = false;
+            accountsLoaded = false;
+            accountsError = 'La sesión venció. Inicia sesión de nuevo.';
+          });
+          return;
+        }
+      }
       if (!mounted || requestGeneration != _accountsRequestGeneration) return;
       setState(() {
-        accountsError = error;
+        accountsError = 'No se pudieron cargar las cuentas. Inténtalo de nuevo.';
         accountsLoading = false;
         accountsLoaded = false;
       });
     }
-  }
-
-  void _customerTokenChanged(String _) {
-    if (pendingIdempotencyKey != null || paymentResult != null) return;
-    _accountsRequestGeneration++;
-    setState(() {
-      sourceAccounts = const [];
-      selectedAccount = null;
-      accountsLoading = false;
-      accountsLoaded = false;
-      accountsError = null;
-      paymentError = null;
-    });
   }
 
   Future<void> _payQr() async {
@@ -201,7 +287,7 @@ class _WalletShellState extends State<WalletShell> {
       payload = _retryPayload!;
       amountMinor = _retryAmountMinor;
     } else {
-      token = _customerTokenController.text.trim();
+      token = _accessToken ?? '';
       accountId = selectedAccount?.id ?? '';
       payload = _qrPayloadController.text.trim();
       try {
@@ -212,7 +298,7 @@ class _WalletShellState extends State<WalletShell> {
       }
       if (token.isEmpty || accountId.isEmpty || payload.isEmpty) {
         setState(() => paymentError =
-            'Carga el token, una cuenta propia y el payload del QR.');
+            'Inicia sesión, selecciona una cuenta propia y pega el código QR.');
         return;
       }
       _retryToken = token;
@@ -371,8 +457,13 @@ class _WalletShellState extends State<WalletShell> {
           _PaymentBanner(configured: widget.choloKeyPaymentsClient != null),
           const SizedBox(height: 16),
           _QrPaymentCard(
-            customerTokenController: _customerTokenController,
             qrPayloadController: _qrPayloadController,
+            signedIn: _isSignedIn,
+            authenticating: _authenticating,
+            authError: _authError,
+            onSignIn: _signIn,
+            onSignOut: _signOut,
+            onRetryAccounts: _loadAccounts,
             amountController: _amountController,
             accounts: sourceAccounts,
             selectedAccount: selectedAccount,
@@ -385,8 +476,6 @@ class _WalletShellState extends State<WalletShell> {
             paymentResult: paymentResult,
             hasClient: widget.choloKeyPaymentsClient != null,
             retrying: pendingIdempotencyKey != null,
-            onTokenChanged: _customerTokenChanged,
-            onLoadAccounts: _loadAccounts,
             onAccountChanged: (account) =>
                 setState(() => selectedAccount = account),
             onPay: _payQr,
@@ -497,7 +586,7 @@ class _PaymentBanner extends StatelessWidget {
           leading: const Icon(Icons.qr_code_2),
           title: const Text('Pago CholoKey/QR'),
           subtitle: Text(configured
-              ? 'Usa un token de cliente y una cuenta propia. El estado PENDING no implica liquidación.'
+              ? 'Inicia sesión para consultar tus cuentas. El estado PENDIENTE no implica liquidación.'
               : 'API sin configurar: define CHOLONET_WALLET_API_BASE_URL para habilitar el pago.'),
         ),
       );
@@ -505,8 +594,13 @@ class _PaymentBanner extends StatelessWidget {
 
 class _QrPaymentCard extends StatelessWidget {
   const _QrPaymentCard({
-    required this.customerTokenController,
     required this.qrPayloadController,
+    required this.signedIn,
+    required this.authenticating,
+    required this.authError,
+    required this.onSignIn,
+    required this.onSignOut,
+    required this.onRetryAccounts,
     required this.amountController,
     required this.accounts,
     required this.selectedAccount,
@@ -519,16 +613,19 @@ class _QrPaymentCard extends StatelessWidget {
     required this.paymentResult,
     required this.hasClient,
     required this.retrying,
-    required this.onTokenChanged,
-    required this.onLoadAccounts,
     required this.onAccountChanged,
     required this.onPay,
     required this.onRetry,
     required this.onNewPayment,
   });
 
-  final TextEditingController customerTokenController;
   final TextEditingController qrPayloadController;
+  final bool signedIn;
+  final bool authenticating;
+  final Object? authError;
+  final VoidCallback onSignIn;
+  final VoidCallback onSignOut;
+  final Future<void> Function() onRetryAccounts;
   final TextEditingController amountController;
   final List<WalletPaymentAccount> accounts;
   final WalletPaymentAccount? selectedAccount;
@@ -541,8 +638,6 @@ class _QrPaymentCard extends StatelessWidget {
   final QrPaymentResult? paymentResult;
   final bool hasClient;
   final bool retrying;
-  final ValueChanged<String> onTokenChanged;
-  final VoidCallback onLoadAccounts;
   final ValueChanged<WalletPaymentAccount?> onAccountChanged;
   final Future<void> Function() onPay;
   final Future<void> Function() onRetry;
@@ -566,57 +661,64 @@ class _QrPaymentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
+        color: const Color(0xff33264a),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Enviar pago con QR',
+              Text('Paga con QR',
                   style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 8),
-              TextField(
-                key: const Key('customer-token'),
-                controller: customerTokenController,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                readOnly: paymentLocked,
-                onChanged: onTokenChanged,
-                decoration: const InputDecoration(
-                  labelText: 'Token de cliente',
-                  helperText: 'Se mantiene en memoria durante esta sesión.',
-                  border: OutlineInputBorder(),
+              if (!signedIn) ...[
+                const Text('Inicia sesión para consultar tus cuentas y pagar con QR.'),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  key: const Key('wallet-sign-in'),
+                  onPressed: authenticating ? null : onSignIn,
+                  icon: authenticating
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.login),
+                  label: Text(authenticating ? 'Autenticando…' : 'Iniciar sesión'),
                 ),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                key: const Key('load-customer-accounts'),
-                onPressed: !hasClient || accountsLoading || paymentLocked
-                    ? null
-                    : onLoadAccounts,
-                icon: accountsLoading
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.account_balance_wallet_outlined),
-                label: const Text('Cargar mis cuentas'),
-              ),
-              if (accountsError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    accountsError.toString().replaceFirst('Exception: ', ''),
-                    key: const Key('accounts-error'),
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error),
+                if (authError != null) Text(authError.toString(), key: const Key('auth-error')),
+              ] else ...[
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: const Key('wallet-sign-out'),
+                    onPressed: paymentLocked ? null : onSignOut,
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Cerrar sesión'),
                   ),
                 ),
-              if (accounts.isNotEmpty) ...[
+                if (accountsLoading)
+                  const LinearProgressIndicator(key: Key('accounts-loading')),
+              ],
+              if (signedIn && accountsError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        accountsError.toString().replaceFirst('Exception: ', ''),
+                        key: const Key('accounts-error'),
+                        style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      ),
+                      TextButton.icon(
+                        onPressed: accountsLoading ? null : () => onRetryAccounts(),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Reintentar carga de cuentas'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (signedIn && accounts.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 DropdownButtonFormField<WalletPaymentAccount>(
                   key: const Key('account-selector'),
-                  value: selectedAccount,
+                  initialValue: selectedAccount,
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Cuenta de origen',
@@ -626,8 +728,10 @@ class _QrPaymentCard extends StatelessWidget {
                     for (final account in accounts)
                       DropdownMenuItem(
                         value: account,
-                        child: Text('${account.id} · ${account.currency}',
-                            overflow: TextOverflow.ellipsis),
+                        child: Text(
+                          '${account.id.length > 4 ? '•••• ${account.id.substring(account.id.length - 4)}' : account.id} · ${account.currency}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                   ],
                   onChanged: paymentLocked ? null : onAccountChanged,
@@ -637,13 +741,13 @@ class _QrPaymentCard extends StatelessWidget {
                   Text(
                       'Disponible: \$${(selectedAccount!.availableBalanceMinor / 100).toStringAsFixed(2)} ${selectedAccount!.currency}'),
                 ],
-              ] else if (accountsLoaded &&
+              ] else if (signedIn && accountsLoaded &&
                   accounts.isEmpty &&
                   accountsError == null)
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Text(
-                      'No hay cuentas disponibles para este token de cliente.'),
+                      'No hay cuentas disponibles para esta sesión.'),
                 ),
               const SizedBox(height: 12),
               TextField(
@@ -696,7 +800,7 @@ class _QrPaymentCard extends StatelessWidget {
                   width: double.infinity,
                   child: FilledButton.icon(
                     key: const Key('submit-qr-payment'),
-                    onPressed: !hasClient || accounts.isEmpty || paymentLoading
+                    onPressed: !hasClient || !signedIn || accounts.isEmpty || paymentLoading
                         ? null
                         : () => onPay(),
                     icon: paymentLoading

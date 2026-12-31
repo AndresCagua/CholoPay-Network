@@ -268,6 +268,15 @@ func main() {
 	message.NewHandler(messageStore).Register(mux)
 	orchestration.NewHandler(orchestration.NewService(instruction.NewStore(db), routingStore, messageStore), os.Getenv("CHOLONET_HMAC_SECRET")).Register(mux)
 	mux.HandleFunc("GET /internal/v1/operator/overview", operatorOverviewHandler(db))
+	var operatorVerifier operatorTokenVerifier
+	if issuer := os.Getenv("OIDC_OPERATOR_ISSUER"); issuer != "" || os.Getenv("OIDC_OPERATOR_AUDIENCE") != "" {
+		operatorVerifier, err = newOperatorOIDCVerifier(ctx, issuer, os.Getenv("OIDC_OPERATOR_AUDIENCE"), os.Getenv("OIDC_OPERATOR_JWKS_URL"))
+		if err != nil {
+			slog.Error("configuración OIDC de operador inválida", "error", err)
+			os.Exit(1)
+		}
+	}
+	mux.Handle("/oidc/v1/operator/session", operatorOIDCSessionHandlerWithOrigin(operatorVerifier, os.Getenv("OIDC_OPERATOR_WEB_ORIGIN")))
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(healthResponse{Status: "UP"})

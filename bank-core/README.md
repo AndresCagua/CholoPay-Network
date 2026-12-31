@@ -28,6 +28,14 @@ Costa es accesible para otros servicios Compose en `http://bank-core:8080`; los 
 
 La reserva interna legacy `POST /internal/v1/inter-network/transfers/reserve` rechaza temporalmente los campos `protocolVersion`, `paymentFingerprint`, `paymentFingerprintVersion` y `sourceBindingVersion` (también sus alias snake case): todavía no forman parte del contrato firmado. Este rechazo no autentica al participante ni implementa la reserva QR versionada.
 
+## Identidad de cliente para cuentas de wallet
+
+`GET /v1/wallet/accounts` requiere un access token JWT verificado y un vínculo activo `(participante, issuer, subject)` con un cliente del banco. El banco valida firma mediante JWKS, emisor, audiencia y vigencia; rechaza ID tokens y tokens sin una marca reconocible de access token (`token_use=access` o encabezado `typ=at+jwt`). Los bearer sintéticos de `/v1/accounts` no se usan como alternativa si falla esta validación. La respuesta solo contiene cuentas del cliente vinculado.
+
+La integración se habilita configurando `CHOLOPAY_OIDC_ISSUER`, `CHOLOPAY_OIDC_AUDIENCE` y `CHOLOPAY_OIDC_JWK_SET_URI`; sin los tres valores, la ruta responde `503`. Ambos endpoints de identidad requieren HTTPS. HTTP solo se admite al activar el perfil `local` y establecer explícitamente `CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL=true` en un entorno aislado; nunca en producción. El proveedor debe emitir access tokens con una de las marcas indicadas y una audiencia propia del banco distinta de la del cliente OIDC. No se incluyen credenciales productivas.
+
+El banco vincula una identidad existente mediante `POST /internal/v1/customer-identity-bindings`, usando únicamente su credencial administrativa `BANK_API_TOKEN`; el participante siempre proviene de la configuración del banco. Esta ruta es interna y no debe exponerse por los proxies de clientes. No registra ni devuelve access tokens. `POST /v1/wallet/qr/payments` acepta el access token OIDC del cliente y una `Idempotency-Key`, sin aceptar el bearer legacy como alternativa de autenticación. El banco comprueba la propiedad de la cuenta; conserva el espacio histórico de idempotencia del cliente para reconocer replays aun al renovar el access token o pasar entre rutas OIDC y legacy. `PENDING` no confirma liquidación. Las demás rutas de pago y los clientes aún no están integrados con este mecanismo; esta pieza por sí sola no completa el inicio de sesión ni la aceptación P24.
+
 ## Corte local de reservas QR
 
 `POST /v1/qr/reservations` y `GET /v1/qr/reservations/{transfer_id}` son recursos bank-locales separados de `/v1/transfers` y `/v1/qr/payments`. Si se habilita el corte de reserva, exige un bearer de cliente y comprueba que la cuenta origen pertenece al cliente del participante configurado. El participante UUID se deriva de `PARTICIPANT_UUID`; no se acepta una identidad de participante en el body ni se usa `BANK_API_TOKEN` o HMAC de adapter como autorización de titularidad.

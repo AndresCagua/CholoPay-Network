@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/cholopay/network/internal/instruction"
+	"github.com/cholopay/network/internal/routing"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"io"
@@ -45,6 +46,168 @@ func TestReplayHTTPRejectsMissingOperatorTokenConfiguration(t *testing.T) {
 	mux.ServeHTTP(response, req)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("sin token configurado: se esperaba 401, se obtuvo %d", response.Code)
+	}
+}
+
+func TestOperatorFundingExistingSettlementAccountIsAuthorizedAuditedAndIdempotent(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	if err := routing.NewStore(db).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	networkID, participantID := uuid.New(), uuid.New()
+	if err := routing.NewStore(db).RegisterNetwork(ctx, routing.Network{ID: networkID, Code: "funding-test-" + uuid.NewString(), Kind: "BANKING"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := routing.NewStore(db).RegisterParticipant(ctx, routing.Participant{ID: participantID, NetworkID: networkID, Code: "funding-participant-" + uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, participantID, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPERATOR_CONSOLE_TOKEN", "operator-test-token")
+	t.Setenv("SETTLEMENT_OPERATOR_FUNDING_ENABLED", "false")
+	mux := http.NewServeMux()
+	NewHandler(store).Register(mux)
+	idempotencyKey := "fund-existing-" + uuid.NewString()
+	fund := func(amount int64, key, authorization string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(operatorFundingRequest{AmountMinor: amount, Currency: "USD", Reason: "synthetic QR settlement test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/internal/v1/operator/settlement-accounts/"+participantID.String()+"/funding", bytes.NewReader(body))
+		request.Header.Set("Idempotency-Key", key)
+		if authorization != "" {
+			request.Header.Set("Authorization", authorization)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+	if response := fund(100000, idempotencyKey, ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated funding: expected 401, got %d", response.Code)
+	}
+	if response := fund(100000, idempotencyKey, "Bearer operator-test-token"); response.Code != http.StatusNotFound {
+		t.Fatalf("disabled operator funding: expected 404, got %d", response.Code)
+	}
+	t.Setenv("SETTLEMENT_OPERATOR_FUNDING_ENABLED", "true")
+	if response := fund(maxOperatorFundingMinor+1, "fund-limit-"+uuid.NewString(), "Bearer operator-test-token"); response.Code != http.StatusBadRequest {
+		t.Fatalf("funding over the configured cap: expected 400, got %d", response.Code)
+	}
+	createdResponse := fund(100000, idempotencyKey, "Bearer operator-test-token")
+	if createdResponse.Code != http.StatusCreated {
+		t.Fatalf("operator funding: expected 201, got %d: %s", createdResponse.Code, createdResponse.Body.String())
+	}
+	var created operatorAccountResponse
+	if err := json.NewDecoder(createdResponse.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.BalanceMinor != 100000 || created.FundingJournalID == uuid.Nil || created.OperationID == uuid.Nil {
+		t.Fatalf("unexpected funding response: %+v", created)
+	}
+	replayResponse := fund(100000, idempotencyKey, "Bearer operator-test-token")
+	if replayResponse.Code != http.StatusOK {
+		t.Fatalf("exact funding replay: expected 200, got %d: %s", replayResponse.Code, replayResponse.Body.String())
+	}
+	var replay operatorAccountResponse
+	if err := json.NewDecoder(replayResponse.Body).Decode(&replay); err != nil {
+		t.Fatal(err)
+	}
+	if replay.BalanceMinor != created.BalanceMinor || replay.FundingJournalID != created.FundingJournalID {
+		t.Fatalf("funding replay changed its result: first=%+v replay=%+v", created, replay)
+	}
+	if response := fund(100001, idempotencyKey, "Bearer operator-test-token"); response.Code != http.StatusConflict {
+		t.Fatalf("conflicting funding replay: expected 409, got %d", response.Code)
+	}
+	account, err := store.SettlementAccount(ctx, participantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account.BalanceMinor != 100000 {
+		t.Fatalf("funding should be applied once, got balance %d", account.BalanceMinor)
+	}
+	var operationCount, journalCount, entryCount int
+	var debits, credits int64
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_funding_operation WHERE idempotency_key=$1`, idempotencyKey).Scan(&operationCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_funding_journal WHERE operation_id=$1`, created.OperationID).Scan(&journalCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(amount_minor) FILTER (WHERE direction='DEBIT'),0),coalesce(sum(amount_minor) FILTER (WHERE direction='CREDIT'),0) FROM settlement_funding_entry WHERE journal_id=$1`, created.FundingJournalID).Scan(&entryCount, &debits, &credits); err != nil {
+		t.Fatal(err)
+	}
+	if operationCount != 1 || journalCount != 1 || entryCount != 2 || debits != credits || debits != 100000 {
+		t.Fatalf("funding ledger is not balanced or unique: operations=%d journals=%d entries=%d debits=%d credits=%d", operationCount, journalCount, entryCount, debits, credits)
+	}
+}
+
+func TestSettleReadyOnceSkipsUnfundedOldInstructionsWithoutDiscardingThem(t *testing.T) {
+	db, store := testStore(t)
+	defer db.Close()
+	ctx := context.Background()
+	routingStore := routing.NewStore(db)
+	if err := routingStore.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	networkID := uuid.New()
+	if err := routingStore.RegisterNetwork(ctx, routing.Network{ID: networkID, Code: "queue-test-" + uuid.NewString(), Kind: "BANKING"}); err != nil {
+		t.Fatal(err)
+	}
+	blockedSource, blockedDestination, fundedSource, fundedDestination := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, participantID := range []uuid.UUID{blockedSource, blockedDestination, fundedSource, fundedDestination} {
+		if err := routingStore.RegisterParticipant(ctx, routing.Participant{ID: participantID, NetworkID: networkID, Code: "queue-participant-" + uuid.NewString()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blockedTransfer, fundedTransfer := uuid.New(), uuid.New()
+	blockedDestinationAccount, blockedClearingAccount := uuid.New(), uuid.New()
+	fundedDestinationAccount, fundedClearingAccount := uuid.New(), uuid.New()
+	if err := store.CreateAccount(ctx, blockedSource, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, blockedDestination, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, fundedSource, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAccount(ctx, fundedDestination, 0); err != nil {
+		t.Fatal(err)
+	}
+	readyInstruction(t, db, blockedTransfer, blockedSource, blockedDestination, 100, uuid.New(), blockedDestinationAccount, blockedClearingAccount)
+	readyInstruction(t, db, fundedTransfer, fundedSource, fundedDestination, 100, uuid.New(), fundedDestinationAccount, fundedClearingAccount)
+
+	processed, err := store.SettleReadyOnce(ctx)
+	if err != nil || !processed {
+		t.Fatalf("funded instruction should settle while an older one is unfunded: processed=%t err=%v", processed, err)
+	}
+	var blockedState string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, blockedTransfer).Scan(&blockedState); err != nil {
+		t.Fatal(err)
+	}
+	var blockedJournals int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM settlement_journal WHERE transfer_id=$1`, blockedTransfer).Scan(&blockedJournals); err != nil {
+		t.Fatal(err)
+	}
+	if blockedState != "READY_FOR_SETTLEMENT" || blockedJournals != 0 {
+		t.Fatalf("unfunded instruction must remain untouched: state=%s journals=%d", blockedState, blockedJournals)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE settlement_account SET balance_minor=100 WHERE participant_id=$1`, blockedSource); err != nil {
+		t.Fatal(err)
+	}
+	processed, err = store.SettleReadyOnce(ctx)
+	if err != nil || !processed {
+		t.Fatalf("previously unfunded instruction should settle after funds arrive: processed=%t err=%v", processed, err)
+	}
+	var settledState string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM transfer_instruction WHERE transfer_id=$1`, blockedTransfer).Scan(&settledState); err != nil {
+		t.Fatal(err)
+	}
+	if settledState != "SETTLED" {
+		t.Fatalf("funded retry should settle the deferred instruction, got %s", settledState)
 	}
 }
 

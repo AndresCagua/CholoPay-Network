@@ -272,6 +272,34 @@ paths:
       responses:
         '201': {description: Creado, content: {application/json: {schema: {$ref: '#/components/schemas/Participant'}}}}
         '409': {$ref: '#/components/responses/Conflict'}
+  /internal/v1/operator/settlement-accounts/{participant_id}/funding:
+    post:
+      summary: Acreditar una posición de liquidación existente en sandbox local
+      description: Ruta de operador, deshabilitada salvo SETTLEMENT_OPERATOR_FUNDING_ENABLED=true. Requiere token OPERATOR_CONSOLE_TOKEN, clave de idempotencia y crea un journal balanceado de emisión sintética; el importe máximo por solicitud es 100000000 centavos USD.
+      security: [{serviceBearer: []}]
+      parameters:
+        - {name: participant_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 160}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_minor, currency, reason]
+              properties:
+                amount_minor: {type: integer, minimum: 1, maximum: 100000000}
+                currency: {type: string, const: USD}
+                reason: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '201': {description: Fondeo aplicado con journal balanceado, content: {application/json: {schema: {$ref: '#/components/schemas/OperatorSettlementFunding'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/OperatorSettlementFunding'}}}}
+        '400': {description: Solicitud inválida o importe fuera del tope}
+        '401': {description: Token de operador ausente o inválido}
+        '404': {description: Ruta deshabilitada o posición de liquidación inexistente}
+        '409': {description: Participante inactivo o clave reutilizada con otra solicitud}
+        '503': {description: Persistencia no disponible}
   /v1/keys/resolve:
     get:
       parameters: [{name: key, in: query, required: true, schema: {type: string}}]
@@ -343,6 +371,16 @@ components:
         reservation_id: {type: string, format: uuid}
         payer_bank_journal_id: {type: string, format: uuid}
         capture_id: {type: string, format: uuid}
+    OperatorSettlementFunding:
+      type: object
+      required: [funding_operation_id, funding_journal_id, participant_id, balance_minor, currency, status]
+      properties:
+        funding_operation_id: {type: string, format: uuid}
+        funding_journal_id: {type: string, format: uuid}
+        participant_id: {type: string, format: uuid}
+        balance_minor: {type: integer, minimum: 0}
+        currency: {type: string, const: USD}
+        status: {type: string, const: ACTIVE}
     QrSettlementEvidence:
       type: object
       required: [protocol_version, transfer_id, state, source_participant_id, source_account_id, destination_participant_id, destination_account_id, clearing_account_id, amount_minor, currency, payment_fingerprint, claim_digest, instruction_request_hash, correlation_id, evidence_hash, payer_capture, qr_kind, qr_payload_hash, qr_key_id]

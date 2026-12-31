@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/cholopay/network/internal/instruction"
@@ -53,6 +54,14 @@ type OperatorAccountRequest struct {
 	Reason              string
 }
 
+type OperatorFundingRequest struct {
+	ParticipantID  uuid.UUID
+	AmountMinor    int64
+	Currency       string
+	IdempotencyKey string
+	Reason         string
+}
+
 type OperatorAccountResult struct {
 	OperationID      uuid.UUID
 	FundingJournalID uuid.UUID
@@ -91,7 +100,10 @@ var (
 	ErrFundingIdempotencyConflict = errors.New("la clave de fondeo ya se usó con una solicitud diferente")
 	ErrInvalidFunding             = errors.New("la solicitud de fondeo es inválida")
 	ErrParticipantUnavailable     = errors.New("el participante o la red no están disponibles")
+	ErrSettlementAccountNotFound  = errors.New("la cuenta de liquidación no existe")
 )
+
+const maxOperatorFundingMinor int64 = 100000000
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
@@ -432,8 +444,97 @@ func (s *Store) CreateOperatorAccount(ctx context.Context, request OperatorAccou
 	return OperatorAccountResult{OperationID: operationID, FundingJournalID: journalID, ParticipantID: request.ParticipantID, BalanceMinor: request.OpeningBalanceMinor, Currency: request.Currency, Status: "ACTIVE"}, nil
 }
 
+func (s *Store) FundOperatorAccount(ctx context.Context, request OperatorFundingRequest) (OperatorAccountResult, error) {
+	if request.ParticipantID == uuid.Nil || request.AmountMinor <= 0 || request.AmountMinor > maxOperatorFundingMinor ||
+		request.Currency != "USD" || strings.TrimSpace(request.IdempotencyKey) == "" || len(request.IdempotencyKey) > 160 ||
+		strings.TrimSpace(request.Reason) == "" || len(request.Reason) > 256 {
+		return OperatorAccountResult{}, ErrInvalidFunding
+	}
+	requestHash := existingAccountFundingHash(request)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OperatorAccountResult{}, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, request.IdempotencyKey); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	var existing OperatorAccountResult
+	var existingHash string
+	err = tx.QueryRowContext(ctx, `SELECT operation_id,participant_id,amount_minor,currency,request_hash FROM settlement_funding_operation WHERE idempotency_key=$1`, request.IdempotencyKey).
+		Scan(&existing.OperationID, &existing.ParticipantID, &existing.BalanceMinor, &existing.Currency, &existingHash)
+	if err == nil {
+		if existingHash != requestHash || existing.ParticipantID != request.ParticipantID {
+			return OperatorAccountResult{}, ErrFundingIdempotencyConflict
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT balance_minor FROM settlement_account WHERE participant_id=$1`, request.ParticipantID).Scan(&existing.BalanceMinor); err != nil {
+			return OperatorAccountResult{}, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT journal_id FROM settlement_funding_journal WHERE operation_id=$1`, existing.OperationID).Scan(&existing.FundingJournalID); err != nil {
+			return OperatorAccountResult{}, err
+		}
+		existing.Status = "ACTIVE"
+		existing.Replayed = true
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return OperatorAccountResult{}, err
+	}
+	var participantStatus, networkStatus string
+	err = tx.QueryRowContext(ctx, `SELECT p.status,n.status FROM network_participant p JOIN payment_network n ON n.network_id=p.network_id WHERE p.participant_id=$1 FOR SHARE`, request.ParticipantID).
+		Scan(&participantStatus, &networkStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OperatorAccountResult{}, ErrInvalidFunding
+	}
+	if err != nil {
+		return OperatorAccountResult{}, err
+	}
+	if participantStatus != "ACTIVE" || networkStatus != "ACTIVE" {
+		return OperatorAccountResult{}, ErrParticipantUnavailable
+	}
+	var balanceMinor int64
+	var accountCurrency string
+	err = tx.QueryRowContext(ctx, `SELECT balance_minor,currency FROM settlement_account WHERE participant_id=$1 FOR UPDATE`, request.ParticipantID).
+		Scan(&balanceMinor, &accountCurrency)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OperatorAccountResult{}, ErrSettlementAccountNotFound
+	}
+	if err != nil {
+		return OperatorAccountResult{}, err
+	}
+	if accountCurrency != request.Currency {
+		return OperatorAccountResult{}, ErrInvalidFunding
+	}
+	operationID := uuid.New()
+	if _, err = tx.ExecContext(ctx, `UPDATE settlement_account SET balance_minor=balance_minor+$1,updated_at=CURRENT_TIMESTAMP WHERE participant_id=$2`, request.AmountMinor, request.ParticipantID); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_funding_operation(operation_id,participant_id,idempotency_key,request_hash,amount_minor,currency,reason) VALUES ($1,$2,$3,$4,$5,$6,$7)`, operationID, request.ParticipantID, request.IdempotencyKey, requestHash, request.AmountMinor, request.Currency, request.Reason); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	journalID := uuid.New()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_funding_journal(journal_id,operation_id,participant_id,amount_minor,currency,reason) VALUES ($1,$2,$3,$4,$5,$6)`, journalID, operationID, request.ParticipantID, request.AmountMinor, request.Currency, request.Reason); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settlement_funding_entry(entry_id,journal_id,account_ref,participant_id,amount_minor,direction,currency) VALUES ($1,$2,'SYNTHETIC_OPERATOR_ISSUANCE',NULL,$3,'DEBIT',$4),($5,$2,'SETTLEMENT_PARTICIPANT',$6,$3,'CREDIT',$4)`, uuid.New(), journalID, request.AmountMinor, request.Currency, uuid.New(), request.ParticipantID); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return OperatorAccountResult{}, err
+	}
+	return OperatorAccountResult{OperationID: operationID, FundingJournalID: journalID, ParticipantID: request.ParticipantID,
+		BalanceMinor: balanceMinor + request.AmountMinor, Currency: request.Currency, Status: "ACTIVE"}, nil
+}
+
 func fundingRequestHash(request OperatorAccountRequest) string {
 	value := fmt.Sprintf("%s|%d|%s|%s|%s", request.ParticipantID, request.OpeningBalanceMinor, request.Currency, request.IdempotencyKey, request.Reason)
+	hash := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(hash[:])
+}
+
+func existingAccountFundingHash(request OperatorFundingRequest) string {
+	value := fmt.Sprintf("EXISTING_ACCOUNT_FUNDING|%s|%d|%s|%s|%s", request.ParticipantID, request.AmountMinor,
+		request.Currency, request.IdempotencyKey, request.Reason)
 	hash := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(hash[:])
 }
@@ -451,12 +552,20 @@ func (s *Store) SettleReadyOnce(ctx context.Context) (bool, error) {
 	var instructionKey string
 	var amount int64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT transfer_id, idempotency_key, source_participant_id, destination_participant_id,
-		       COALESCE(destination_account_id, destination_participant_id),
-		       COALESCE(clearing_account_id, source_participant_id), amount_minor, correlation_id
-		FROM transfer_instruction
-		WHERE state='READY_FOR_SETTLEMENT'
-		ORDER BY updated_at, transfer_id
+		SELECT t.transfer_id, t.idempotency_key, t.source_participant_id, t.destination_participant_id,
+		       COALESCE(t.destination_account_id, t.destination_participant_id),
+		       COALESCE(t.clearing_account_id, t.source_participant_id), t.amount_minor, t.correlation_id
+		FROM transfer_instruction t
+		JOIN network_participant source_participant ON source_participant.participant_id=t.source_participant_id AND source_participant.status='ACTIVE'
+		JOIN payment_network source_network ON source_network.network_id=source_participant.network_id AND source_network.status='ACTIVE'
+		JOIN network_participant destination_participant ON destination_participant.participant_id=t.destination_participant_id AND destination_participant.status='ACTIVE'
+		JOIN payment_network destination_network ON destination_network.network_id=destination_participant.network_id AND destination_network.status='ACTIVE'
+		JOIN settlement_account source_position ON source_position.participant_id=t.source_participant_id AND source_position.currency=t.currency
+		JOIN settlement_account destination_position ON destination_position.participant_id=t.destination_participant_id AND destination_position.currency=t.currency
+		WHERE t.state='READY_FOR_SETTLEMENT' AND t.amount_minor>0
+		  AND t.source_participant_id<>t.destination_participant_id
+		  AND source_position.balance_minor>=t.amount_minor
+		ORDER BY t.updated_at, t.transfer_id
 		LIMIT 1`).Scan(&transferID, &instructionKey, &sourceID, &destinationID, &destinationAccountID, &clearingAccountID, &amount, &correlationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

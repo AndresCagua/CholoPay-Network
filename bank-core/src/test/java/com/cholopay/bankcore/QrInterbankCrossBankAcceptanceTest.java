@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -27,47 +29,63 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QrInterbankCrossBankAcceptanceTest {
     private static final String COSTA = "http://bank-core:8080";
     private static final String SIERRA = "http://bank-core-sierra:8080";
+    private static final String ORIENTE = "http://bank-core-oriente:8080";
     private static final String NETWORK = "http://network:8080";
     private static final long AMOUNT = 250;
     private static final UUID COSTA_QR_CLEARING_ACCOUNT_ID =
             UUID.fromString("00000000-0000-0000-0000-000000000004");
-    private static final UUID SIERRA_QR_CLEARING_ACCOUNT_ID =
-            UUID.fromString("00000000-0000-0000-0000-000000000014");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
-    @Test
-    void remoteDynamicQrSettlesCapturesAndDeliversExactlyOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"SIERRA", "ORIENTE"})
+    void remoteStaticQrSettlesCapturesAndDeliversExactlyOnce(String destinationBank) throws Exception {
         String bankToken = requiredEnv("BANK_API_TOKEN", "bank-local-test-only");
-        String sierraBankToken = requiredEnv("SIERRA_BANK_API_TOKEN", "bank-sierra-local-test-only");
+        String receiverBank;
+        String receiverBankToken;
+        UUID receiverClearingAccount;
+        String receiverDatabaseUrl;
+        if ("SIERRA".equals(destinationBank)) {
+            receiverBank = SIERRA;
+            receiverBankToken = requiredEnv("SIERRA_BANK_API_TOKEN", "bank-sierra-local-test-only");
+            receiverClearingAccount = UUID.fromString("00000000-0000-0000-0000-000000000014");
+            receiverDatabaseUrl = requiredEnv("SIERRA_DB_URL", "jdbc:postgresql://sierra-db:5432/cholopay_sierra");
+        } else if ("ORIENTE".equals(destinationBank)) {
+            receiverBank = ORIENTE;
+            receiverBankToken = requiredEnv("ORIENTE_BANK_API_TOKEN", "bank-oriente-local-test-only");
+            receiverClearingAccount = UUID.fromString("00000000-0000-0000-0000-000000000024");
+            receiverDatabaseUrl = requiredEnv("ORIENTE_DB_URL", "jdbc:postgresql://oriente-db:5432/cholopay_oriente");
+        } else {
+            throw new IllegalArgumentException("unsupported destination bank: " + destinationBank);
+        }
         String qrParticipantToken = requiredEnv("QR_NETWORK_PARTICIPANT_TOKEN", "costa-qr-participant-local-only");
 
-        JsonNode receiver = createCustomer(SIERRA, sierraBankToken, "qr-e2e-sierra-" + UUID.randomUUID());
+        JsonNode receiver = createCustomer(receiverBank, receiverBankToken,
+                "qr-e2e-" + destinationBank + "-" + UUID.randomUUID());
         String receiverToken = receiver.path("access_token").asText();
         UUID receiverAccount = UUID.fromString(receiver.path("accounts").get(0).path("account_id").asText());
         String keyValue = "qr-e2e-" + UUID.randomUUID();
-        JsonNode key = expect(request("POST", SIERRA + "/v1/keys", receiverToken, "qr-e2e-key-" + UUID.randomUUID(),
+        JsonNode key = expect(request("POST", receiverBank + "/v1/keys", receiverToken, "qr-e2e-key-" + UUID.randomUUID(),
                         Map.of("accountId", receiverAccount.toString(), "keyType", "RANDOM", "keyValue", keyValue,
                                 "accountKind", "PERSONAL")),
-                201, "create Sierra owner key");
+                201, "create " + destinationBank + " owner key");
         UUID keyId = UUID.fromString(key.path("keyId").asText());
-        String reference = "qr-e2e-" + UUID.randomUUID();
-        JsonNode dynamicQr = expect(request("POST", SIERRA + "/v1/keys/" + keyId + "/qr/dynamic", receiverToken, null,
-                        Map.of("amountMinor", AMOUNT, "reference", reference,
-                                "expiresAt", Instant.now().plusSeconds(1800).toString())),
-                201, "create Sierra dynamic QR");
-        String payload = dynamicQr.path("payload").asText();
-        assertTrue(!payload.isBlank(), "Sierra must return a dynamic QR payload");
+        JsonNode staticQr = expect(request("GET", receiverBank + "/v1/keys/" + keyId + "/qr", receiverToken, null, null),
+                200, "create remote static QR");
+        String payload = staticQr.path("payload").asText();
+        assertTrue(!payload.isBlank(), destinationBank + " must return a static QR payload");
 
         JsonNode payer = createCustomer(COSTA, bankToken, "qr-e2e-costa-" + UUID.randomUUID());
         String payerToken = payer.path("access_token").asText();
         UUID payerAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
         fundCostaPayer(payerAccount);
-        provisionCostaQrClearingAccount();
-        fundSierraQrClearingAccount();
+        requireCostaQrClearingAccount();
+        requireQrClearingAccount(receiverDatabaseUrl, receiverClearingAccount,
+                "synthetic-qr-interbank-clearing-" + destinationBank.toLowerCase(), "BANCO_" + destinationBank);
 
         String idempotencyKey = "qr-e2e-payment-" + UUID.randomUUID();
-        Map<String, Object> payment = Map.of("source_account_id", payerAccount.toString(), "payload", payload);
+        Map<String, Object> payment = Map.of("source_account_id", payerAccount.toString(), "payload", payload,
+                "amount_minor", AMOUNT);
         HttpResponse<String> firstResponse = request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey, payment);
         assertTrue(firstResponse.statusCode() == 200 || firstResponse.statusCode() == 202,
                 "Costa payment must be accepted: " + firstResponse.body());
@@ -89,15 +107,15 @@ class QrInterbankCrossBankAcceptanceTest {
             HttpResponse<String> payerBalanceResponse = request("GET",
                     COSTA + "/v1/accounts/" + payerAccount + "/balance", payerToken, null, null);
             HttpResponse<String> receiverBalanceResponse = request("GET",
-                    SIERRA + "/v1/accounts/" + receiverAccount + "/balance", receiverToken, null, null);
+                    receiverBank + "/v1/accounts/" + receiverAccount + "/balance", receiverToken, null, null);
             if (reservationResponse.statusCode() == 200 && payerBalanceResponse.statusCode() == 200
                     && receiverBalanceResponse.statusCode() == 200) {
                 JsonNode reservation = parse(reservationResponse, "Costa reservation status");
                 JsonNode payerBalance = parse(payerBalanceResponse, "Costa payer balance");
-                JsonNode receiverBalance = parse(receiverBalanceResponse, "Sierra receiver balance");
+                JsonNode receiverBalance = parse(receiverBalanceResponse, destinationBank + " receiver balance");
                 lastObserved = "reservation=" + reservation.path("status").asText()
                         + ", Costa available=" + payerBalance.path("available_balance_minor").asText()
-                        + ", Sierra available=" + receiverBalance.path("available_balance_minor").asText();
+                        + ", " + destinationBank + " available=" + receiverBalance.path("available_balance_minor").asText();
                 if ("CAPTURED".equals(reservation.path("status").asText())
                         && payerBalance.path("balance_minor").asLong(-1) == 1000 - AMOUNT
                         && payerBalance.path("available_balance_minor").asLong(-1) == 1000 - AMOUNT
@@ -109,7 +127,7 @@ class QrInterbankCrossBankAcceptanceTest {
             }
             Thread.sleep(250);
         }
-        assertTrue(completed, "cross-bank QR did not reach captured and delivered state: " + lastObserved);
+        assertTrue(completed, "cross-bank QR to " + destinationBank + " did not reach captured and delivered state: " + lastObserved);
 
         HttpResponse<String> evidenceResponse = request("GET",
                 NETWORK + "/internal/v1/settlements/" + transferId + "/evidence", qrParticipantToken, null, null);
@@ -118,9 +136,10 @@ class QrInterbankCrossBankAcceptanceTest {
         assertTrue(evidence.path("evidence_hash").asText().matches("[0-9a-f]{64}"),
                 "settlement evidence must carry its durable hash");
 
-        HttpResponse<String> consumedQr = request("POST", SIERRA + "/v1/qr/verify", null, null,
+        HttpResponse<String> reusableQr = request("POST", receiverBank + "/v1/qr/verify", null, null,
                 Map.of("payload", payload));
-        assertEquals(409, consumedQr.statusCode(), "the owner bank must consume its dynamic QR exactly once");
+        JsonNode verifiedStaticQr = expect(reusableQr, 200, "verify reusable remote static QR");
+        assertTrue(verifiedStaticQr.path("accepted").asBoolean(), "a static QR remains reusable after payment");
 
         HttpResponse<String> finalReplayResponse = request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey, payment);
         assertTrue(finalReplayResponse.statusCode() == 200 || finalReplayResponse.statusCode() == 202,
@@ -130,8 +149,8 @@ class QrInterbankCrossBankAcceptanceTest {
         Thread.sleep(500);
         assertEquals(1000 - AMOUNT, balance(COSTA, payerAccount, payerToken, "balance_minor"),
                 "replay must not debit Costa twice");
-        assertEquals(AMOUNT, balance(SIERRA, receiverAccount, receiverToken, "balance_minor"),
-                "replay must not credit Sierra twice");
+        assertEquals(AMOUNT, balance(receiverBank, receiverAccount, receiverToken, "balance_minor"),
+                "replay must not credit " + destinationBank + " twice");
     }
 
     @Test
@@ -156,8 +175,8 @@ class QrInterbankCrossBankAcceptanceTest {
         String payerToken = payer.path("access_token").asText();
         UUID payerAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
         fundCostaPayer(payerAccount);
-        provisionCostaQrClearingAccount();
-        fundSierraQrClearingAccount();
+        requireCostaQrClearingAccount();
+        requireSierraQrClearingAccount();
 
         // A successful transfer establishes a completed recovery-scheduler cycle before the expiry case.
         String warmupReference = "qr-expiry-warmup-" + UUID.randomUUID();
@@ -280,47 +299,78 @@ class QrInterbankCrossBankAcceptanceTest {
         String databaseUrl = requiredEnv("DB_URL", "jdbc:postgresql://costa-db:5432/cholopay_costa");
         String user = requiredEnv("DB_USER", "cholopay");
         String password = requiredEnv("DB_PASSWORD", "cholopay_local_only");
-        try (var connection = DriverManager.getConnection(databaseUrl, user, password);
-             var statement = connection.prepareStatement("UPDATE ledger_account SET posted_balance_minor=1000, reserved_balance_minor=0 WHERE id=? AND participant_id='BANCO_COSTA'")) {
-            statement.setObject(1, accountId);
-            assertEquals(1, statement.executeUpdate(), "isolated Costa payer account must be seeded");
+        UUID poolAccountId = UUID.fromString("00000000-0000-4000-8000-000000000025");
+        UUID transferId = UUID.randomUUID();
+        UUID journalId = UUID.randomUUID();
+        try (var connection = DriverManager.getConnection(databaseUrl, user, password)) {
+            connection.setAutoCommit(false);
+            try {
+                try (var statement = connection.prepareStatement("UPDATE ledger_account SET posted_balance_minor=posted_balance_minor-1000 "
+                        + "WHERE id=? AND participant_id='BANCO_COSTA' AND owner_ref='system:sandbox-funding-pool' "
+                        + "AND currency='USD' AND customer_id IS NULL AND posted_balance_minor-reserved_balance_minor>=1000")) {
+                    statement.setObject(1, poolAccountId);
+                    assertEquals(1, statement.executeUpdate(), "Costa sandbox funding pool must cover the acceptance fixture");
+                }
+                try (var statement = connection.prepareStatement("UPDATE ledger_account SET posted_balance_minor=posted_balance_minor+1000 "
+                        + "WHERE id=? AND participant_id='BANCO_COSTA' AND currency='USD' AND customer_id IS NOT NULL AND reserved_balance_minor=0")) {
+                    statement.setObject(1, accountId);
+                    assertEquals(1, statement.executeUpdate(), "isolated Costa payer account must be funded");
+                }
+                try (var statement = connection.prepareStatement("INSERT INTO journal(id,transaction_id,idempotency_key,correlation_id) VALUES (?,?,?,?)")) {
+                    statement.setObject(1, journalId);
+                    statement.setObject(2, transferId);
+                    statement.setString(3, "qr-e2e-funding:" + transferId);
+                    statement.setObject(4, UUID.randomUUID());
+                    statement.executeUpdate();
+                }
+                try (var statement = connection.prepareStatement("INSERT INTO journal_entry(id,journal_id,account_id,amount_minor,direction,currency) "
+                        + "VALUES (?,?,?,1000,'DEBIT','USD'), (?,?,?,1000,'CREDIT','USD')")) {
+                    statement.setObject(1, UUID.randomUUID());
+                    statement.setObject(2, journalId);
+                    statement.setObject(3, poolAccountId);
+                    statement.setObject(4, UUID.randomUUID());
+                    statement.setObject(5, journalId);
+                    statement.setObject(6, accountId);
+                    statement.executeUpdate();
+                }
+                connection.commit();
+            } catch (Exception failure) {
+                connection.rollback();
+                throw failure;
+            }
         }
     }
 
-    private static void provisionCostaQrClearingAccount() throws Exception {
+    private static void requireCostaQrClearingAccount() throws Exception {
         String databaseUrl = requiredEnv("DB_URL", "jdbc:postgresql://costa-db:5432/cholopay_costa");
+        requireQrClearingAccount(databaseUrl, COSTA_QR_CLEARING_ACCOUNT_ID,
+                "synthetic-qr-interbank-clearing-costa", "BANCO_COSTA");
+    }
+
+    private static void requireQrClearingAccount(String databaseUrl, UUID clearingAccountId,
+                                                  String ownerRef, String participant) throws Exception {
         String user = requiredEnv("DB_USER", "cholopay");
         String password = requiredEnv("DB_PASSWORD", "cholopay_local_only");
-        String sql = "INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) "
-                + "VALUES (?,'synthetic-qr-interbank-clearing-costa','USD',0,0,'BANCO_COSTA') "
-                + "ON CONFLICT (id) DO UPDATE SET posted_balance_minor=EXCLUDED.posted_balance_minor, "
-                + "reserved_balance_minor=EXCLUDED.reserved_balance_minor "
-                + "WHERE ledger_account.participant_id='BANCO_COSTA' "
-                + "AND ledger_account.owner_ref='synthetic-qr-interbank-clearing-costa' "
-                + "AND ledger_account.currency='USD' AND ledger_account.customer_id IS NULL";
+        String sql = "SELECT COUNT(*) FROM ledger_account WHERE id=? AND owner_ref=? "
+                + "AND currency='USD' AND participant_id=? AND customer_id IS NULL "
+                + "AND posted_balance_minor-reserved_balance_minor>=?";
         try (var connection = DriverManager.getConnection(databaseUrl, user, password);
              var statement = connection.prepareStatement(sql)) {
-            statement.setObject(1, COSTA_QR_CLEARING_ACCOUNT_ID);
-            assertEquals(1, statement.executeUpdate(), "isolated Costa QR clearing account must be provisioned");
+            statement.setObject(1, clearingAccountId);
+            statement.setString(2, ownerRef);
+            statement.setString(3, participant);
+            statement.setLong(4, AMOUNT);
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next() && result.getInt(1) == 1,
+                        participant + " QR clearing account must be provisioned and funded");
+            }
         }
     }
 
-    private static void fundSierraQrClearingAccount() throws Exception {
+    private static void requireSierraQrClearingAccount() throws Exception {
         String databaseUrl = requiredEnv("SIERRA_DB_URL", "jdbc:postgresql://sierra-db:5432/cholopay_sierra");
-        String user = requiredEnv("DB_USER", "cholopay");
-        String password = requiredEnv("DB_PASSWORD", "cholopay_local_only");
-        String sql = "INSERT INTO ledger_account(id,owner_ref,currency,posted_balance_minor,reserved_balance_minor,participant_id) "
-                + "VALUES (?,'synthetic-qr-interbank-clearing-sierra','USD',1000,0,'BANCO_SIERRA') "
-                + "ON CONFLICT (id) DO UPDATE SET posted_balance_minor=EXCLUDED.posted_balance_minor, "
-                + "reserved_balance_minor=EXCLUDED.reserved_balance_minor "
-                + "WHERE ledger_account.participant_id='BANCO_SIERRA' "
-                + "AND ledger_account.owner_ref='synthetic-qr-interbank-clearing-sierra' "
-                + "AND ledger_account.currency='USD' AND ledger_account.customer_id IS NULL";
-        try (var connection = DriverManager.getConnection(databaseUrl, user, password);
-             var statement = connection.prepareStatement(sql)) {
-            statement.setObject(1, SIERRA_QR_CLEARING_ACCOUNT_ID);
-            assertEquals(1, statement.executeUpdate(), "isolated Sierra QR clearing account must be provisioned and funded");
-        }
+        requireQrClearingAccount(databaseUrl, UUID.fromString("00000000-0000-0000-0000-000000000014"),
+                "synthetic-qr-interbank-clearing-sierra", "BANCO_SIERRA");
     }
 
     private static HttpResponse<String> request(String method, String url, String bearer, String idempotencyKey,

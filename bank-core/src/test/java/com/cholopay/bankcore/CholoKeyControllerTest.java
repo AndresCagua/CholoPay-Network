@@ -125,6 +125,10 @@ class CholoKeyControllerTest {
             return ownerClaimResult != null ? ownerClaimResult : new OwnerClaim(transferId, idempotencyKey, destinationParticipantId, destinationAccountId,
                     requestedKeyId, kind, payloadHash, payloadId, expiresAt, amountMinor, currency, reference, false);
         }
+        public PaymentResult payQrForCustomer(String participant, UUID participantUuid, UUID sourceNetwork, UUID customerId,
+                                              UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey) {
+            throw new UnsupportedOperationException();
+        }
         public PaymentResult payQr(String participant, UUID participantUuid, UUID sourceNetwork, String customerToken,
                                    UUID sourceAccountId, String payload, Long amountMinor, String idempotencyKey) {
             return new PaymentResult(UUID.randomUUID(), null, UUID.randomUUID(), "PENDING", amountMinor == null ? 100 : amountMinor, "USD", null);

@@ -68,6 +68,15 @@ public class JdbcPublicAccountService implements PublicAccountService {
                 accountId, participantId, tokenHash);
     }
 
+    @Override
+    public PublicBalance balance(String participantId, UUID customerId, UUID accountId) {
+        return jdbc.query("SELECT a.id, a.currency, a.posted_balance_minor, a.posted_balance_minor - a.reserved_balance_minor " +
+                        "FROM ledger_account a JOIN public_customer c ON c.id = a.customer_id " +
+                        "WHERE a.id = ? AND c.participant_id = ? AND c.id = ?",
+                rs -> rs.next() ? new PublicBalance(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3), rs.getLong(4)) : null,
+                accountId, participantId, customerId);
+    }
+
     public static final class AccountNotAccessibleException extends RuntimeException {
         public AccountNotAccessibleException() { super("la cuenta no está disponible"); }
     }

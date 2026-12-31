@@ -15,23 +15,53 @@ La aplicación no accede directamente a bases de datos ni contiene secretos. La 
 
 La UI usa fixtures sintéticos por defecto y conserva estados explícitos de carga, error y vacío. El cliente solo usa APIs HTTP participant-scoped; no accede a bases, credenciales ni secretos. Las pruebas reemplazan el transporte por un fake o usan `SyntheticObligationsClient`.
 
-## Pagos CholoKey/QR con token de cliente
+## Inicio de sesión OIDC y pagos CholoKey/QR
 
-El recorrido QR queda deshabilitado si la billetera no se compila con un origen de API. Configúralo con `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`; ese origen debe exponer `/api/v1/accounts` y `/api/v1/qr/payments` y reenviar ambas rutas a bank-core. La billetera agrega `/api` al origen configurado. No uses un endpoint ni token administrativo.
+La wallet usa `flutter_appauth` con Authorization Code y PKCE en el navegador del sistema. No contiene secreto de cliente ni ofrece campos para escribir tokens. El cliente OIDC público `wallet-mobile` debe tener PKCE S256 y el callback `dev.cholopay.wallet:/oauth2redirect`, como en el realm local P24. El access token se conserva únicamente en memoria y se envía a bank-core; el refresh token, si el proveedor lo entrega, también permanece solo en memoria. Al cerrar sesión, ambos se descartan. No se usa el ID token para las APIs bancarias.
 
-El cliente pide un bearer de cliente en la UI, carga sus cuentas desde `GET /api/v1/accounts` y permite elegir una cuenta propia. El bearer se mantiene en memoria de la pantalla. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
+Configura un emisor OIDC HTTPS y el API mediante `--dart-define=CHOLONET_OIDC_ISSUER=<issuer>` y `--dart-define=CHOLONET_WALLET_API_BASE_URL=<origen>`. Para Android Emulator, configura `http://10.0.2.2:8180/realms/cholopay-local` como emisor local; solo en el perfil local aislado agrega `--dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true`. La app limita ese permiso a `localhost`, `127.0.0.1` y `10.0.2.2`; Android permite HTTP solo en el manifiesto de debug y solo para esos hosts. No habilites HTTP para producción. Usa HTTPS fuera del entorno local aislado. El identificador y callback públicos pueden ajustarse con `CHOLONET_OIDC_CLIENT_ID` y `CHOLONET_OIDC_REDIRECT_URL`, sin secretos en el APK.
+
+Después de iniciar sesión, la wallet carga automáticamente `GET /api/v1/accounts` y permite seleccionar una cuenta propia. Si la API rechaza el access token vencido, intenta renovar la sesión con AppAuth; si no puede, solicita iniciar sesión de nuevo. Para pagar, pega un payload CholoPay QR versionado y, solo para un QR estático, ingresa el importe; el cliente llama `POST /api/v1/qr/payments` con `Idempotency-Key`. No se abre la cámara. Si el resultado es incierto, el reintento conserva cuenta, payload, importe y clave; una respuesta definitiva de rechazo permite empezar una solicitud nueva.
 
 La respuesta se valida antes de actualizar la pantalla: exige identificadores, un importe positivo, `USD` y un estado conocido. Un `COMPLETED` solo se considera pago local completado cuando incluye `journal_id`; `PENDING` y `CREDIT_PENDING` se muestran como pendientes, `UNKNOWN_PENDING_RECONCILIATION` como pendiente de conciliación y `REJECTED` como rechazo, nunca como pendiente. `SETTLED` se muestra como estado informado, sin convertirlo en una afirmación de liquidación. Ningún código HTTP se interpreta como prueba de liquidación. El cliente rechaza antes de enviar un importe suministrado no positivo. Si la respuesta es inválida o incierta, se conserva payload, cuenta, importe y la misma clave de idempotencia para reconciliar sin repetir efectos. Los QR y tokens de las pruebas son sintéticos; la billetera no accede a PostgreSQL ni incorpora un token administrativo.
 
-### Ejecutar el proxy local para Android Emulator
+### Pagos QR interbancarios en sandbox local
 
-El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose mantiene bank-core privado. Para habilitar acceso local desde el host, desde la raíz del repositorio inicia Costa con el overlay opt-in:
+El soporte interbancario está apagado en la configuración base. Para habilitarlo en el entorno sintético, desde la raíz de `CholoPay_Network` inicia los tres bancos con el overlay explícito:
 
 ```sh
-docker compose --env-file infra/config.env.template -f infra/compose.yaml -f infra/compose.wallet.yaml up -d bank-core
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml \
+  -f infra/compose.ui.yaml \
+  -f infra/compose.qr-interbank.yaml \
+  up -d --build network bank-core bank-core-sierra bank-core-oriente
 ```
 
-El overlay publica solo Costa en `127.0.0.1:8081`; no agrega puertos al stack base. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía `/api/v1/...` a `/v1/...`.
+Si el stack ya usa otro `--env-file`, conserva ese mismo archivo en los comandos. La migración `V28` crea las cuentas de compensación bancarias y les asigna `$1,000.00 USD` desde el pool sintético de cada banco con asientos balanceados; el overlay solo habilita las reservas locales y no debe usarse en producción.
+
+Antes de reiniciar `network`, revisa las instrucciones QR pendientes: el worker las reanuda y puede liquidar intentos anteriores que ya estén listos.
+
+Las posiciones de liquidación de red de Sierra y Oriente también necesitan float. Después de iniciar los servicios, emíteles `$1,000.00 USD` cada una mediante emisión sintética de operador, con una clave idempotente fija y su propio diario:
+
+```sh
+docker compose --env-file infra/config.env.template \
+  -f infra/compose.yaml \
+  -f infra/compose.ui.yaml \
+  -f infra/compose.qr-interbank.yaml \
+  --profile qr-interbank-sandbox run --rm qr-interbank-sandbox-funding
+```
+
+Ese comando es seguro de repetir con la misma configuración: no vuelve a emitir fondos ya registrados. Asegúrate de que la cuenta de origen del cliente tenga saldo, inicia el proxy como se indica abajo y usa un QR estático de otro banco con un importe explícito en USD.
+
+### Ejecutar el proxy local para Android Emulator
+
+El proxy de desarrollo está en `infra/wallet-proxy.py`. La configuración base de Compose publica bank-core de Costa en `127.0.0.1:8081` para el desarrollo local. Desde la raíz del repositorio, inicia Costa:
+
+```sh
+docker compose --env-file infra/config.env.template -f infra/compose.yaml up -d bank-core
+```
+
+El overlay opcional `infra/compose.wallet.yaml` puede añadir otro puerto de loopback mediante `COSTA_BANK_CORE_PORT`; el puerto base `8081` sigue publicado. El proxy escucha en `127.0.0.1:3000` por defecto y reenvía únicamente rutas explícitas de cliente desde `/api/v1/...` a `/v1/...`. La lista por método incluye cuentas y lecturas asociadas, verificación y pagos QR, transferencias y las rutas OIDC de cuentas y pago; rechaza rutas internas, administrativas, de propietario QR y de ciclo de reserva. No registra parámetros de consulta. Las credenciales y la autorización siguen siendo responsabilidad del banco.
 
 1. En otra terminal, desde la raíz del repositorio `CholoPay_Network`, inicia el proxy:
 
@@ -43,7 +73,10 @@ El overlay publica solo Costa en `127.0.0.1:8081`; no agrega puertos al stack ba
 2. En otra terminal, desde `mobile/wallet`, inicia la app en el emulador Android:
 
    ```sh
-   flutter run -d emulator-5554 --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000
+   flutter run -d emulator-5554 \\
+     --dart-define=CHOLONET_WALLET_API_BASE_URL=http://10.0.2.2:3000 \\
+     --dart-define=CHOLONET_OIDC_ISSUER=http://10.0.2.2:8180/realms/cholopay-local \\
+     --dart-define=CHOLONET_OIDC_ALLOW_LOCAL_HTTP=true
    ```
 
    `10.0.2.2` permite que Android Emulator llegue al host. Si tu emulador tiene otro ID, consúltalo con `flutter devices` y reemplaza `emulator-5554`. Para detener el proxy, presiona `Ctrl+C` en la primera terminal.

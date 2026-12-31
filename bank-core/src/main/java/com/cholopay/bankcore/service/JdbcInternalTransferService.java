@@ -48,11 +48,44 @@ public class JdbcInternalTransferService {
     }
 
     /** Executes an owner-bound same-bank QR payment without an inter-network outbox event. */
+    /** Executes a same-bank transfer for an OIDC-resolved customer while preserving the legacy idempotency namespace. */
+    @Transactional
+    public Journal transferForCustomerId(String participantId, UUID customerId, UUID sourceId, UUID destinationId,
+                                         long amountMinor, String currency, String idempotencyKey, UUID correlationId) {
+        if (participantId == null || participantId.isBlank() || customerId == null)
+            throw new SecurityException("la autorización del cliente no es válida");
+        if (sourceId == null || destinationId == null) throw new IllegalArgumentException("las cuentas son obligatorias");
+        if (!"USD".equals(currency)) throw new IllegalArgumentException("la moneda debe ser USD");
+        if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
+        Integer owned = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ledger_account a
+                JOIN public_customer c ON c.id = a.customer_id
+                WHERE a.id IN (?, ?) AND c.id = ? AND c.participant_id = ? AND a.participant_id = ?
+                """, Integer.class, sourceId, destinationId, customerId, participantId, participantId);
+        if (owned == null || owned != 2) throw new JdbcPublicAccountService.AccountNotAccessibleException();
+        return transfer(sourceId, destinationId, amountMinor, idempotencyKey, correlationId,
+                "public:" + participantId + ":" + customerId);
+    }
+
     @Transactional
     public Journal transferQrLocal(String participantId, String customerToken, UUID sourceId, UUID destinationId,
                                    long amountMinor, String currency, String idempotencyKey,
                                    UUID correlationId, String paymentFingerprint) {
         if (participantId == null || participantId.isBlank() || customerToken == null || customerToken.isBlank())
+            throw new SecurityException("la autorización del cliente no es válida");
+        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id = ? AND api_token_hash = ?",
+                (rs, row) -> rs.getObject("id", UUID.class), participantId,
+                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElse(null);
+        if (customerId == null) throw new SecurityException("la autorización del cliente no es válida");
+        return transferQrLocalForCustomer(participantId, customerId, sourceId, destinationId, amountMinor,
+                currency, idempotencyKey, correlationId, paymentFingerprint);
+    }
+
+    @Transactional
+    public Journal transferQrLocalForCustomer(String participantId, UUID customerId, UUID sourceId, UUID destinationId,
+                                   long amountMinor, String currency, String idempotencyKey,
+                                   UUID correlationId, String paymentFingerprint) {
+        if (participantId == null || participantId.isBlank() || customerId == null)
             throw new SecurityException("la autorización del cliente no es válida");
         if (sourceId == null || destinationId == null) throw new IllegalArgumentException("las cuentas son obligatorias");
         if (sourceId.equals(destinationId)) throw new IllegalArgumentException("el origen y el destino deben ser distintos");
@@ -61,11 +94,10 @@ public class JdbcInternalTransferService {
         if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("se requiere la clave de idempotencia");
         if (paymentFingerprint == null || !paymentFingerprint.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("la huella de pago QR no es válida");
-
-        UUID customerId = jdbc.query("SELECT id FROM public_customer WHERE participant_id = ? AND api_token_hash = ?",
-                (rs, row) -> rs.getObject("id", UUID.class), participantId,
-                JdbcPublicAccountService.hashToken(customerToken)).stream().findFirst().orElse(null);
-        if (customerId == null) throw new SecurityException("la autorización del cliente no es válida");
+        Integer ownedSource = jdbc.queryForObject("SELECT COUNT(*) FROM ledger_account a JOIN public_customer c ON c.id=a.customer_id "
+                + "WHERE a.id=? AND c.id=? AND c.participant_id=? AND a.participant_id=?", Integer.class,
+                sourceId, customerId, participantId, participantId);
+        if (ownedSource == null || ownedSource != 1) throw new SecurityException("la autorización del cliente no es válida");
 
         String requestHash = hash("qr-local-v1:" + participantId + ":" + sourceId + ":" + destinationId
                 + ":" + amountMinor + ":" + currency + ":" + paymentFingerprint);
