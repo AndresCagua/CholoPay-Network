@@ -1,8 +1,28 @@
 # Opt-in local development only. Never use this overlay for production identity.
 services:
+  keycloak-volume-init:
+    image: quay.io/keycloak/keycloak:26.4.7
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        entries=$$(ls -A /opt/keycloak/data/h2)
+        if [ -z "$$entries" ]; then
+          chown 1000:0 /opt/keycloak/data/h2
+        fi
+    volumes:
+      - keycloak-data:/opt/keycloak/data/h2
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.4.7
     command: ["start-dev", "--import-realm"]
+    depends_on:
+      keycloak-volume-init: {condition: service_completed_successfully}
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${P24_KEYCLOAK_ADMIN:?Set P24_KEYCLOAK_ADMIN for local identity administration}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${P24_KEYCLOAK_ADMIN_PASSWORD:?Set P24_KEYCLOAK_ADMIN_PASSWORD for local identity administration}

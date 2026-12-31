@@ -14,13 +14,18 @@ KC_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 OPERATOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
 cleanup() {
+  local status=$?
+  trap - EXIT
   for container in "$PROBE" "$SERVICE" "$KC" "$DB"; do
-    if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+    if docker container inspect "$container" >/dev/null 2>&1; then docker rm -fv "$container" >/dev/null; fi
   done
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then docker image rm "$IMAGE" >/dev/null; fi
+  return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if docker network ls -q | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -Fxq "$SUBNET"; then
   echo "Refusing Docker subnet already in use: $SUBNET" >&2; exit 2

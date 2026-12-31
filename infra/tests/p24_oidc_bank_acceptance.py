@@ -23,6 +23,15 @@ def need(ok, message):
         raise AssertionError(message)
 
 
+def validate_remote_replay(original, replay_status, replay):
+    transfer_id = original.get('transfer_id') if isinstance(original, dict) else None
+    need(isinstance(transfer_id, str) and bool(transfer_id.strip()), 'remote payment omitted a valid transfer ID')
+    need(replay_status in (200, 202) and replay.get('transfer_id') == transfer_id
+         and replay.get('state') in ('PENDING', 'COMPLETED'),
+         'remote same-key replay changed identity or state')
+    return transfer_id
+
+
 def access_token(username, password):
     # Repeat the reference helper's Authorization Code + S256 exchange to retain both JWTs.
     import base64, hashlib, html, http.cookiejar
@@ -96,6 +105,21 @@ def provision_settlement_participant(opener, participant_id, name, operator_toke
 
 
 def main():
+    import sys
+    if '--verify-replay-fixture' in sys.argv:
+        original={'transfer_id':'transfer-fixture'}
+        for state in ('PENDING','COMPLETED'):
+            if validate_remote_replay(original,202,{'transfer_id':'transfer-fixture','state':state}) != 'transfer-fixture':
+                raise AssertionError('same-transfer replay fixture did not preserve transfer identity')
+        for invalid in ({}, {'transfer_id':None}, {'transfer_id':'   '}):
+            try: validate_remote_replay(invalid,202,{'transfer_id':'transfer-fixture','state':'PENDING'})
+            except AssertionError: pass
+            else: raise AssertionError('invalid original transfer ID was accepted')
+        try: validate_remote_replay(original,202,{'transfer_id':'other-transfer','state':'PENDING'})
+        except AssertionError: pass
+        else: raise AssertionError('replay with changed transfer identity was accepted')
+        print('REMOTE REPLAY UNIT PASS: pending/completed allowed, original ID required, identity stable')
+        return
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     discovery=ISSUER+'/.well-known/openid-configuration'
     for _ in range(120):
@@ -252,10 +276,7 @@ def main():
     need(remote_paid.get('state') == 'PENDING', f'remote payment should be truthfully nonterminal PENDING: {remote_paid}')
     remote_replay_status, remote_replay = bank_request(opener, '/v1/wallet/qr/payments', bearer=refreshed,
         body=remote_payment_body, key=remote_payment_key)
-    need(remote_replay_status in (200, 202) and remote_replay.get('transfer_id') == remote_paid.get('transfer_id')
-         and remote_replay.get('state') == 'PENDING', f'remote same-key replay changed identity or state: HTTP {remote_replay_status} {remote_replay}')
-    transfer_id = remote_paid.get('transfer_id')
-    need(transfer_id, f'remote payment omitted transfer ID: {remote_paid}')
+    transfer_id = validate_remote_replay(remote_paid, remote_replay_status, remote_replay)
     deadline = time.monotonic() + 60
     terminal = None
     while time.monotonic() < deadline:

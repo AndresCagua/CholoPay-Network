@@ -21,30 +21,60 @@ DIRECTORY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 DIRECTORY_PARTICIPANT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 NETWORK_ADAPTER_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 OPERATOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-SUBNET="10.255.30.0/24"
+SUBNET="${P24_BANK_ACCEPTANCE_SUBNET:-10.255.30.0/24}"
 DB_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 KC_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 BANK_ADMIN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
 cleanup() {
+  local status=$?
+  trap - EXIT
   for container in "$PROBE" "$SIERRA" "$BANK" "$KC" "$NET_SERVICE" "$NET_DB" "$SIERRA_DB" "$DB"; do
-    if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+    if docker container inspect "$container" >/dev/null 2>&1; then docker rm -fv "$container" >/dev/null; fi
   done
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then docker image rm "$IMAGE" >/dev/null; fi
   if docker image inspect "$NET_IMAGE" >/dev/null 2>&1; then docker image rm "$NET_IMAGE" >/dev/null; fi
+  return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# Fail closed on subnet collision; never alter an existing Docker resource.
-if docker network ls -q | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -Fxq "$SUBNET"; then
-  echo "Refusing Docker subnet already in use: $SUBNET" >&2
-  exit 2
-fi
-if ip route show 2>/dev/null | awk '{print $1}' | grep -Eq '^10\.255\.30\.'; then
-  echo "Refusing subnet routed by host: $SUBNET" >&2
-  exit 2
-fi
+# Fail closed on subnet overlap; never alter an existing Docker resource.
+python3 - "$SUBNET" <<'PY'
+import ipaddress
+import subprocess
+import sys
+
+try:
+    selected = ipaddress.IPv4Network(sys.argv[1])
+except ValueError:
+    print('Invalid P24_BANK_ACCEPTANCE_SUBNET: expected IPv4 CIDR', file=sys.stderr)
+    sys.exit(2)
+private = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
+if not any(selected.subnet_of(ipaddress.IPv4Network(block)) for block in private):
+    print(f'Refusing non-RFC1918 Docker subnet: {selected}', file=sys.stderr)
+    sys.exit(2)
+
+network_ids = subprocess.check_output(['docker', 'network', 'ls', '-q'], text=True).split()
+if network_ids:
+    docker_subnets = subprocess.check_output(['docker', 'network', 'inspect', '--format',
+        '{{range .IPAM.Config}}{{.Subnet}} {{end}}', *network_ids], text=True).split()
+    if any(':' not in block and selected.overlaps(ipaddress.IPv4Network(block)) for block in docker_subnets):
+        print(f'Refusing Docker subnet already in use: {selected}', file=sys.stderr)
+        sys.exit(2)
+
+routes = subprocess.check_output(['ip', '-4', 'route', 'show'], text=True).splitlines()
+for line in routes:
+    fields = line.split()
+    if not fields or fields[0] == 'default':
+        continue
+    destination = fields[0] if fields[0][0].isdigit() else fields[1]
+    if selected.overlaps(ipaddress.IPv4Network(destination, strict=False)):
+        print(f'Refusing subnet routed by host: {selected}', file=sys.stderr)
+        sys.exit(2)
+PY
 
 docker network create --driver bridge --subnet "$SUBNET" "$NETWORK" >/dev/null
 docker build -t "$IMAGE" "$ROOT/bank-core"

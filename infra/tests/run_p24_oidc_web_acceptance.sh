@@ -39,6 +39,8 @@ TEST_USERNAME="p24-costa-${SUFFIX}"
 APP_PID=''
 
 cleanup() {
+  local status=$?
+  trap - EXIT
   if [[ -n "$APP_PID" ]]; then
     kill -- "-$APP_PID" 2>/dev/null || kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
@@ -46,8 +48,11 @@ cleanup() {
   if docker container inspect "$KC_CONTAINER" >/dev/null 2>&1; then docker rm -f "$KC_CONTAINER" >/dev/null; fi
   if docker image inspect "$PW_IMAGE" >/dev/null 2>&1; then docker image rm "$PW_IMAGE" >/dev/null; fi
   echo "Temporary acceptance files retained for authorized OS-temp cleanup: $TEMP_DIR" >&2
+  return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 python3 - "$ROOT/infra/oidc/realm-cholopay-local.json" "$TEMP_DIR/realm.json" "$COSTA_PORT" <<'PY'
 import json, sys

@@ -22,7 +22,8 @@ class QrOwnerPreviewClientTest {
         server.createContext("/v1/qr/owner-previews", exchange->{ calls.incrementAndGet(); exchange.sendResponseHeaders(200,-1); exchange.close(); });
         server.start();
         try {
-            String routes="{\\\""+owner+"\\\":{\\\"url\\\":\\\"http://127.0.0.1:"+server.getAddress().getPort()+"\\\",\\\"token\\\":\\\"owner-secret\\\"}}";
+            String routes="{\""+owner+"\":{\"url\":\"http://127.0.0.1:"+server.getAddress().getPort()+"\",\"token\":\"owner-secret\"}}";
+            assertNotNull(mapper.readTree(routes), "fixture must parse before testing HTTP rejection");
             var client=new QrOwnerPreviewClient(mapper,routes,Duration.ofSeconds(2),false);
             assertThrows(QrOwnerPreviewClient.PreviewUnavailableException.class,()->client.preview(owner,key,"payload"));
             assertEquals(0,calls.get());

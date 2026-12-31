@@ -103,6 +103,55 @@ class P24OidcConfigTest(unittest.TestCase):
         self.assertIn('CHOLOPAY_OIDC_ALLOW_INSECURE_LOCAL: "true"', overlay)
         self.assertIn('http://keycloak:8080/realms/cholopay-local/protocol/openid-connect/certs', overlay)
         self.assertIn('P24_KEYCLOAK_ADMIN_PASSWORD:?', overlay)
+        self.assertIn('keycloak-data:/opt/keycloak/data/h2', overlay)
+
+    def test_keycloak_volume_init_is_isolated_and_limited_to_empty_volume(self):
+        overlay = (ROOT / 'infra/compose.p24-oidc.yaml').read_text()
+        init, keycloak = overlay.split('  keycloak-volume-init:\n', 1)[1].split('  keycloak:\n', 1)
+        for setting in ('network_mode: none', 'read_only: true', 'cap_drop: [ALL]',
+                        'cap_add: [CHOWN]', 'no-new-privileges:true'):
+            self.assertIn(setting, init)
+        self.assertIn('entries=$$(ls -A /opt/keycloak/data/h2)', init)
+        self.assertIn('if [ -z "$$entries" ]; then\n          chown 1000:0 /opt/keycloak/data/h2', init)
+        self.assertNotIn('chown -R', init)
+        self.assertIn('keycloak-volume-init: {condition: service_completed_successfully}', keycloak)
+
+    def test_local_oidc_startup_includes_interbank_qr_overlay(self):
+        readme = (ROOT / 'infra/oidc/README.md').read_text()
+        self.assertIn('-f infra/compose.qr-interbank.yaml', readme)
+        overlay = (ROOT / 'infra/compose.qr-interbank.yaml').read_text()
+        base = (ROOT / 'infra/compose.yaml').read_text()
+        template = (ROOT / 'infra/config.env.template').read_text()
+        self.assertIn('CHOLOPAY_QR_OWNER_ALLOW_INSECURE_LOCAL: "true"', overlay)
+        self.assertIn('QR_OWNER_ROUTES: ${QR_OWNER_ROUTES:-}', base)
+        self.assertIn('QR_OWNER_ROUTES=', template)
+
+    def test_persisted_realm_operator_client_repair_is_documented(self):
+        readme = (ROOT / 'infra/oidc/README.md').read_text()
+        self.assertIn('realm existente', readme)
+        self.assertIn('operator-web', readme)
+        self.assertIn('actualízalo', readme.lower())
+
+    def test_qr_owner_http_rejection_fixture_is_valid_json(self):
+        source = (ROOT / 'bank-core/src/test/java/com/cholopay/bankcore/service/QrOwnerPreviewClientTest.java').read_text()
+        self.assertIn('assertNotNull(mapper.readTree(routes)', source)
+        routes_line = next(line for line in source.splitlines() if 'String routes=' in line)
+        self.assertNotIn(r'\\\"', routes_line)
+
+    def test_costa_localhost_canonicalization_is_copied_and_preserves_path(self):
+        dockerfile = (ROOT / 'web/bank-costa/Dockerfile').read_text()
+        middleware = (ROOT / 'web/bank-costa/middleware.ts').read_text()
+        self.assertIn('COPY middleware.ts ./', dockerfile)
+        self.assertIn('canonicalUrl.hostname = "localhost"', middleware)
+        self.assertIn('canonicalUrl.port = port', middleware)
+        self.assertIn('NextResponse.redirect(canonicalUrl, 307)', middleware)
+        self.assertIn('matcher: "/:path*"', middleware)
+
+    def test_oriente_and_sierra_localhost_redirects_preserve_port_and_request_uri(self):
+        for bank in ('oriente', 'sierra'):
+            nginx = (ROOT / f'web/bank-{bank}/nginx.conf').read_text()
+            self.assertIn('^127[.]0[.]0[.]1(:[0-9]+)?$', nginx)
+            self.assertIn('return 307 http://localhost$1$request_uri;', nginx)
 
 
 if __name__ == '__main__':
