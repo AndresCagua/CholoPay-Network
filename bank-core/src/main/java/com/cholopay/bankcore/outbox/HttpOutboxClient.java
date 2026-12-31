@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.net.URI;
+import java.nio.file.Path;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -22,22 +23,27 @@ public class HttpOutboxClient implements OutboxClient {
     private final HttpClient http = HttpClient.newHttpClient();
     private final String endpoint;
     private final String secret;
+    private final Path keyFile;
     private final Duration timeout;
 
     public HttpOutboxClient(@Value("${cholopay.outbox.network-url:}") String endpoint,
                             @Value("${cholopay.outbox.hmac-secret:}") String secret,
+                            @Value("${CHOLONET_HMAC_KEY_FILE:}") String keyFile,
                             @Value("${cholopay.outbox.http-timeout:2s}") Duration timeout) {
         this.endpoint = endpoint;
         this.secret = secret;
+        this.keyFile = keyFile == null || keyFile.isBlank() ? null : Path.of(keyFile);
         this.timeout = timeout;
     }
 
     @Override
     public DeliveryResult send(String serializedEnvelope) {
-        if (endpoint.isBlank() || secret.isBlank()) return DeliveryResult.AUTH_FAILURE;
+        if (endpoint.isBlank() || (keyFile == null && secret.isBlank())) return DeliveryResult.AUTH_FAILURE;
         long timestamp = Instant.now().getEpochSecond();
         String requestId = UUID.randomUUID().toString();
-        String signature = sign(timestamp, requestId, serializedEnvelope);
+        String signature;
+        try { signature = sign(timestamp, requestId, serializedEnvelope); }
+        catch (IllegalStateException e) { return DeliveryResult.AUTH_FAILURE; }
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
                     .timeout(timeout).header("Content-Type", "application/json")
@@ -62,5 +68,10 @@ public class HttpOutboxClient implements OutboxClient {
             return HexFormat.of().formatHex(mac.doFinal((timestamp + "." + requestId + "." + body).getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) { throw new IllegalStateException("no se pudo firmar la solicitud", e); }
     }
-    private String sign(long timestamp, String requestId, String body) { return sign(timestamp, requestId, body, secret); }
+    private String sign(long timestamp, String requestId, String body) {
+        String signingSecret = keyFile == null ? secret : new com.cholopay.bankcore.security.AdapterHmacKeyRing(keyFile).active();
+        return sign(timestamp, requestId, body, signingSecret);
+    }
+
+    String signatureForTest(long timestamp, String requestId, String body) { return sign(timestamp, requestId, body); }
 }

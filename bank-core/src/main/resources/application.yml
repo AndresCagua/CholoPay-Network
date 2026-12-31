@@ -9,6 +9,8 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:15433/cholopay_costa}
     username: ${DB_USER:cholopay}
     password: ${DB_PASSWORD:cholopay_local_only}
+network-adapter:
+  hmac-key-file: ${NETWORK_ADAPTER_HMAC_KEY_FILE:}
 server:
   port: ${SERVER_PORT:8081}
 cholopay:
@@ -34,6 +36,7 @@ cholopay:
     schema-version: 1.0
     network-url: ${CHOLONET_URL:}
     hmac-secret: ${CHOLONET_HMAC_SECRET:}
+    hmac-key-file: ${CHOLONET_HMAC_KEY_FILE:}
     lease-duration: ${OUTBOX_LEASE_DURATION:30s}
     max-attempts: ${OUTBOX_MAX_ATTEMPTS:5}
     base-backoff: ${OUTBOX_BASE_BACKOFF:1s}
