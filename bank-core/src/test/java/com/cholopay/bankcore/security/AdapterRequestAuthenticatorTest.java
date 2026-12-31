@@ -5,7 +5,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,7 +22,7 @@ class AdapterRequestAuthenticatorTest {
     private final long now = 1_700_000_000L;
     private final AdapterRequestReplayStore replayStore = mock(AdapterRequestReplayStore.class);
     private final AdapterRequestAuthenticator authenticator = new AdapterRequestAuthenticator(
-            "synthetic-secret", replayStore);
+            "synthetic-secret", Clock.fixed(Instant.ofEpochSecond(now), ZoneOffset.UTC), 300, replayStore);
 
     @Test
     void acceptsCurrentSignedRequest() {
@@ -54,25 +56,27 @@ class AdapterRequestAuthenticatorTest {
         Path file = directory.resolve("adapter-keys.json");
         Files.writeString(file, "{\"active\":\"synthetic-old-key\"}");
         AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator("static-fallback", file.toString(), replayStore);
-        String id = UUID.randomUUID().toString(), timestamp = Long.toString(now);
-        String oldSignature = rotating.sign(timestamp, id, "payload");
-        Files.writeString(file, "{\"active\":\"synthetic-new-key\",\"previous\":\"synthetic-old-key\"}");
-        String newSignature = rotating.sign(timestamp, id, "payload");
-        when(replayStore.consume(UUID.fromString(id), now - 300, now + 300)).thenReturn(true);
-        assertTrue(rotating.verify(timestamp, id, "payload", oldSignature));
-        String overlapId = UUID.randomUUID().toString();
-        String overlapSignature = rotating.sign(timestamp, overlapId, "payload");
-        when(replayStore.consume(UUID.fromString(overlapId), now - 300, now + 300)).thenReturn(true);
-        assertTrue(rotating.verify(timestamp, overlapId, "payload", overlapSignature));
-        Files.writeString(file, "{\"active\":\"synthetic-new-key\"}");
+        String timestamp = Long.toString(now);
         String retiredId = UUID.randomUUID().toString();
-        assertFalse(rotating.verify(timestamp, retiredId, "payload", oldSignature));
-        assertFalse(rotating.verify(timestamp, retiredId, "payload", rotating.sign(timestamp, retiredId, "payload") + "bad"));
+        String retiredSignature = rotating.sign(timestamp, retiredId, "payload");
+
+        Files.writeString(file, "{\"active\":\"synthetic-new-key\",\"previous\":\"synthetic-old-key\"}");
+        String activeId = UUID.randomUUID().toString();
+        String activeSignature = rotating.sign(timestamp, activeId, "payload");
+        when(replayStore.consume(UUID.fromString(retiredId), now - 300, now + 300)).thenReturn(true);
+        when(replayStore.consume(UUID.fromString(activeId), now - 300, now + 300)).thenReturn(true);
+        assertTrue(rotating.verify(timestamp, retiredId, "payload", retiredSignature));
+        assertTrue(rotating.verify(timestamp, activeId, "payload", activeSignature));
+
+        Files.writeString(file, "{\"active\":\"synthetic-new-key\"}");
+        assertFalse(rotating.verify(timestamp, retiredId, "payload", retiredSignature));
+        assertFalse(rotating.verify(timestamp, activeId, "payload", activeSignature + "bad"));
     }
 
     @Test
     void rejectsConfiguredMissingFileInsteadOfFallingBackToStaticSecret() {
-        AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator("synthetic-secret", directory.resolve("missing.json").toString(), replayStore);
+        AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator(
+                "synthetic-secret", directory.resolve("missing.json").toString(), replayStore);
         String id = UUID.randomUUID().toString(), timestamp = Long.toString(now);
         String staticSignature = authenticator.sign(timestamp, id, "payload");
         assertFalse(rotating.verify(timestamp, id, "payload", staticSignature));
