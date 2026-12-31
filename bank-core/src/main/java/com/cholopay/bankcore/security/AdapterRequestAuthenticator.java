@@ -18,18 +18,33 @@ public class AdapterRequestAuthenticator {
     private final String secret;
     private final Clock clock;
     private final long maxSkewSeconds;
+    private final AdapterRequestReplayStore replayStore;
 
     @Autowired
-    public AdapterRequestAuthenticator(@Value("${NETWORK_ADAPTER_SECRET:}") String secret) { this(secret, Clock.systemUTC(), 300); }
-    AdapterRequestAuthenticator(String secret, Clock clock, long maxSkewSeconds) { this.secret = secret; this.clock = clock; this.maxSkewSeconds = maxSkewSeconds; }
+    public AdapterRequestAuthenticator(@Value("${NETWORK_ADAPTER_SECRET:}") String secret,
+                                       AdapterRequestReplayStore replayStore) {
+        this(secret, Clock.systemUTC(), 300, replayStore);
+    }
+
+    AdapterRequestAuthenticator(String secret, Clock clock, long maxSkewSeconds,
+                                AdapterRequestReplayStore replayStore) {
+        this.secret = secret;
+        this.clock = clock;
+        this.maxSkewSeconds = maxSkewSeconds;
+        this.replayStore = replayStore;
+    }
 
     public boolean verify(String timestamp, String requestId, String payload, String providedSignature) {
         if (secret == null || secret.isBlank() || timestamp == null || requestId == null || providedSignature == null) return false;
         long seconds;
-        try { seconds = Long.parseLong(timestamp); UUID.fromString(requestId); } catch (RuntimeException e) { return false; }
-        if (Math.abs(Instant.now(clock).getEpochSecond() - seconds) > maxSkewSeconds) return false;
+        UUID nonce;
+        try { seconds = Long.parseLong(timestamp); nonce = UUID.fromString(requestId); }
+        catch (IllegalArgumentException e) { return false; }
+        long now = Instant.now(clock).getEpochSecond();
+        if (seconds < now - maxSkewSeconds || seconds > now + maxSkewSeconds) return false;
         String expected = sign(timestamp, requestId, payload);
-        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), providedSignature.getBytes(StandardCharsets.US_ASCII));
+        if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), providedSignature.getBytes(StandardCharsets.US_ASCII))) return false;
+        return replayStore.consume(nonce, seconds - maxSkewSeconds, seconds + maxSkewSeconds);
     }
 
     public String sign(String timestamp, String requestId, String payload) {

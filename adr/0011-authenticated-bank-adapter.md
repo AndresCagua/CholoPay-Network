@@ -14,8 +14,12 @@ El endpoint del banco receptor requiere ambos elementos:
 1. **Identidad de transporte:** el límite de despliegue es mTLS entre CholoNet y cada instancia bancaria. La emisión y rotación de certificados y los paquetes de confianza quedan como trabajo de despliegue.
 2. **Autenticación de mensajes:** cada comando local del adaptador contiene `X-CholoPay-Request-Timestamp`, `X-CholoPay-Request-Id` y `X-CholoPay-Signature`. La firma es HMAC-SHA256 sobre `timestamp + "." + request_id + "." + canonical payload`, usando un secreto por banco suministrado mediante la configuración de ejecución de Docker. El receptor rechaza firmas ausentes, malformadas, incorrectas o expiradas y recuerda los ID de solicitud durante la ventana de replay.
 
-El receptor verifica la envoltura antes de invocar la transacción local del inbox. Una entrega duplicada válida puede repetir su recibo existente, pero un ID de solicitud duplicado con un payload diferente se rechaza. Los secretos nunca aparecen en logs ni archivos del repositorio. La capa HMAC no reemplaza mTLS; protege la integridad de los mensajes y permite pruebas locales deterministas.
+El banco verifica la firma y registra el ID de solicitud en PostgreSQL antes de invocar la operación. Ese registro es compartido entre réplicas del mismo banco. Un ID ya consumido se rechaza aunque el contenido sea idéntico; si no se puede registrar, no se ejecuta la operación. Los registros se conservan hasta que concluya la ventana del timestamp firmado y se purgan en lotes.
+
+Un reintento legítimo se firma con un ID de solicitud nuevo pero conserva el `deliveryId` o la clave de idempotencia de la operación. El inbox devuelve el recibo existente sin volver a abonar. Los secretos nunca aparecen en logs ni archivos del repositorio. La capa HMAC no reemplaza mTLS; protege la integridad de los mensajes y permite pruebas locales deterministas.
 
 ## Consecuencias
+
+Actualiza primero CholoNet y cualquier otro emisor de comandos firmados para que generen un ID de solicitud nuevo por intento HTTP; actualiza el banco después. Distintas versiones de estos componentes no deben depender de que un banco actualizado admita IDs de solicitud reutilizados.
 
 El adaptador puede probarse sin proveedores externos de identidad. El despliegue de producción debe agregar validación y rotación de certificados y políticas de red. La pila Docker predeterminada usa secretos sintéticos únicamente en la configuración de pruebas y no publica el endpoint al host.

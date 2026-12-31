@@ -72,9 +72,12 @@ class QrReservationLifecycleIntegrationTest {
                         .header("X-Adapter-Signature", signature).header("Idempotency-Key", key)
                         .contentType("application/json").content(body))
                 .andExpect(status().isConflict());
+        String changedKeyRequestId = UUID.randomUUID().toString();
+        String originalKeySignature = authenticator.sign(timestamp, changedKeyRequestId,
+                QrReservationLifecycleController.canonical("CAPTURE", transfer, key, request));
         mvc.perform(post("/v1/qr/reservations/" + transfer + "/capture")
-                        .header("X-Adapter-Timestamp", timestamp).header("X-Adapter-Request-Id", requestId)
-                        .header("X-Adapter-Signature", signature).header("Idempotency-Key", "different-key")
+                        .header("X-Adapter-Timestamp", timestamp).header("X-Adapter-Request-Id", changedKeyRequestId)
+                        .header("X-Adapter-Signature", originalKeySignature).header("Idempotency-Key", "different-key")
                         .contentType("application/json").content(body))
                 .andExpect(status().isUnauthorized());
 
