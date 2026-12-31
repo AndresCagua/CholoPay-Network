@@ -1,0 +1,171 @@
+# Opt-in synthetic S3 overlay. Always use with the unchanged baseline:
+# docker compose -f infra/compose.yaml -f infra/compose.payment-security.yaml --profile payment-security ...
+services:
+  payment-security-pki:
+    image: alpine/openssl:3.3.2
+    profiles: [payment-security]
+    entrypoint: ["/bin/sh", "/pki/issue.sh"]
+    volumes:
+      - ./payment-security:/pki:ro
+      - payment-security-trust:/trust
+      - payment-security-ca-private:/ca
+      - payment-security-cholonet:/identities/cholonet
+      - payment-security-costa:/identities/bank-costa
+      - payment-security-sierra:/identities/bank-sierra
+      - payment-security-oriente:/identities/bank-oriente
+    networks: !override [payment_security_control]
+    restart: "no"
+
+  cholonet-tls:
+    image: nginx:1.28-alpine
+    profiles: [payment-security]
+    depends_on: {payment-security-pki: {condition: service_completed_successfully}}
+    volumes:
+      - ./payment-security/cholonet.conf:/etc/nginx/conf.d/default.conf:ro
+      - payment-security-trust:/trust:ro
+      - payment-security-cholonet:/identity:ro
+    networks: !override
+      network_app: {ipv4_address: 172.30.10.2}
+      cholonet_to_bank_tls: {ipv4_address: 172.30.20.2}
+    expose: ["8443"]
+
+  bank-costa-tls:
+    image: nginx:1.28-alpine
+    profiles: [payment-security]
+    depends_on: {payment-security-pki: {condition: service_completed_successfully}}
+    volumes:
+      - ./payment-security/bank-costa.conf:/etc/nginx/conf.d/default.conf:ro
+      - payment-security-trust:/trust:ro
+      - payment-security-costa:/identity:ro
+    networks: !override
+      costa_app: {ipv4_address: 172.30.11.2}
+      cholonet_to_bank_tls: {ipv4_address: 172.30.20.3}
+      costa_backend: {}
+    expose: ["8443"]
+
+  bank-sierra-tls:
+    image: nginx:1.28-alpine
+    profiles: [payment-security]
+    depends_on: {payment-security-pki: {condition: service_completed_successfully}}
+    volumes:
+      - ./payment-security/bank-sierra.conf:/etc/nginx/conf.d/default.conf:ro
+      - payment-security-trust:/trust:ro
+      - payment-security-sierra:/identity:ro
+    networks: !override
+      sierra_app: {ipv4_address: 172.30.12.2}
+      cholonet_to_bank_tls: {ipv4_address: 172.30.20.4}
+      sierra_backend: {}
+    expose: ["8443"]
+
+  bank-oriente-tls:
+    image: nginx:1.28-alpine
+    profiles: [payment-security]
+    depends_on: {payment-security-pki: {condition: service_completed_successfully}}
+    volumes:
+      - ./payment-security/bank-oriente.conf:/etc/nginx/conf.d/default.conf:ro
+      - payment-security-trust:/trust:ro
+      - payment-security-oriente:/identity:ro
+    networks: !override
+      oriente_app: {ipv4_address: 172.30.13.2}
+      cholonet_to_bank_tls: {ipv4_address: 172.30.20.5}
+      oriente_backend: {}
+    expose: ["8443"]
+
+  bank-core:
+    profiles: [payment-security]
+    environment:
+      CHOLONET_URL: http://bank-costa-tls:8081/internal/v1/inter-network/transfers
+      CHOLONET_DIRECTORY_URL: ""
+      QR_NETWORK_BASE_URL: ""
+      QR_NETWORK_PARTICIPANT_TOKEN: ""
+      QR_OWNER_ROUTES: ""
+      QR_OWNER_CLAIM_TOKEN: ""
+    networks: !override
+      costa_app: {ipv4_address: 172.30.11.3}
+      costa_backend: {}
+    ports: !reset []
+
+  bank-core-sierra:
+    profiles: [payment-security]
+    environment:
+      CHOLONET_URL: http://bank-sierra-tls:8081/internal/v1/inter-network/transfers
+      CHOLONET_DIRECTORY_URL: ""
+      QR_NETWORK_BASE_URL: ""
+      QR_NETWORK_PARTICIPANT_TOKEN: ""
+      QR_OWNER_ROUTES: ""
+      QR_OWNER_CLAIM_TOKEN: ""
+    networks: !override
+      sierra_app: {ipv4_address: 172.30.12.3}
+      sierra_backend: {}
+    ports: !reset []
+
+  bank-core-oriente:
+    profiles: [payment-security]
+    environment:
+      CHOLONET_URL: http://bank-oriente-tls:8081/internal/v1/inter-network/transfers
+      CHOLONET_DIRECTORY_URL: ""
+      QR_NETWORK_BASE_URL: ""
+      QR_NETWORK_PARTICIPANT_TOKEN: ""
+      QR_OWNER_ROUTES: ""
+      QR_OWNER_CLAIM_TOKEN: ""
+    networks: !override
+      oriente_app: {ipv4_address: 172.30.13.3}
+      oriente_backend: {}
+    ports: !reset []
+
+  network:
+    profiles: [payment-security]
+    environment:
+      BANK_RECEIVER_CREDIT_URL: http://cholonet-tls:8083/costa/internal/v1/receiver-credits
+      BANK_RECEIVER_ROUTES: 00000000-0000-4000-8000-000000000101=http://cholonet-tls:8083/costa/internal/v1/receiver-credits|local-test-only,00000000-0000-4000-8000-000000000102=http://cholonet-tls:8083/sierra/internal/v1/receiver-credits|sierra-local-test-only,00000000-0000-4000-8000-000000000103=http://cholonet-tls:8083/oriente/internal/v1/receiver-credits|oriente-local-test-only
+    networks: !override
+      network_app: {ipv4_address: 172.30.10.3}
+      network_backend: {}
+
+  # Keep application dependencies reachable without giving bank apps a shared
+  # default/internal network with CholoNet or another bank.
+  network-db:
+    networks: !override [network_backend]
+  costa-db:
+    networks: !override [costa_backend]
+  sierra-db:
+    networks: !override [sierra_backend]
+  oriente-db:
+    networks: !override [oriente_backend]
+  gateway:
+    networks: !override
+      default: {}
+      internal_services: {}
+      costa_app: {ipv4_address: 172.30.11.4}
+      sierra_app: {ipv4_address: 172.30.12.4}
+      oriente_app: {ipv4_address: 172.30.13.4}
+
+networks:
+  payment_security_control: {internal: true}
+  network_app:
+    internal: true
+    ipam: {config: [{subnet: 172.30.10.0/24}]}
+  network_backend: {internal: true}
+  cholonet_to_bank_tls:
+    internal: true
+    ipam: {config: [{subnet: 172.30.20.0/24}]}
+  costa_app:
+    internal: true
+    ipam: {config: [{subnet: 172.30.11.0/24}]}
+  costa_backend: {internal: true}
+  sierra_app:
+    internal: true
+    ipam: {config: [{subnet: 172.30.12.0/24}]}
+  sierra_backend: {internal: true}
+  oriente_app:
+    internal: true
+    ipam: {config: [{subnet: 172.30.13.0/24}]}
+  oriente_backend: {internal: true}
+
+volumes:
+  payment-security-trust:
+  payment-security-ca-private:
+  payment-security-cholonet:
+  payment-security-costa:
+  payment-security-sierra:
+  payment-security-oriente:
