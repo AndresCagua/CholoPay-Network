@@ -189,6 +189,87 @@ class QrInterbankCrossBankAcceptanceTest {
     }
 
     @Test
+    void concurrentDistinctPaymentsCannotBothSpendOneBalance() throws Exception {
+        long competingAmount = 700;
+        JsonNode payer = createCustomer(COSTA, requiredEnv("BANK_API_TOKEN", "bank-local-test-only"),
+                "qr-contention-payer-" + UUID.randomUUID());
+        String payerToken = payer.path("access_token").asText();
+        UUID payerAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        fundCostaPayer(payerAccount);
+        requireCostaQrClearingAccount();
+        requireSierraQrClearingAccount();
+        PaymentTarget first = createContentionTarget();
+        PaymentTarget second = createContentionTarget();
+
+        var ready = new CyclicBarrier(2);
+        var executor = Executors.newFixedThreadPool(2);
+        HttpResponse<String> firstResponse;
+        HttpResponse<String> secondResponse;
+        try {
+            var firstAttempt = executor.submit(() -> submitCompetingPayment(ready, payerToken, payerAccount, first, competingAmount));
+            var secondAttempt = executor.submit(() -> submitCompetingPayment(ready, payerToken, payerAccount, second, competingAmount));
+            firstResponse = firstAttempt.get(15, TimeUnit.SECONDS);
+            secondResponse = secondAttempt.get(15, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        boolean firstWon = firstResponse.statusCode() == 200 || firstResponse.statusCode() == 202;
+        var success = firstWon ? firstResponse : secondResponse;
+        var rejected = firstWon ? secondResponse : firstResponse;
+        assertTrue(success.statusCode() == 200 || success.statusCode() == 202,
+                "one payment must be accepted: " + success.statusCode());
+        JsonNode error = expect(rejected, 422, "reject second debit for insufficient funds");
+        assertEquals("insufficient_funds", error.path("code").asText());
+        assertTrue(!error.hasNonNull("transfer_id"), "the rejected payment must not return a transfer");
+
+        UUID transferId = UUID.fromString(parse(success, "accepted competing payment").path("transfer_id").asText());
+        var reservation = awaitReservationStatus(transferId, payerToken, 30_000, Set.of("CAPTURED", "RELEASED"));
+        assertEquals("CAPTURED", reservation.path("status").asText());
+        assertEquals(competingAmount, reservation.path("amount_minor").asLong(-1));
+        assertEquals("USD", reservation.path("currency").asText());
+        long remaining = 1000 - competingAmount;
+        long payerPosted = balance(COSTA, payerAccount, payerToken, "balance_minor");
+        assertEquals(remaining, payerPosted);
+        assertEquals(payerPosted, balance(COSTA, payerAccount, payerToken, "available_balance_minor"));
+
+        var winner = firstWon ? first : second;
+        var loser = firstWon ? second : first;
+        Instant deadline = Instant.now().plusSeconds(30);
+        long credited = balance(SIERRA, winner.account(), winner.token(), "balance_minor");
+        while (credited != competingAmount && Instant.now().isBefore(deadline)) {
+            Thread.sleep(250);
+            credited = balance(SIERRA, winner.account(), winner.token(), "balance_minor");
+        }
+        assertEquals(competingAmount, credited);
+        long rejectedCredit = balance(SIERRA, loser.account(), loser.token(), "balance_minor");
+        assertEquals(0, rejectedCredit);
+        assertEquals(1000, payerPosted + credited + rejectedCredit, "posted balances must conserve the payer's starting funds");
+    }
+
+    private record PaymentTarget(UUID account, String token, String payload, String paymentKey) {}
+
+    private static PaymentTarget createContentionTarget() throws Exception {
+        JsonNode customer = createCustomer(SIERRA, requiredEnv("SIERRA_BANK_API_TOKEN", "bank-sierra-local-test-only"),
+                "qr-contention-recipient-" + UUID.randomUUID());
+        String token = customer.path("access_token").asText();
+        UUID account = UUID.fromString(customer.path("accounts").get(0).path("account_id").asText());
+        String key = expect(request("POST", SIERRA + "/v1/keys", token, "qr-key-" + UUID.randomUUID(),
+                Map.of("accountId", account.toString(), "keyType", "RANDOM", "keyValue", "qr-" + UUID.randomUUID(),
+                        "accountKind", "PERSONAL")), 201, "create contention recipient key").path("keyId").asText();
+        String payload = expect(request("GET", SIERRA + "/v1/keys/" + key + "/qr", token, null, null),
+                200, "create contention recipient QR").path("payload").asText();
+        assertTrue(!payload.isBlank());
+        return new PaymentTarget(account, token, payload, "qr-contention-" + UUID.randomUUID());
+    }
+
+    private static HttpResponse<String> submitCompetingPayment(CyclicBarrier ready, String token, UUID payer,
+                                                                PaymentTarget target, long amount) throws Exception {
+        ready.await(5, TimeUnit.SECONDS);
+        return request("POST", COSTA + "/v1/qr/payments", token, target.paymentKey(),
+                Map.of("source_account_id", payer.toString(), "payload", target.payload(), "amount_minor", amount));
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "P23_QR_EXPIRY_E2E", matches = "true")
     void expiredRemoteDynamicQrReleasesOnlyAfterOwnerExpiryEvidence() throws Exception {
         long pollDelayMillis = Long.parseLong(requiredEnv("P23_QR_EXPIRY_POLL_DELAY_MS", "1000"));

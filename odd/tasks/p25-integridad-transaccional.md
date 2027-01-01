@@ -11,8 +11,8 @@ Issue: https://github.com/AndresCagua/CholoPay-Network/issues/55 · Base: `c20b3
 
 ## Tasks
 
-- **T1 · S1 · Pruebas concurrentes de replay y conflicto · verificado: banco 5/5, aceptación real Costa–Sierra y Costa–Oriente 2/2 · commit: `9bef3cd` (integración bancaria); aceptación en el siguiente commit.** La comprobación posterior a reinicio y la autorización se completan en T3 y T4.
-- **T2 · S2/S4 · Ejercitar fondos disputados e invariantes de reservas y ledger · pending · commit: —.**
+- **T1 · S1 · Pruebas concurrentes de replay y conflicto · verificado: banco 5/5, aceptación real Costa–Sierra y Costa–Oriente 2/2 · commits: `9bef3cd` (integración bancaria), `256b84d` (aceptación entre bancos).** La comprobación posterior a reinicio y la autorización se completan en T3 y T4.
+- **T2 · S2/S4 · Ejercitar fondos disputados e invariantes de reservas y ledger · verificado: un único pago capturado, rechazo 422 del otro, conservación de los saldos observados · commit: véase el corte de contención de fondos.**
 - **T3 · S3/S4 · Ejercitar pérdida de respuesta, reinicio y conciliación observable · pending · commit: —.**
 - **T4 · S5 · Consolidar controles defensivos, ejecución reproducible y verificación independiente · pending · commit: —.**
 
@@ -24,3 +24,4 @@ Issue: https://github.com/AndresCagua/CholoPay-Network/issues/55 · Base: `c20b3
 - **L4:** La suite Maven estándar de `bank-core` en contenedor sin red terminó con 103 pruebas aprobadas, 2 omitidas por configuración y 0 fallos. Este resultado no sustituye la aceptación interbancaria activada explícitamente.
 - **L5:** La aceptación en Compose aislado ejecutó los dos casos reales y falló: Costa llegó a `CAPTURED` y a un saldo disponible de 750, pero Sierra y Oriente permanecieron en 0. Se detectó una inconsistencia entre los valores sintéticos de firma de Network y los configurados en los bancos. Se alinearon únicamente en el fixture temporal y se lanzó una nueva ejecución; aún no se atribuye el fallo a la configuración hasta observar el resultado.
 - **L6:** La repetición del mismo candidato con rutas y valores sintéticos alineados salió con 2/2, cero fallos u omisiones. En cada destino los dos POST concurrentes conservaron la identidad de transferencia; se observó captura, liquidación central y un único abono. Respuestas `409 idempotency_conflict` para los cambios de importe y destinatario conservaron el saldo original y el saldo cero de la cuenta ajena. No se modificó código de los servicios. Se verificó que no quedaron contenedores, redes ni volúmenes del proyecto aislado.
+- **L7:** La aceptación dedicada de T1/T2 ejecutó 3/3 sin fallos ni omisiones. Dos pagos de 700 centavos USD con claves y destinos distintos compitieron por 1000 centavos en Costa. Uno fue capturado, el otro recibió `422 insufficient_funds`; el origen conservó 300 centavos contables y disponibles, y los destinos quedaron en 700 y 0. La suma observada permaneció en 1000 centavos; se comprobó la limpieza del proyecto aislado.
