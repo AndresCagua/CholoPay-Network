@@ -31,8 +31,13 @@ public final class AdapterHmacKeyRing {
     }
 
     private KeySet read() {
+        byte[] bytes;
         try (var input = Files.newInputStream(file)) {
-            byte[] bytes = input.readNBytes(MAX_FILE_BYTES + 1);
+            bytes = input.readNBytes(MAX_FILE_BYTES + 1);
+        } catch (IOException e) {
+            throw new KeyFileReadException("unable to read HMAC key file", e);
+        }
+        try {
             if (bytes.length > MAX_FILE_BYTES) throw new IllegalStateException("HMAC key file exceeds size limit");
             JsonNode root;
             try (var parser = JSON.createParser(bytes)) {
@@ -51,8 +56,12 @@ public final class AdapterHmacKeyRing {
             return new KeySet(activeNode.textValue(), previousNode == null ? null : previousNode.textValue());
         } catch (IOException | RuntimeException e) {
             if (e instanceof IllegalStateException state) throw state;
-            throw new IllegalStateException("unable to read HMAC key file", e);
+            throw new IllegalStateException("invalid HMAC key file", e);
         }
+    }
+
+    public static final class KeyFileReadException extends IllegalStateException {
+        public KeyFileReadException(String message, IOException cause) { super(message, cause); }
     }
 
     private record KeySet(String active, String previous) {}

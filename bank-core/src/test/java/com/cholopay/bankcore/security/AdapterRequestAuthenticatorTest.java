@@ -55,7 +55,8 @@ class AdapterRequestAuthenticatorTest {
     void reloadsActiveAndAcceptsPreviousOnlyDuringOverlap() throws Exception {
         Path file = directory.resolve("adapter-keys.json");
         Files.writeString(file, "{\"active\":\"synthetic-old-key\"}");
-        AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator("static-fallback", file.toString(), replayStore);
+        AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator(
+                "static-fallback", file.toString(), Clock.fixed(Instant.ofEpochSecond(now), ZoneOffset.UTC), 300, replayStore);
         String timestamp = Long.toString(now);
         String retiredId = UUID.randomUUID().toString();
         String retiredSignature = rotating.sign(timestamp, retiredId, "payload");

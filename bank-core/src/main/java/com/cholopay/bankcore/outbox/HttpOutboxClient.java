@@ -28,7 +28,7 @@ public class HttpOutboxClient implements OutboxClient {
 
     public HttpOutboxClient(@Value("${cholopay.outbox.network-url:}") String endpoint,
                             @Value("${cholopay.outbox.hmac-secret:}") String secret,
-                            @Value("${CHOLONET_HMAC_KEY_FILE:}") String keyFile,
+                            @Value("${cholopay.outbox.hmac-key-file:${CHOLONET_HMAC_KEY_FILE:}}") String keyFile,
                             @Value("${cholopay.outbox.http-timeout:2s}") Duration timeout) {
         this.endpoint = endpoint;
         this.secret = secret;
@@ -43,6 +43,7 @@ public class HttpOutboxClient implements OutboxClient {
         String requestId = UUID.randomUUID().toString();
         String signature;
         try { signature = sign(timestamp, requestId, serializedEnvelope); }
+        catch (com.cholopay.bankcore.security.AdapterHmacKeyRing.KeyFileReadException e) { return DeliveryResult.AMBIGUOUS_FAILURE; }
         catch (IllegalStateException e) { return DeliveryResult.AUTH_FAILURE; }
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))

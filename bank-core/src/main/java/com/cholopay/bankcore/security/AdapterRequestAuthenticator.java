@@ -28,7 +28,7 @@ public class AdapterRequestAuthenticator {
 
     @Autowired
     public AdapterRequestAuthenticator(@Value("${NETWORK_ADAPTER_SECRET:}") String secret,
-                                       @Value("${NETWORK_ADAPTER_HMAC_KEY_FILE:}") String keyFile,
+                                       @Value("${network-adapter.hmac-key-file:${NETWORK_ADAPTER_HMAC_KEY_FILE:}}") String keyFile,
                                        AdapterRequestReplayStore replayStore) {
         this(secret, keyFile, Clock.systemUTC(), DEFAULT_MAX_SKEW_SECONDS, replayStore);
     }
@@ -37,16 +37,12 @@ public class AdapterRequestAuthenticator {
         this(secret, "", Clock.systemUTC(), DEFAULT_MAX_SKEW_SECONDS, replayStore);
     }
 
-    public AdapterRequestAuthenticator(String secret, String keyFile, AdapterRequestReplayStore replayStore) {
-        this(secret, keyFile, Clock.systemUTC(), DEFAULT_MAX_SKEW_SECONDS, replayStore);
-    }
-
     AdapterRequestAuthenticator(String secret, Clock clock, long maxSkewSeconds,
                                 AdapterRequestReplayStore replayStore) {
         this(secret, "", clock, maxSkewSeconds, replayStore);
     }
 
-    private AdapterRequestAuthenticator(String secret, String keyFile, Clock clock, long maxSkewSeconds,
+    AdapterRequestAuthenticator(String secret, String keyFile, Clock clock, long maxSkewSeconds,
                                         AdapterRequestReplayStore replayStore) {
         if (maxSkewSeconds < 0) throw new IllegalArgumentException("maxSkewSeconds must not be negative");
         this.secret = secret;
