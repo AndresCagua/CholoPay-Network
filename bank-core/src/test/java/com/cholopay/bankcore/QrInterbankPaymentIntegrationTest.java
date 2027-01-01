@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -25,6 +27,10 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -95,8 +101,9 @@ class QrInterbankPaymentIntegrationTest {
         }
     }
 
-    @Test
-    void remoteQrPaymentPersistsOnePendingReservationAndReplaysItsIdentity() throws Exception {
+    @ParameterizedTest(name = "concurrent replay: {0}")
+    @ValueSource(booleans = {false, true})
+    void remoteQrPaymentPersistsOnePendingReservationAndReplaysItsIdentity(boolean concurrent) throws Exception {
         JsonNode payer = onboard("qr-interbank-payer-" + UUID.randomUUID());
         String customerToken = payer.path("access_token").asText();
         UUID sourceAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
@@ -124,17 +131,35 @@ class QrInterbankPaymentIntegrationTest {
         String idempotencyKey = "wallet-qr-interbank-" + UUID.randomUUID();
         idempotencyKeys.add(idempotencyKey);
         String internalKey = internalKey(customerToken, idempotencyKey);
-        var firstResponse = pay(customerToken, idempotencyKey, sourceAccount, payload)
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.state").value("PENDING"))
-                .andExpect(jsonPath("$.journal_id").doesNotExist())
-                .andReturn();
-        JsonNode first = mapper.readTree(firstResponse.getResponse().getContentAsString());
-        var replayResponse = pay(customerToken, idempotencyKey, sourceAccount, payload)
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.state").value("PENDING"))
-                .andReturn();
-        JsonNode replay = mapper.readTree(replayResponse.getResponse().getContentAsString());
+        Callable<JsonNode> submit = () -> {
+            var response = pay(customerToken, idempotencyKey, sourceAccount, payload)
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.state").value("PENDING"))
+                    .andExpect(jsonPath("$.journal_id").doesNotExist())
+                    .andReturn();
+            return mapper.readTree(response.getResponse().getContentAsString());
+        };
+        JsonNode first;
+        JsonNode replay;
+        if (concurrent) {
+            var barrier = new CyclicBarrier(2);
+            Callable<JsonNode> submitTogether = () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return submit.call();
+            };
+            var executor = Executors.newFixedThreadPool(2);
+            try {
+                var firstAttempt = executor.submit(submitTogether);
+                var secondAttempt = executor.submit(submitTogether);
+                first = firstAttempt.get(15, TimeUnit.SECONDS);
+                replay = secondAttempt.get(15, TimeUnit.SECONDS);
+            } finally {
+                executor.shutdownNow();
+            }
+        } else {
+            first = submit.call();
+            replay = submit.call();
+        }
 
         UUID transferId = UUID.fromString(first.path("transfer_id").asText());
         // The durable replay must remain recoverable even when the dynamic payload expires afterward.
@@ -212,6 +237,22 @@ class QrInterbankPaymentIntegrationTest {
         assertEquals(transferId, UUID.fromString(mapper.readTree(replay.getResponse().getContentAsString())
                 .path("transfer_id").asText()));
         verify(ownerPreviews).preview(DESTINATION_PARTICIPANT, keyId, payload);
+
+        mvc.perform(post("/v1/qr/payments").header("Authorization", "Bearer " + customerToken)
+                        .header("Idempotency-Key", idempotencyKey).contentType("application/json")
+                        .content(mapper.writeValueAsString(Map.of("source_account_id", sourceAccount,
+                                "payload", payload, "amount_minor", 251))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("idempotency_conflict"))
+                .andExpect(jsonPath("$.transfer_id").doesNotExist());
+        mvc.perform(get("/v1/qr/reservations/" + transferId).header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.journal_id").doesNotExist());
+        mvc.perform(get("/v1/accounts/" + sourceAccount + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.balance_minor").value(1000))
+                .andExpect(jsonPath("$.available_balance_minor").value(750));
     }
 
     @Test
