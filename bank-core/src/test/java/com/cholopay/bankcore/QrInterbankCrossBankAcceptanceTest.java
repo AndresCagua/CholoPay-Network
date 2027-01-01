@@ -20,6 +20,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -86,17 +90,27 @@ class QrInterbankCrossBankAcceptanceTest {
         String idempotencyKey = "qr-e2e-payment-" + UUID.randomUUID();
         Map<String, Object> payment = Map.of("source_account_id", payerAccount.toString(), "payload", payload,
                 "amount_minor", AMOUNT);
-        HttpResponse<String> firstResponse = request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey, payment);
-        assertTrue(firstResponse.statusCode() == 200 || firstResponse.statusCode() == 202,
-                "Costa payment must be accepted: " + firstResponse.body());
-        JsonNode first = parse(firstResponse, "Costa QR payment");
-        UUID transferId = UUID.fromString(first.path("transfer_id").asText());
-
-        HttpResponse<String> replayResponse = request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey, payment);
-        assertTrue(replayResponse.statusCode() == 200 || replayResponse.statusCode() == 202,
-                "identical replay must remain accepted: " + replayResponse.body());
-        JsonNode replay = parse(replayResponse, "Costa QR payment replay");
-        assertEquals(transferId.toString(), replay.path("transfer_id").asText(), "replay must preserve transfer identity");
+        var ready = new CyclicBarrier(2);
+        Callable<JsonNode> submit = () -> {
+            ready.await(5, TimeUnit.SECONDS);
+            HttpResponse<String> response = request("POST", COSTA + "/v1/qr/payments", payerToken,
+                    idempotencyKey, payment);
+            assertTrue(response.statusCode() == 200 || response.statusCode() == 202,
+                    "concurrent identical submission must be accepted: " + response.body());
+            return parse(response, "concurrent Costa QR payment");
+        };
+        UUID transferId;
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var firstAttempt = executor.submit(submit);
+            var secondAttempt = executor.submit(submit);
+            transferId = UUID.fromString(firstAttempt.get(15, TimeUnit.SECONDS).path("transfer_id").asText());
+            JsonNode replay = secondAttempt.get(15, TimeUnit.SECONDS);
+            assertEquals(transferId.toString(), replay.path("transfer_id").asText(),
+                    "concurrent replay must preserve transfer identity");
+        } finally {
+            executor.shutdownNow();
+        }
 
         String lastObserved = "no reservation status yet";
         boolean completed = false;
@@ -141,6 +155,25 @@ class QrInterbankCrossBankAcceptanceTest {
         JsonNode verifiedStaticQr = expect(reusableQr, 200, "verify reusable remote static QR");
         assertTrue(verifiedStaticQr.path("accepted").asBoolean(), "a static QR remains reusable after payment");
 
+        var conflict = expect(request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey,
+                        Map.of("source_account_id", payerAccount.toString(), "payload", payload, "amount_minor", AMOUNT + 1)),
+                409, "reject changed amount on the settled payment key");
+        assertEquals("idempotency_conflict", conflict.path("code").asText());
+        JsonNode unrelated = createCustomer(receiverBank, receiverBankToken, "qr-e2e-control-" + UUID.randomUUID());
+        String unrelatedToken = unrelated.path("access_token").asText();
+        UUID unrelatedAccount = UUID.fromString(unrelated.path("accounts").get(0).path("account_id").asText());
+        String unrelatedKey = expect(request("POST", receiverBank + "/v1/keys", unrelatedToken,
+                        "qr-e2e-control-key-" + UUID.randomUUID(), Map.of("accountId", unrelatedAccount.toString(),
+                                "keyType", "RANDOM", "keyValue", "qr-e2e-" + UUID.randomUUID(), "accountKind", "PERSONAL")),
+                201, "create unrelated owner key").path("keyId").asText();
+        String unrelatedPayload = expect(request("GET", receiverBank + "/v1/keys/" + unrelatedKey + "/qr",
+                unrelatedToken, null, null), 200, "create unrelated static QR").path("payload").asText();
+        assertTrue(!unrelatedPayload.isBlank(), "control account must have a valid static QR payload");
+        var recipientConflict = expect(request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey,
+                        Map.of("source_account_id", payerAccount.toString(), "payload", unrelatedPayload, "amount_minor", AMOUNT)),
+                409, "reject changed recipient on the settled payment key");
+        assertEquals("idempotency_conflict", recipientConflict.path("code").asText());
+
         HttpResponse<String> finalReplayResponse = request("POST", COSTA + "/v1/qr/payments", payerToken, idempotencyKey, payment);
         assertTrue(finalReplayResponse.statusCode() == 200 || finalReplayResponse.statusCode() == 202,
                 "post-settlement replay must remain accepted: " + finalReplayResponse.body());
@@ -151,6 +184,8 @@ class QrInterbankCrossBankAcceptanceTest {
                 "replay must not debit Costa twice");
         assertEquals(AMOUNT, balance(receiverBank, receiverAccount, receiverToken, "balance_minor"),
                 "replay must not credit " + destinationBank + " twice");
+        assertEquals(0, balance(receiverBank, unrelatedAccount, unrelatedToken, "balance_minor"),
+                "rejecting a changed recipient must not credit the unrelated account");
     }
 
     @Test
