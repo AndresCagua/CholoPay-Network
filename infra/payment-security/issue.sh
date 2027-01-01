@@ -9,10 +9,11 @@ if [ -e "$TRUST_DIR/ca.crt" ]; then
   echo 'synthetic PKI already initialized; refusing to reuse credential volumes' >&2
   exit 1
 fi
-openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
+openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
   -subj '/CN=CholoPay Synthetic S3 Root' \
   -keyout "$CA_DIR/ca.key" -out "$TRUST_DIR/ca.crt"
 : > "$CA_DIR/index.txt"
+printf 'unique_subject = no\n' > "$CA_DIR/index.txt.attr"
 printf '1000\n' > "$CA_DIR/serial"
 printf '1000\n' > "$CA_DIR/crlnumber"
 cat > "$CA_DIR/openssl.cnf" <<EOF
@@ -28,7 +29,7 @@ serial = \$dir/serial
 crlnumber = \$dir/crlnumber
 default_md = sha256
 default_days = 30
-default_crl_days = 3650
+default_crl_days = 30
 policy = policy_any
 [ policy_any ]
 commonName = supplied

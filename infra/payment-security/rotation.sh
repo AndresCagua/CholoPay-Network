@@ -56,7 +56,7 @@ generate() {
     mkdir "$stage"
     oldifs=$IFS; IFS=,
     for identity in $PROXIES; do
-      openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$identity-generation-$generation" \
+      openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$identity" \
         -keyout "$stage/$identity.key" -out "$stage/$identity.csr" >/dev/null 2>&1
       printf 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:%s\n' "$identity" > "$stage/$identity.ext"
       openssl ca -batch -config "$CA_DIR/openssl.cnf" -in "$stage/$identity.csr" \

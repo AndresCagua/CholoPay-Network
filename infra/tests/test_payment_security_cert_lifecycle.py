@@ -108,6 +108,11 @@ class RotationLifecycleTests(unittest.TestCase):
         self.assertEqual("1", (self.state / "retired").read_text().strip())
         self.assert_generation(0)
         self.assertNotEqual(self.serial(0, "alpha"), self.serial(1, "alpha"))
+        for generation in (0, 1):
+            cert = self.state / f"generation-{generation}" / "alpha.crt"
+            subject = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-subject",
+                                      "-nameopt", "RFC2253"], check=True, capture_output=True, text=True)
+            self.assertEqual(subject.stdout.strip(), "subject=CN=alpha")
 
     def test_pending_generation_is_republished_without_allocating_another(self):
         self.run_cli("init")
