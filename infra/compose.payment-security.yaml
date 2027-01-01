@@ -4,9 +4,14 @@ services:
   payment-security-pki:
     image: alpine/openssl:3.3.2
     profiles: [payment-security]
-    entrypoint: ["/bin/sh", "/pki/issue.sh"]
-    volumes:
+    entrypoint: ["/bin/sh", "-ec", 'if [ ! -s /trust/ca.crt ]; then /bin/sh /pki/issue.sh; fi; exec /bin/sh /pki/rotation.sh init']
+    volumes: &payment_security_issuer_volumes
       - ./payment-security:/pki:ro
+      - payment-security-state:/state
+      - payment-security-cholonet-ack:/acks/cholonet:ro
+      - payment-security-costa-ack:/acks/bank-costa:ro
+      - payment-security-sierra-ack:/acks/bank-sierra:ro
+      - payment-security-oriente-ack:/acks/bank-oriente:ro
       - payment-security-trust:/trust
       - payment-security-ca-private:/ca
       - payment-security-cholonet:/identities/cholonet
@@ -16,27 +21,49 @@ services:
     networks: !override [payment_security_control]
     restart: "no"
 
-  cholonet-tls:
-    image: nginx:1.28-alpine
+  payment-security-rotation:
+    image: alpine/openssl:3.3.2
     profiles: [payment-security]
+    depends_on: {payment-security-pki: {condition: service_completed_successfully}}
+    entrypoint: ["/bin/sh", "/pki/run-rotation.sh"]
+    environment:
+      PAYMENT_IDENTITIES_DIR: /identities
+      ROTATION_GRACE_SECONDS: ${ROTATION_GRACE_SECONDS:-300}
+      PAYMENT_ROTATION_POLL_SECONDS: ${PAYMENT_ROTATION_POLL_SECONDS:-60}
+      PAYMENT_ROTATION_RENEW_BEFORE_SECONDS: ${PAYMENT_ROTATION_RENEW_BEFORE_SECONDS:-604800}
+    volumes: *payment_security_issuer_volumes
+    networks: !override [payment_security_control]
+    restart: on-failure
+
+  cholonet-tls:
+    build:
+      context: ./payment-security
+    profiles: [payment-security]
+    environment:
+      PAYMENT_PROXY_ID: cholonet
     depends_on: {payment-security-pki: {condition: service_completed_successfully}}
     volumes:
       - ./payment-security/cholonet.conf:/etc/nginx/conf.d/default.conf:ro
       - payment-security-trust:/trust:ro
       - payment-security-cholonet:/identity:ro
+      - payment-security-cholonet-ack:/ack
     networks: !override
       network_app: {ipv4_address: 172.30.10.2}
       cholonet_to_bank_tls: {ipv4_address: 172.30.20.2}
     expose: ["8443"]
 
   bank-costa-tls:
-    image: nginx:1.28-alpine
+    build:
+      context: ./payment-security
     profiles: [payment-security]
+    environment:
+      PAYMENT_PROXY_ID: bank-costa
     depends_on: {payment-security-pki: {condition: service_completed_successfully}}
     volumes:
       - ./payment-security/bank-costa.conf:/etc/nginx/conf.d/default.conf:ro
       - payment-security-trust:/trust:ro
       - payment-security-costa:/identity:ro
+      - payment-security-costa-ack:/ack
     networks: !override
       costa_app: {ipv4_address: 172.30.11.2}
       cholonet_to_bank_tls: {ipv4_address: 172.30.20.3}
@@ -44,13 +71,17 @@ services:
     expose: ["8443"]
 
   bank-sierra-tls:
-    image: nginx:1.28-alpine
+    build:
+      context: ./payment-security
     profiles: [payment-security]
+    environment:
+      PAYMENT_PROXY_ID: bank-sierra
     depends_on: {payment-security-pki: {condition: service_completed_successfully}}
     volumes:
       - ./payment-security/bank-sierra.conf:/etc/nginx/conf.d/default.conf:ro
       - payment-security-trust:/trust:ro
       - payment-security-sierra:/identity:ro
+      - payment-security-sierra-ack:/ack
     networks: !override
       sierra_app: {ipv4_address: 172.30.12.2}
       cholonet_to_bank_tls: {ipv4_address: 172.30.20.4}
@@ -58,13 +89,17 @@ services:
     expose: ["8443"]
 
   bank-oriente-tls:
-    image: nginx:1.28-alpine
+    build:
+      context: ./payment-security
     profiles: [payment-security]
+    environment:
+      PAYMENT_PROXY_ID: bank-oriente
     depends_on: {payment-security-pki: {condition: service_completed_successfully}}
     volumes:
       - ./payment-security/bank-oriente.conf:/etc/nginx/conf.d/default.conf:ro
       - payment-security-trust:/trust:ro
       - payment-security-oriente:/identity:ro
+      - payment-security-oriente-ack:/ack
     networks: !override
       oriente_app: {ipv4_address: 172.30.13.2}
       cholonet_to_bank_tls: {ipv4_address: 172.30.20.5}
@@ -75,11 +110,6 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-costa-tls:8081/internal/v1/inter-network/transfers
-      CHOLONET_DIRECTORY_URL: ""
-      QR_NETWORK_BASE_URL: ""
-      QR_NETWORK_PARTICIPANT_TOKEN: ""
-      QR_OWNER_ROUTES: ""
-      QR_OWNER_CLAIM_TOKEN: ""
     networks: !override
       costa_app: {ipv4_address: 172.30.11.3}
       costa_backend: {}
@@ -89,11 +119,6 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-sierra-tls:8081/internal/v1/inter-network/transfers
-      CHOLONET_DIRECTORY_URL: ""
-      QR_NETWORK_BASE_URL: ""
-      QR_NETWORK_PARTICIPANT_TOKEN: ""
-      QR_OWNER_ROUTES: ""
-      QR_OWNER_CLAIM_TOKEN: ""
     networks: !override
       sierra_app: {ipv4_address: 172.30.12.3}
       sierra_backend: {}
@@ -103,11 +128,6 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-oriente-tls:8081/internal/v1/inter-network/transfers
-      CHOLONET_DIRECTORY_URL: ""
-      QR_NETWORK_BASE_URL: ""
-      QR_NETWORK_PARTICIPANT_TOKEN: ""
-      QR_OWNER_ROUTES: ""
-      QR_OWNER_CLAIM_TOKEN: ""
     networks: !override
       oriente_app: {ipv4_address: 172.30.13.3}
       oriente_backend: {}
@@ -117,7 +137,7 @@ services:
     profiles: [payment-security]
     environment:
       BANK_RECEIVER_CREDIT_URL: http://cholonet-tls:8083/costa/internal/v1/receiver-credits
-      BANK_RECEIVER_ROUTES: 00000000-0000-4000-8000-000000000101=http://cholonet-tls:8083/costa/internal/v1/receiver-credits|local-test-only,00000000-0000-4000-8000-000000000102=http://cholonet-tls:8083/sierra/internal/v1/receiver-credits|sierra-local-test-only,00000000-0000-4000-8000-000000000103=http://cholonet-tls:8083/oriente/internal/v1/receiver-credits|oriente-local-test-only
+      BANK_RECEIVER_ROUTES: 00000000-0000-4000-8000-000000000101=http://cholonet-tls:8083/costa/internal/v1/receiver-credits|${NETWORK_ADAPTER_SECRET:-local-test-only},00000000-0000-4000-8000-000000000102=http://cholonet-tls:8083/sierra/internal/v1/receiver-credits|${SIERRA_NETWORK_ADAPTER_SECRET:-sierra-local-test-only},00000000-0000-4000-8000-000000000103=http://cholonet-tls:8083/oriente/internal/v1/receiver-credits|${ORIENTE_NETWORK_ADAPTER_SECRET:-oriente-local-test-only}
     networks: !override
       network_app: {ipv4_address: 172.30.10.3}
       network_backend: {}
@@ -169,3 +189,8 @@ volumes:
   payment-security-costa:
   payment-security-sierra:
   payment-security-oriente:
+  payment-security-state:
+  payment-security-cholonet-ack:
+  payment-security-costa-ack:
+  payment-security-sierra-ack:
+  payment-security-oriente-ack:
