@@ -36,8 +36,7 @@ distribute() {
     volume="$IDENTITIES/$identity"
     mkdir -p "$volume"
     if [ ! -d "$volume/generation-$generation" ]; then
-      stage="$volume/.generation-$generation.tmp.$$"
-      mkdir "$stage"
+      stage=$(mktemp -d "$volume/.generation-$generation.tmp.XXXXXX")
       cp "$final/$identity.crt" "$stage/$identity.crt"
       cp "$final/$identity.key" "$stage/$identity.key"
       chmod 0444 "$stage/$identity.crt"
@@ -52,8 +51,7 @@ generate() {
   generation=$1
   final="$STATE/generation-$generation"
   if ! complete_generation "$final"; then
-    stage="$STATE/.generation-$generation.tmp.$$"
-    mkdir "$stage"
+    stage=$(mktemp -d "$STATE/.generation-$generation.tmp.XXXXXX")
     oldifs=$IFS; IFS=,
     for identity in $PROXIES; do
       openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$identity" \

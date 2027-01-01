@@ -77,11 +77,15 @@ printf '%s\\n' "$PROOF_CLIENT_SERIAL"
 """)
             for executable in (nginx, openssl, curl):
                 executable.chmod(0o755)
+            runtime_dir = root / "runtime"
+            runtime_dir.mkdir()
+            (runtime_dir / "certificate.new").symlink_to("stale-certificate")
+            (runtime_dir / "private-key.new").symlink_to("stale-private-key")
             ack_dir = root / "ack"
             env = os.environ.copy()
             env.update({
                 "PAYMENT_PROXY_ID": "cholonet", "PAYMENT_IDENTITY_DIR": str(identity),
-                "PAYMENT_ACK_DIR": str(ack_dir), "PAYMENT_RUNTIME_DIR": str(root / "runtime"),
+                "PAYMENT_ACK_DIR": str(ack_dir), "PAYMENT_RUNTIME_DIR": str(runtime_dir),
                 "PAYMENT_RETIRED_CRL": str(crl),
                 "NGINX_BIN": str(nginx), "OPENSSL_BIN": str(openssl), "CURL_BIN": str(curl),
                 "PAYMENT_POLL_SECONDS": "0", "PAYMENT_MAX_ATTEMPTS": "2" if change_crl else "1",

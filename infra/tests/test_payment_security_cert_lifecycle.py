@@ -114,6 +114,27 @@ class RotationLifecycleTests(unittest.TestCase):
                                       "-nameopt", "RFC2253"], check=True, capture_output=True, text=True)
             self.assertEqual(subject.stdout.strip(), "subject=CN=alpha")
 
+    def test_rotation_uses_unique_staging_when_a_prior_pid_path_exists(self):
+        self.run_cli("init")
+        env = {**self.env, "ROTATION_SCRIPT": str(SCRIPT)}
+        command = """
+        pid=$$
+        mkdir -p "$ROTATION_STATE/.generation-1.tmp.$pid" \
+          "$PAYMENT_IDENTITIES_DIR/alpha/.generation-1.tmp.$pid" \
+          "$PAYMENT_IDENTITIES_DIR/beta/.generation-1.tmp.$pid"
+        printf partial > "$ROTATION_STATE/.generation-1.tmp.$pid/partial.key"
+        exec /bin/sh "$ROTATION_SCRIPT" rotate
+        """
+        result = subprocess.run(["/bin/sh", "-c", command], env=env, text=True,
+                                capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.state / "generation-1" / "alpha.crt").is_file())
+        self.assertTrue((self.identities / "alpha" / "generation-1" / "alpha.key").is_file())
+        # A concurrent or interrupted process's staging path is never removed or reused.
+        self.assertTrue(any(path.is_dir() and (path / "partial.key").is_file()
+                            for path in self.state.glob(".generation-1.tmp.*")))
+        self.assertTrue(any(path.is_dir() for path in self.identities.joinpath("alpha").glob(".generation-1.tmp.*")))
+
     def test_pending_generation_is_republished_without_allocating_another(self):
         self.run_cli("init")
         self.run_cli("rotate")

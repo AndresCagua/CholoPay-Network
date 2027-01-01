@@ -75,7 +75,7 @@ class PaymentCredentialOverlayTests(unittest.TestCase):
             self.assertIsNotNone(credential_mount, f"{service_name} credential volume")
             self.assertTrue(credential_mount["read_only"], f"{service_name} credential volume")
             self.assertEqual("payment-credentials-data", credential_mount["source"])
-            if service_name.startswith("bank-core"):
+            if service_name in {"network", "bank-core", "bank-core-sierra", "bank-core-oriente"}:
                 self.assertIn("10001", service.get("group_add", []), f"{service_name} key-reader group")
 
         for service_name, baseline_service in baseline["services"].items():
@@ -91,7 +91,7 @@ class PaymentCredentialOverlayTests(unittest.TestCase):
                 self.assertEqual(expected_value, merged_environment.pop(variable), f"{service_name}.{variable}")
                 baseline_environment.pop(variable, None)
             self.assertEqual(baseline_environment, merged_environment, f"{service_name} other environment")
-            if service_name.startswith("bank-core"):
+            if service_name == "network" or service_name.startswith("bank-core"):
                 baseline_groups = baseline_copy.pop("group_add", []) or []
                 merged_groups = merged_copy.pop("group_add", []) or []
                 self.assertEqual(set(baseline_groups) | {"10001"}, set(merged_groups), f"{service_name} groups")

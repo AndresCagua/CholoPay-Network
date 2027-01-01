@@ -89,6 +89,8 @@ while :; do
       expected_server=$(serial_of "$directory/$PROXY_ID.crt") || expected_server=
       expected_client=$(serial_of "$directory/$PROXY_ID.crt") || expected_client=
       if [ -n "$expected_server" ]; then
+        # A prior process may have stopped between creating and publishing either symlink.
+        rm -f "$RUNTIME_DIR/certificate.new" "$RUNTIME_DIR/private-key.new"
         ln -s "$directory/$PROXY_ID.crt" "$RUNTIME_DIR/certificate.new"
         ln -s "$directory/$PROXY_ID.key" "$RUNTIME_DIR/private-key.new"
         mv -f "$RUNTIME_DIR/certificate.new" "$RUNTIME_DIR/certificate.pem"
