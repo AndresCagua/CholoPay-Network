@@ -2,12 +2,115 @@ package settlement
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"time"
+
 	"github.com/cholopay/network/internal/instruction"
 	"github.com/cholopay/network/internal/transfer"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"testing"
 )
+
+func TestDispatcherRecoversTransientKeyFileReadFailureButRejectsInvalidKey(t *testing.T) {
+	t.Run("transient read recovers on later dispatch", func(t *testing.T) {
+		db, store := testStore(t)
+		defer db.Close()
+		ctx := context.Background()
+		source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+		if err := store.CreateAccount(ctx, source, 500); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+			t.Fatal(err)
+		}
+		instructions := instruction.NewStore(db)
+		if _, err := instructions.Create(ctx, instruction.Instruction{TransferID: transferID, IdempotencyKey: "transient-key-file", SourceParticipantID: source, DestinationParticipantID: &receiver, AmountMinor: 100, Currency: "USD", CorrelationID: uuid.New()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range []transfer.State{transfer.Validating, transfer.FundsReserved, transfer.ReadyForSettlement} {
+			if err := instructions.Advance(ctx, transferID, state, uuid.New()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.Settle(ctx, transferID, source, receiver, 100, "transient-key-file-settlement", uuid.New()); err != nil {
+			t.Fatal(err)
+		}
+		keyPath := filepath.Join(t.TempDir(), "receiver-keys.json")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		defer server.Close()
+		dispatcher := &DeliveryDispatcher{Store: store, Client: server.Client(), ReceiverTargets: map[uuid.UUID]ReceiverTarget{receiver: {URL: server.URL, SecretFile: keyPath}}, Lease: time.Minute}
+		if handled, err := dispatcher.DispatchOnce(ctx); err != nil || !handled {
+			t.Fatalf("first dispatch: handled=%v err=%v", handled, err)
+		}
+		var state, failureCode string
+		if err := db.QueryRowContext(ctx, "SELECT state,COALESCE(failure_code,'') FROM settlement_delivery WHERE transfer_id=$1", transferID).Scan(&state, &failureCode); err != nil {
+			t.Fatal(err)
+		}
+		if state != "PENDING" || failureCode != "" {
+			t.Fatalf("transient read became terminal: state=%s failure=%s", state, failureCode)
+		}
+		if err := os.WriteFile(keyPath, []byte(`{"active":"recovered-secret"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE settlement_delivery SET next_attempt_at=CURRENT_TIMESTAMP WHERE transfer_id=$1", transferID); err != nil {
+			t.Fatal(err)
+		}
+		if handled, err := dispatcher.DispatchOnce(ctx); err != nil || !handled {
+			t.Fatalf("later dispatch: handled=%v err=%v", handled, err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT state FROM settlement_delivery WHERE transfer_id=$1", transferID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state != "APPLIED" {
+			t.Fatalf("later dispatch did not recover: state=%s", state)
+		}
+	})
+	t.Run("malformed key remains terminal", func(t *testing.T) {
+		db, store := testStore(t)
+		defer db.Close()
+		ctx := context.Background()
+		source, receiver, transferID := uuid.New(), uuid.New(), uuid.New()
+		if err := store.CreateAccount(ctx, source, 500); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAccount(ctx, receiver, 0); err != nil {
+			t.Fatal(err)
+		}
+		instructions := instruction.NewStore(db)
+		if _, err := instructions.Create(ctx, instruction.Instruction{TransferID: transferID, IdempotencyKey: "invalid-key-file", SourceParticipantID: source, DestinationParticipantID: &receiver, AmountMinor: 100, Currency: "USD", CorrelationID: uuid.New()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range []transfer.State{transfer.Validating, transfer.FundsReserved, transfer.ReadyForSettlement} {
+			if err := instructions.Advance(ctx, transferID, state, uuid.New()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.Settle(ctx, transferID, source, receiver, 100, "invalid-key-file-settlement", uuid.New()); err != nil {
+			t.Fatal(err)
+		}
+		keyPath := filepath.Join(t.TempDir(), "receiver-keys.json")
+		if err := os.WriteFile(keyPath, []byte(`{"active":7}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		defer server.Close()
+		dispatcher := &DeliveryDispatcher{Store: store, Client: server.Client(), ReceiverTargets: map[uuid.UUID]ReceiverTarget{receiver: {URL: server.URL, SecretFile: keyPath}}, Lease: time.Minute}
+		if handled, err := dispatcher.DispatchOnce(ctx); err != nil || !handled {
+			t.Fatalf("dispatch: handled=%v err=%v", handled, err)
+		}
+		var state, failureCode string
+		if err := db.QueryRowContext(ctx, "SELECT state,failure_code FROM settlement_delivery WHERE transfer_id=$1", transferID).Scan(&state, &failureCode); err != nil {
+			t.Fatal(err)
+		}
+		if state != "FAILED" || failureCode != "RECEIVER_KEY_INVALID" {
+			t.Fatalf("invalid key was not terminal: state=%s failure=%s", state, failureCode)
+		}
+	})
+}
 
 func TestHistoricalQRBindingBlocksDirectAndAutomaticDelivery(t *testing.T) {
 	db, store := testStore(t)

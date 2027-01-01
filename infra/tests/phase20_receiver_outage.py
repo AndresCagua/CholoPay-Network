@@ -67,14 +67,34 @@ def db_query(host, dbname, query, params=()):
             return cursor.fetchall()
 
 
-def wait_ready():
-    deadline = time.time() + 120
-    while time.time() < deadline:
-        status, _ = http_json("GET", f"{NETWORK_URL}/health/ready")
-        if status == 200:
-            return
+def public_balance(account_id):
+    status, body = http_json(
+        "GET", f"{SIERRA_PUBLIC_URL}/v1/accounts/{account_id}/balance", token=SIERRA_PUBLIC_TOKEN
+    )
+    assert status == 200 and body.get("account_id") == str(account_id), (status, body)
+    return body
+
+
+def network_transfer(transfer_id):
+    status, body = http_json(
+        "GET", f"{NETWORK_URL}/internal/v1/transfers/{transfer_id}", token=NETWORK_SECRET
+    )
+    assert status == 200 and body.get("TransferID", body.get("transfer_id")) == str(transfer_id), (status, body)
+    return body
+
+
+def wait_ready(service_url=NETWORK_URL):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        try:
+            status, _ = http_json("GET", f"{service_url}/health/ready")
+            if status == 200:
+                return
+        except (urllib.error.URLError, TimeoutError):
+            # Compose can start the acceptance runner before a new endpoint binds its socket.
+            pass
         time.sleep(2)
-    raise AssertionError("CholoNet no estuvo disponible dentro del tiempo límite")
+    raise AssertionError(f"{service_url} no estuvo disponible dentro del tiempo límite")
 
 
 def transfer():
@@ -90,8 +110,16 @@ def transfer():
 
 def prepare():
     wait_ready()
+    wait_ready(SIERRA_PUBLIC_URL)
     transfer_id = uuid.uuid4()
-    correlation_id = uuid.uuid4()
+    # Create a zero-balance, customer-owned control account through the bank API.
+    # Its ID is also the transfer correlation ID so later runner processes can
+    # recover the fixture identity from the read-only network transfer API.
+    status, unrelated = http_json("POST", f"{SIERRA_PUBLIC_URL}/v1/accounts", token=SIERRA_PUBLIC_TOKEN)
+    assert status == 201 and unrelated.get("account_id"), ("crear cuenta de control", status, unrelated)
+    unrelated_id = uuid.UUID(unrelated["account_id"])
+    assert unrelated.get("balance_minor") == 0 and unrelated.get("available_balance_minor") == 0, unrelated
+    correlation_id = unrelated_id
     key = PREFIX + str(uuid.uuid4())
     body = {
         "transfer_id": str(transfer_id), "idempotency_key": key,
@@ -237,6 +265,10 @@ def exhaust():
         rows = db_query("network-db", "cholopay_network", "SELECT state,failure_code,attempt_count FROM settlement_delivery WHERE transfer_id=%s", (transfer_id,))
         if rows and rows[0] == ("FAILED", "DELIVERY_DLQ", rows[0][2]):
             assert rows[0][2] >= 5
+            transfer_status = network_transfer(transfer_id)
+            status = transfer_status.get("State", transfer_status.get("state"))
+            assert status == "CREDIT_PENDING", ("transferencia durante outage debe permanecer pendiente, no completada", transfer_status)
+            print(f"PHASE20 OFFLINE STATUS PASS: transfer_id={transfer_id} status={status} receiver=offline effect=not_confirmed")
             print(f"PHASE20 DLQ PASS: transfer_id={transfer_id} state={rows[0][0]} failure_code={rows[0][1]} attempts={rows[0][2]}")
             return
         time.sleep(2)
@@ -244,6 +276,8 @@ def exhaust():
 
 
 def replay():
+    # Replay consumes the only post-DLQ attempt; start alone does not mean ready.
+    wait_ready(SIERRA_PUBLIC_URL)
     transfer_id, _ = transfer()
     delivery_id, event_id, state, attempts = db_query("network-db", "cholopay_network", "SELECT delivery_id,event_id,state,attempt_count FROM settlement_delivery WHERE transfer_id=%s", (transfer_id,))[0]
     status, body = http_json("POST", f"{NETWORK_URL}/internal/v1/settlement-deliveries/{delivery_id}/replay", token=OPERATOR_TOKEN)
@@ -320,6 +354,10 @@ def public_receiver_evidence(transfer_id):
     )
     assert status == 200 and balance.get("account_id") == str(DESTINATION), (status, balance)
     assert balance.get("balance_minor", 0) >= 125, balance
+    transfer_status = network_transfer(transfer_id)
+    unrelated_id = uuid.UUID(transfer_status.get("CorrelationID", transfer_status.get("correlation_id")))
+    unrelated_balance = public_balance(unrelated_id)
+    assert unrelated_balance.get("balance_minor") == 0 and unrelated_balance.get("available_balance_minor") == 0, unrelated_balance
 
     def read_all_journals():
         pages = []
@@ -360,6 +398,7 @@ def public_receiver_evidence(transfer_id):
     assert "journal_id,transaction_id,idempotency_key" in csv_page
     assert str(transfer_id) in csv_page
     print(f"PHASE20 PUBLIC RECEIVER PASS: transfer_id={transfer_id} account_id={DESTINATION} journal_entries=1 credit=125 balance_matches_public_credits=true pagination_stable=true bounded_csv_export=true")
+    print(f"PHASE20 UNRELATED ACCOUNT PASS: account_id={unrelated_id} balance=0 available=0 unchanged_from_created_fixture=true")
 
 
 def complete():
@@ -401,6 +440,23 @@ def complete():
                 (transfer_id,),
             )[0]
             assert settlement_totals == (2, 125, 125), settlement_totals
+            receipt_rows = db_query(
+                "sierra-db", "cholopay_sierra",
+                "SELECT account_id, direction, amount_minor, currency FROM journal_entry WHERE journal_id=%s",
+                (inbox_row[0][2],),
+            )
+            assert len(receipt_rows) == 2 and set(receipt_rows) == {
+                (CLEARING, "DEBIT", 125, "USD"), (DESTINATION, "CREDIT", 125, "USD"),
+            }, receipt_rows
+            settlement_rows = db_query(
+                "network-db", "cholopay_network",
+                "SELECT participant_id, direction, amount_minor, currency FROM settlement_entry "
+                "WHERE journal_id=(SELECT journal_id FROM settlement_journal WHERE transfer_id=%s)",
+                (transfer_id,),
+            )
+            assert len(settlement_rows) == 2 and set(settlement_rows) == {
+                (COSTA, "DEBIT", 125, "USD"), (SIERRA, "CREDIT", 125, "USD"),
+            }, settlement_rows
             receiver_balances = db_query(
                 "sierra-db", "cholopay_sierra",
                 "SELECT id, posted_balance_minor-reserved_balance_minor FROM ledger_account WHERE id IN (%s,%s)",

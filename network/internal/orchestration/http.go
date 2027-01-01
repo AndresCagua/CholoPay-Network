@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cholopay/network/internal/adapterauth"
 	"github.com/cholopay/network/internal/instruction"
 	"github.com/cholopay/network/internal/message"
 	"github.com/cholopay/network/internal/routing"
@@ -18,8 +19,9 @@ import (
 )
 
 type Handler struct {
-	service    *Service
-	hmacSecret string
+	service     *Service
+	hmacSecret  string
+	hmacKeyFile string
 }
 
 // NewHandler keeps construction small for callers; an empty secret deliberately rejects every request.
@@ -30,6 +32,10 @@ func NewHandler(service *Service, secret ...string) *Handler {
 	}
 	return &Handler{service: service, hmacSecret: configured}
 }
+func NewHandlerWithHMACKeyFile(service *Service, secret, keyFile string) *Handler {
+	return &Handler{service: service, hmacSecret: secret, hmacKeyFile: keyFile}
+}
+
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/v1/inter-network/transfers", h.intake)
 }
@@ -151,9 +157,6 @@ func validate(request intakeRequest) error {
 	return nil
 }
 func (h *Handler) validSignature(r *http.Request, body []byte) bool {
-	if h.hmacSecret == "" {
-		return false
-	}
 	ts, err := strconv.ParseInt(r.Header.Get("X-CholoPay-Timestamp"), 10, 64)
 	if err != nil || time.Since(time.Unix(ts, 0)) > 5*time.Minute || time.Until(time.Unix(ts, 0)) > 5*time.Minute {
 		return false
@@ -166,7 +169,17 @@ func (h *Handler) validSignature(r *http.Request, body []byte) bool {
 	if err != nil {
 		return false
 	}
-	mac := hmac.New(sha256.New, []byte(h.hmacSecret))
-	_, _ = mac.Write([]byte(strconv.FormatInt(ts, 10) + "." + requestID + "." + string(body)))
-	return hmac.Equal(provided, mac.Sum(nil))
+	keys, err := adapterauth.Load(h.hmacKeyFile, h.hmacSecret)
+	if err != nil {
+		return false
+	}
+	message := []byte(strconv.FormatInt(ts, 10) + "." + requestID + "." + string(body))
+	for _, key := range append([][]byte{keys.Active}, keys.Previous...) {
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write(message)
+		if hmac.Equal(provided, mac.Sum(nil)) {
+			return true
+		}
+	}
+	return false
 }
