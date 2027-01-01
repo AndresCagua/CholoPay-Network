@@ -440,6 +440,23 @@ def complete():
                 (transfer_id,),
             )[0]
             assert settlement_totals == (2, 125, 125), settlement_totals
+            receipt_rows = db_query(
+                "sierra-db", "cholopay_sierra",
+                "SELECT account_id, direction, amount_minor, currency FROM journal_entry WHERE journal_id=%s",
+                (inbox_row[0][2],),
+            )
+            assert len(receipt_rows) == 2 and set(receipt_rows) == {
+                (CLEARING, "DEBIT", 125, "USD"), (DESTINATION, "CREDIT", 125, "USD"),
+            }, receipt_rows
+            settlement_rows = db_query(
+                "network-db", "cholopay_network",
+                "SELECT participant_id, direction, amount_minor, currency FROM settlement_entry "
+                "WHERE journal_id=(SELECT journal_id FROM settlement_journal WHERE transfer_id=%s)",
+                (transfer_id,),
+            )
+            assert len(settlement_rows) == 2 and set(settlement_rows) == {
+                (COSTA, "DEBIT", 125, "USD"), (SIERRA, "CREDIT", 125, "USD"),
+            }, settlement_rows
             receiver_balances = db_query(
                 "sierra-db", "cholopay_sierra",
                 "SELECT id, posted_balance_minor-reserved_balance_minor FROM ledger_account WHERE id IN (%s,%s)",

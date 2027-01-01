@@ -291,6 +291,19 @@ def probe_cholonet_client(path: Path, project: str, generation: int, bank: str, 
         raise RuntimeError(f"generation-{generation} CholoNet client probe against {bank} failed ({result.returncode}): {result.stderr.strip()}")
 
 
+def verify_bank_requires_client_certificate(path: Path, project: str, bank: str) -> None:
+    result = compose_file(path, project, "exec", "-T", "cholonet-tls", "curl",
+                          "--silent", "--show-error", "--max-time", "5",
+                          "--cacert", "/trust/ca.crt",
+                          "--connect-to", f"bank-{bank}:8443:bank-{bank}-tls:8443",
+                          "--write-out", "\n%{http_code}",
+                          f"https://bank-{bank}:8443/internal/v1/receiver-credits", timeout=15)
+    body, _, status = result.stdout.rpartition("\n")
+    if result.returncode or status != "400" or "No required SSL certificate was sent" not in body:
+        raise RuntimeError(f"bank-{bank} did not explicitly reject the missing client certificate "
+                           f"(curl {result.returncode}, HTTP {status}): {result.stderr.strip()}")
+
+
 def verify_retired_server_certificate(path: Path, project: str) -> None:
     # The coordinator sees only public certificate/CRL files; actual CRL
     # distribution and proxy reload remain exercised by the running watchers.
@@ -353,6 +366,8 @@ def runtime() -> None:
             if stop.returncode:
                 raise RuntimeError(f"coordinator scheduler stop failed: {stop.stderr.strip()}")
             verify_routes(path, project)
+            for bank in BANKS:
+                verify_bank_requires_client_certificate(path, project, bank)
             state_before = coordinator_output(path, project, "-ec", "cat /state/current /state/retired")
 
             rotate = coordinator_run(path, project, "/pki/rotation.sh", "rotate")
@@ -398,7 +413,8 @@ def runtime() -> None:
                               "generation0_ack": ack0, "generation1_ack": ack1,
                               "published_at": published, "retired_early": retired_early,
                               "old_generation_retained_early": retained_old,
-                              "retired_after_grace": retired_after}, indent=2))
+                              "retired_after_grace": retired_after,
+                              "missing_client_certificate_rejected": BANKS}, indent=2))
         except (RuntimeError, subprocess.TimeoutExpired):
             if path is not None:
                 states = compose_file(path, project, "ps", "-a", timeout=20)
