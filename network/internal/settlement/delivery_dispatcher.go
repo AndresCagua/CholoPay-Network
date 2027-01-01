@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -109,6 +110,10 @@ func (d *DeliveryDispatcher) DispatchOnce(ctx context.Context) (bool, error) {
 	p := ReceiverCreditPayload{delivery.DeliveryID, delivery.EventID, delivery.TransferID, delivery.DestinationAccountID, delivery.ClearingAccountID, delivery.AmountMinor}
 	keys, err := adapterauth.Load(target.SecretFile, target.Secret)
 	if err != nil {
+		var pathErr *os.PathError
+		if target.SecretFile != "" && errors.As(err, &pathErr) {
+			return true, d.recordRetry(ctx, delivery, owner, err.Error())
+		}
 		return true, d.recordFailure(ctx, delivery, owner, "RECEIVER_KEY_INVALID", err.Error())
 	}
 	req, err := SignedReceiverRequest(http.MethodPost, target.URL, string(keys.Active), p, d.Now())
