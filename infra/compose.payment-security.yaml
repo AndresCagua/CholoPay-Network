@@ -110,6 +110,7 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-costa-tls:8081/internal/v1/inter-network/transfers
+      RECEIVER_CREDIT_PROXY_SOURCE_ADDRESS: 172.30.11.2
     networks: !override
       costa_app: {ipv4_address: 172.30.11.3}
       costa_backend: {}
@@ -119,6 +120,7 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-sierra-tls:8081/internal/v1/inter-network/transfers
+      RECEIVER_CREDIT_PROXY_SOURCE_ADDRESS: 172.30.12.2
     networks: !override
       sierra_app: {ipv4_address: 172.30.12.3}
       sierra_backend: {}
@@ -128,6 +130,7 @@ services:
     profiles: [payment-security]
     environment:
       CHOLONET_URL: http://bank-oriente-tls:8081/internal/v1/inter-network/transfers
+      RECEIVER_CREDIT_PROXY_SOURCE_ADDRESS: 172.30.13.2
     networks: !override
       oriente_app: {ipv4_address: 172.30.13.3}
       oriente_backend: {}

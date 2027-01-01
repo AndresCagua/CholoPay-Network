@@ -83,6 +83,8 @@ public class AdapterRequestAuthenticator {
         List<String> keys;
         try {
             keys = keyRing == null ? List.of(secret) : keyRing.verificationKeys();
+        } catch (AdapterHmacKeyRing.KeyFileReadException e) {
+            throw e;
         } catch (IllegalStateException e) {
             return false;
         }

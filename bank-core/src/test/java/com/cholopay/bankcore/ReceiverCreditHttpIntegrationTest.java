@@ -25,7 +25,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Tag("integration")
 @SpringBootTest
 @AutoConfigureMockMvc
-@TestPropertySource(properties = {"BANK_API_TOKEN=test-token", "cholopay.participant-id=BANCO_COSTA", "PARTICIPANT_ID=BANCO_COSTA", "PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101", "NETWORK_ADAPTER_SECRET=synthetic-adapter-secret"})
+@TestPropertySource(properties = {"BANK_API_TOKEN=test-token", "cholopay.participant-id=BANCO_COSTA", "PARTICIPANT_ID=BANCO_COSTA", "PARTICIPANT_UUID=00000000-0000-4000-8000-000000000101", "NETWORK_ADAPTER_SECRET=synthetic-adapter-secret", "receiver-credit.proxy-source-address=127.0.0.1"})
 class ReceiverCreditHttpIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
@@ -58,14 +58,14 @@ class ReceiverCreditHttpIntegrationTest {
         String json = "{\"deliveryId\":\"" + delivery + "\",\"eventId\":\"" + event + "\",\"transferId\":\"" + transfer + "\",\"destinationAccountId\":\"" + destination + "\",\"clearingAccountId\":\"" + clearing + "\",\"amountMinor\":100}";
         String firstSignature = authenticator.sign(timestamp, firstRequestId.toString(), payload);
 
-        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", firstRequestId).header("X-CholoPay-Signature", firstSignature).contentType("application/json").content(json))
+        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", firstRequestId).header("X-CholoPay-Signature", firstSignature).header("X-Transport-Peer", "cholonet").contentType("application/json").content(json))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deliveryId").value(delivery.toString()));
-        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", firstRequestId).header("X-CholoPay-Signature", firstSignature).contentType("application/json").content(json))
+        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", firstRequestId).header("X-CholoPay-Signature", firstSignature).header("X-Transport-Peer", "cholonet").contentType("application/json").content(json))
                 .andExpect(status().isUnauthorized());
 
         UUID retryRequestId = UUID.randomUUID();
-        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", retryRequestId).header("X-CholoPay-Signature", authenticator.sign(timestamp, retryRequestId.toString(), payload)).contentType("application/json").content(json))
+        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", retryRequestId).header("X-CholoPay-Signature", authenticator.sign(timestamp, retryRequestId.toString(), payload)).header("X-Transport-Peer", "cholonet").contentType("application/json").content(json))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deliveryId").value(delivery.toString()));
 
@@ -76,12 +76,31 @@ class ReceiverCreditHttpIntegrationTest {
     }
 
     @Test
+    void rejectsForgedProxyHeaderFromGatewayAddressWithoutApplyingCredit() throws Exception {
+        UUID delivery = UUID.randomUUID(), event = UUID.randomUUID(), transfer = UUID.randomUUID(), requestId = UUID.randomUUID();
+        ReceiverCreditController.ReceiverCreditRequest request = new ReceiverCreditController.ReceiverCreditRequest(delivery, event, transfer, destination, clearing, 100);
+        String payload = ReceiverCreditController.canonical(request), timestamp = Long.toString(Instant.now().getEpochSecond());
+        String json = "{\"deliveryId\":\"" + delivery + "\",\"eventId\":\"" + event + "\",\"transferId\":\"" + transfer + "\",\"destinationAccountId\":\"" + destination + "\",\"clearingAccountId\":\"" + clearing + "\",\"amountMinor\":100}";
+
+        mvc.perform(post("/internal/v1/receiver-credits")
+                        .with(req -> { req.setRemoteAddr("127.0.0.2"); return req; })
+                        .header("X-CholoPay-Request-Timestamp", timestamp)
+                        .header("X-CholoPay-Request-Id", requestId)
+                        .header("X-CholoPay-Signature", authenticator.sign(timestamp, requestId.toString(), payload))
+                        .header("X-Transport-Peer", "cholonet")
+                        .contentType("application/json").content(json))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/v1/accounts/" + destination + "/balance").header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.balance_minor").value(0));
+    }
+
+    @Test
     void acceptsSignedCommandAndRejectsTamperedPayload() throws Exception {
         UUID delivery = UUID.randomUUID(), event = UUID.randomUUID(), transfer = UUID.randomUUID(), requestId = UUID.randomUUID();
         ReceiverCreditController.ReceiverCreditRequest request = new ReceiverCreditController.ReceiverCreditRequest(delivery, event, transfer, destination, clearing, 100);
         String payload = ReceiverCreditController.canonical(request), timestamp = Long.toString(Instant.now().getEpochSecond());
         String json = "{\"deliveryId\":\"" + delivery + "\",\"eventId\":\"" + event + "\",\"transferId\":\"" + transfer + "\",\"destinationAccountId\":\"" + destination + "\",\"clearingAccountId\":\"" + clearing + "\",\"amountMinor\":100}";
-        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", requestId).header("X-CholoPay-Signature", authenticator.sign(timestamp, requestId.toString(), payload)).contentType("application/json").content(json)).andExpect(status().isOk());
-        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", UUID.randomUUID()).header("X-CholoPay-Signature", "bad").contentType("application/json").content(json)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", requestId).header("X-CholoPay-Signature", authenticator.sign(timestamp, requestId.toString(), payload)).header("X-Transport-Peer", "cholonet").contentType("application/json").content(json)).andExpect(status().isOk());
+        mvc.perform(post("/internal/v1/receiver-credits").header("X-CholoPay-Request-Timestamp", timestamp).header("X-CholoPay-Request-Id", UUID.randomUUID()).header("X-CholoPay-Signature", "bad").header("X-Transport-Peer", "cholonet").contentType("application/json").content(json)).andExpect(status().isUnauthorized());
     }
 }

@@ -77,11 +77,13 @@ class AdapterRequestAuthenticatorTest {
     @Test
     void rejectsConfiguredMissingFileInsteadOfFallingBackToStaticSecret() {
         AdapterRequestAuthenticator rotating = new AdapterRequestAuthenticator(
-                "synthetic-secret", directory.resolve("missing.json").toString(), replayStore);
+                "synthetic-secret", directory.resolve("missing.json").toString(),
+                Clock.fixed(Instant.ofEpochSecond(now), ZoneOffset.UTC), 300, replayStore);
         String id = UUID.randomUUID().toString(), timestamp = Long.toString(now);
         String staticSignature = authenticator.sign(timestamp, id, "payload");
-        assertFalse(rotating.verify(timestamp, id, "payload", staticSignature));
-        assertThrows(IllegalStateException.class, () -> rotating.sign(timestamp, id, "payload"));
+        assertThrows(AdapterHmacKeyRing.KeyFileReadException.class,
+                () -> rotating.verify(timestamp, id, "payload", staticSignature));
+        assertThrows(AdapterHmacKeyRing.KeyFileReadException.class, () -> rotating.sign(timestamp, id, "payload"));
         verifyNoInteractions(replayStore);
     }
 
