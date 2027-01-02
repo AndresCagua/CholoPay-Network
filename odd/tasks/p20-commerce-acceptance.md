@@ -16,7 +16,7 @@ Alcance: Docker aislado y datos sintéticos. No decide el cierre global ni acred
 
 ## Tasks
 
-- T1 [S4–S6] Aceptación de lecturas, replay, paginación, exportación y autorización. Ruta: runner/sonda Docker. Risk: item 2 (verificación de autorización). Commit: pendiente.
+- T1 [S4–S6] Aceptación de lecturas, replay, paginación, exportación y autorización. Ruta: runner/sonda Docker. Commit: `3a00406`.
 - T2 [S1–S3,S7] Aceptación de persistencia, recuperación, rollback y privilegios efectivos. Ruta: Docker y PostgreSQL desechable. Risk: item 2 (verificación de privilegios). Commit: pendiente.
 - T3 [S8–S9] Integrar runner, verificar en Docker y registrar evidencia por escenario en las fuentes existentes. Ruta: runner, documentación y verificación independiente. Commit: pendiente.
 
@@ -24,3 +24,4 @@ Alcance: Docker aislado y datos sintéticos. No decide el cierre global ni acred
 
 - L1. Requisitos técnicos de #58: reproducir aceptación focalizada de P20 T4 sobre datos sintéticos; corregir solo defectos demostrados dentro del contrato vigente y publicar una PR verificable. Los registros contienen resultados técnicos, no prompts, mensajes privados ni credenciales.
 - L2. T1 (S4–S6): la regresión sintética detectó en RED que el probe aceptaba una mutación oculta por un 401. Al capturar el estado previo a las denegaciones, la suite focalizada pasó 3/3. El probe HTTP real pasó autorización, paginación y replay/CSV en un Commerce Docker aislado; se eliminaron contenedores, red y volumen. La restauración y los privilegios se verifican en T2.
+- L3. T2 (S1–S3, S7): la configuración inicial no tenía login migrador y permitía omitir la credencial runtime. Compose ahora falla sin esta credencial y el bootstrap exige tres contraseñas diferentes. `bash infra/tests/p20_commerce_recovery_acceptance.sh` y su variante `--upgrade` terminaron 0; comprobaron la transición de V1 con datos, migrador autenticado, denegación DDL de runtime (`42501`), rollback HTTP 503 sin mutación durable o visible, y fallo de restauración controlado seguido de recuperación. ShellCheck en Docker, `make config` y `make smoke` pasaron. Verificación independiente pendiente.
