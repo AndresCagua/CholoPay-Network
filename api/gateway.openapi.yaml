@@ -1,5 +1,5 @@
 openapi: 3.1.2
-info: {title: CholoPay Gateway API, version: 0.1.0, description: API sandbox para comercios; ciclo webhook durable V1-V3 en PostgreSQL, sin escribir en un ledger.}
+info: {title: CholoPay Gateway API, version: 0.1.0, description: 'API sandbox para comercios; ciclo webhook durable V1-V3 en PostgreSQL, sin escribir en un ledger.'}
 servers: [{url: http://localhost:8090}]
 security: [{apiKey: []}]
 paths:
@@ -56,7 +56,7 @@ paths:
       security: []
       summary: Recibir evento firmado por el endpoint; no usa clave API ni límite por clave
       parameters: [{in: path, name: id, required: true, schema: {type: string}}]
-      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: Firma ausente, inválida o vencida}, '409': {description: Firma repetida}}
+      responses: {'202': {description: Evento aceptado con firma válida}, '401': {description: 'Firma ausente, inválida o vencida'}, '409': {description: Firma repetida}}
   /v1/webhook-endpoints/{id}/deliveries:
     get:
       summary: Listar entregas de solo lectura acotadas al endpoint

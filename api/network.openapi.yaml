@@ -32,7 +32,7 @@ paths:
       responses:
         '202': {description: Vínculo registrado; no significa pago aceptado ni liquidado}
         '400': {description: Solicitud inválida}
-        '401': {description: Token ausente, inválido o de otro participante}
+        '401': {description: 'Token ausente, inválido o de otro participante'}
         '409': {description: Conflicto de identidad o contenido para la misma clave/transferencia}
         '503': {description: Persistencia no disponible}
   /internal/v1/qr-instruction-links:
@@ -54,9 +54,9 @@ paths:
       responses:
         '202': {description: Instrucción y vínculo materializados o replay idéntico}
         '400': {description: Solicitud inválida}
-        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
+        '401': {description: 'Bearer ausente, inválido o no correspondiente al participante origen'}
         '404': {description: Claim QR no encontrado}
-        '409': {description: Conflicto de identidad, vínculo o instrucción existente}
+        '409': {description: 'Conflicto de identidad, vínculo o instrucción existente'}
         '500': {description: No se pudo materializar la instrucción}
   /internal/v1/qr-instructions/{id}/validating:
     post:
@@ -65,7 +65,7 @@ paths:
       security: [{qrParticipantBearer: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/QrTransition'}}}}
-      responses: {'204': {description: Validación registrada, etapa posterior reconocida o replay idéntico}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
+      responses: {'204': {description: 'Validación registrada, etapa posterior reconocida o replay idéntico'}, '400': {description: Solicitud inválida}, '401': {description: Bearer ausente o de otro participante}, '409': {description: Transición inválida o causación conflictiva}}
   /internal/v1/qr-instructions/{id}/funds-reserved:
     post:
       summary: Registrar de forma idempotente la reserva de fondos QR
@@ -93,12 +93,12 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/QrTerminalDecision'}
       responses:
-        '200': {description: Replay idéntico de la decisión ya persistida; response marks decision_source NETWORK_ON_REQUEST, customer_authorization NOT_VERIFIED, funds_release NOT_PERFORMED and payer_capture NOT_PROVEN}
-        '202': {description: Decisión de red persistida por solicitud autenticada; no representa aprobación del cliente, liberación bancaria ni captura}
+        '200': {description: 'Replay idéntico de la decisión ya persistida; response marks decision_source NETWORK_ON_REQUEST, customer_authorization NOT_VERIFIED, funds_release NOT_PERFORMED and payer_capture NOT_PROVEN'}
+        '202': {description: 'Decisión de red persistida por solicitud autenticada; no representa aprobación del cliente, liberación bancaria ni captura'}
         '400': {description: Solicitud inválida}
-        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen}
+        '401': {description: 'Bearer ausente, inválido o no correspondiente al participante origen'}
         '404': {description: Instrucción o vínculo QR no encontrado}
-        '409': {description: Instrucción READY o posterior, o conflicto de identidad/idempotencia}
+        '409': {description: 'Instrucción READY o posterior, o conflicto de identidad/idempotencia'}
         '500': {description: No se pudo persistir la decisión}
   /internal/v1/qr-instruction-terminals/owner:
     post:
@@ -114,9 +114,9 @@ paths:
         '200': {description: Replay idéntico de evidencia QR_OWNER_EXPIRY ya persistida; no libera fondos ni prueba captura}
         '202': {description: Rechazo del propietario y evidencia terminal persistidos; no libera fondos ni prueba captura}
         '400': {description: Solicitud inválida}
-        '401': {description: Bearer ausente, inválido o no correspondiente al participante propietario}
+        '401': {description: 'Bearer ausente, inválido o no correspondiente al participante propietario'}
         '404': {description: Instrucción o vínculo QR no encontrado}
-        '409': {description: QR no dinámico, no expirado, identidad conflictiva o instrucción posterior a VALIDATING}
+        '409': {description: 'QR no dinámico, no expirado, identidad conflictiva o instrucción posterior a VALIDATING'}
         '500': {description: No se pudo persistir la decisión}
   /internal/v1/settlements:
     post:
@@ -142,7 +142,7 @@ paths:
       responses:
         '201': {description: Journal liquidado y persistido, content: {application/json: {schema: {type: object, required: [transfer_id, state, journal_id], properties: {transfer_id: {type: string, format: uuid}, state: {type: string, const: SETTLED}, journal_id: {type: string, format: uuid}}}}}}
         '400': {description: Solicitud o cuentas inválidas}
-        '401': {description: Bearer ausente, inválido o no correspondiente al participante origen; no se muta el ledger}
+        '401': {description: 'Bearer ausente, inválido o no correspondiente al participante origen; no se muta el ledger'}
         '409': {description: Conflicto de idempotencia}
         '422': {description: Instrucción no liquidable o fallo de liquidación}
   /internal/v1/settlements/{transfer_id}/evidence:
@@ -152,9 +152,9 @@ paths:
       security: [{qrParticipantBearer: []}]
       parameters: [{name: transfer_id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses:
-        '200': {description: Journal central confirmado y enlazado al claim QR; no prueba captura del pagador. La liquidación puede preceder a captura, pero un QR materializado no habilita delivery sin evidencia durable de captura, content: {application/json: {schema: {$ref: '#/components/schemas/QrSettlementEvidence'}}}}
+        '200': {description: 'Journal central confirmado y enlazado al claim QR; no prueba captura del pagador. La liquidación puede preceder a captura, pero un QR materializado no habilita delivery sin evidencia durable de captura', content: {application/json: {schema: {$ref: '#/components/schemas/QrSettlementEvidence'}}}}
         '400': {description: transfer_id inválido}
-        '401': {description: Token ausente, inválido o correspondiente a otro participante}
+        '401': {description: 'Token ausente, inválido o correspondiente a otro participante'}
         '404': {description: No existe journal que coincida con el vínculo autenticado}
         '503': {description: Evidencia no disponible}
   /internal/v1/settlements/{transfer_id}/capture-evidence:
@@ -321,9 +321,17 @@ paths:
       responses: {'200': {description: Estado de la transferencia, content: {application/json: {schema: {$ref: '#/components/schemas/Transfer'}}}}}
 components:
   securitySchemes:
-    qrParticipantBearer: {type: http, scheme: bearer, description: Token sintético específico del participante fuente; configuración temporal de desarrollo, no una credencial productiva}
+    qrParticipantBearer: {type: http, scheme: bearer, description: 'Token sintético específico del participante fuente; configuración temporal de desarrollo, no una credencial productiva'}
     serviceBearer: {type: http, scheme: bearer}
   schemas:
+    Participant:
+      type: object
+      required: [participant_id, network_id, code, status]
+      properties:
+        participant_id: {type: string, format: uuid}
+        network_id: {type: string, format: uuid}
+        code: {type: string}
+        status: {type: string}
     QrTransition:
       type: object
       additionalProperties: false
