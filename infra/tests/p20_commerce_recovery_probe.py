@@ -2,6 +2,7 @@
 """Black-box HTTP probes for the isolated P20 recovery acceptance."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -9,14 +10,11 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ["P20_BASE_URL"].rstrip("/")
-TOKEN = os.environ["P20_READ_TOKEN"]
 
 
-def request(method: str, path: str, body: dict | None = None, token: str | None = None, extra_headers: dict | None = None):
+def request(method: str, path: str, body: dict | None = None, extra_headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode()
     headers = {"Content-Type": "application/json", **(extra_headers or {})}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as response:
@@ -52,11 +50,14 @@ def main() -> None:
     status, _ = json_result("POST", f"/v1/carts/{cart_id}/items", {"sku": "demo-coffee", "quantity": 1})
     if status != 200:
         fail(f"item creation failed: {status}")
-    status, order = json_result("POST", "/v1/orders", {"cart_id": cart_id}, {"Idempotency-Key": "p20-recovery-order"})
-    if status != 201 or not isinstance(order, dict):
-        fail(f"order creation failed: {status} {order}")
-    order_id = order["id"]
+    status, checkout = json_result(
+        "POST", "/v1/checkout", {"cart_id": cart_id}, {"Idempotency-Key": "p20-recovery-checkout"}
+    )
+    if status != 201 or not isinstance(checkout, dict) or checkout.get("payment_status") != "pending":
+        fail(f"checkout creation failed: {status}")
+    order_id = checkout["order"]["id"]
     print(f"STATE_IDS {cart_id} {order_id}")
+    print("CHECKOUT_HASH " + hashlib.sha256(json.dumps(checkout, sort_keys=True).encode()).hexdigest())
 
     # Public reads must return persisted fixture contents.
     status, got = json_result("GET", f"/v1/carts/{cart_id}")
@@ -65,10 +66,6 @@ def main() -> None:
     status, got = json_result("GET", f"/v1/orders/{order_id}")
     if status != 200 or not got or got.get("id") != order_id:
         fail(f"order state mismatch: {status} {got}")
-
-    # Retain canonical representations for fixture before/after comparisons.
-    print("CART_JSON " + json.dumps(json.loads(json.dumps(cart)), sort_keys=True))
-    print("ORDER_JSON " + json.dumps(order, sort_keys=True))
 
 
 if __name__ == "__main__":

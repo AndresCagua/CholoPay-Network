@@ -5,8 +5,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 command -v docker >/dev/null
 mode=${1:-}
-if [[ $# -gt 1 || ( -n $mode && $mode != --upgrade ) ]]; then
-  printf 'Usage: %s [--upgrade]\n' "$0" >&2
+if [[ $# -gt 1 || ( -n $mode && $mode != --upgrade && $mode != --full ) ]]; then
+  printf 'Usage: %s [--full|--upgrade]\n' "$0" >&2
   exit 2
 fi
 unset COMMERCE_DB_ADMIN_PASSWORD COMMERCE_DB_MIGRATOR_PASSWORD COMMERCE_DB_APP_PASSWORD COMMERCE_READ_TOKEN
@@ -90,6 +90,9 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 test "$ready" = 1
+if [[ $mode == --full ]]; then
+  docker run --rm --network "${project}_default" -e COMMERCE_READ_TOKEN="$read_token"     -v "$ROOT/infra/tests:/tests:ro" -w /tests python:3.12-alpine     python p20_commerce_read_acceptance.py
+fi
 if [[ $mode == --upgrade ]]; then
   test "$legacy_state" = "$(psql_as commerce_app "$app_pw" -Atqc 'SELECT state::text FROM commerce_state WHERE id=1')"
   test "$(psql_as commerce_admin "$admin_pw" -Atqc "SELECT tableowner FROM pg_tables WHERE schemaname='public' AND tablename='commerce_state'")" = commerce_migrator
@@ -123,11 +126,11 @@ printf '%s' "$runtime_ddl" | grep -q '42501'
 test "$runtime_rc" -ne 0
 printf '%s\n' 'P20 ROLE SEPARATION PASS (runtime DDL rejected with SQLSTATE 42501)'
 
-probe=$(docker run --rm --network "${project}_default" -e P20_READ_TOKEN="$read_token" -e P20_BASE_URL=http://commerce:8081 -v "$ROOT/infra/tests/p20_commerce_recovery_probe.py:/probe.py:ro" python:3.12-alpine python /probe.py)
-printf '%s\n' "$probe"
+probe=$(docker run --rm --network "${project}_default" -e P20_BASE_URL=http://commerce:8081 -v "$ROOT/infra/tests/p20_commerce_recovery_probe.py:/probe.py:ro" python:3.12-alpine python /probe.py)
 cart_id=$(printf '%s\n' "$probe" | awk '/^STATE_IDS /{print $2}')
 order_id=$(printf '%s\n' "$probe" | awk '/^STATE_IDS /{print $3}')
-test -n "$cart_id" && test -n "$order_id"
+checkout_hash=$(printf '%s\n' "$probe" | awk '/^CHECKOUT_HASH /{print $2}')
+test -n "$cart_id" && test -n "$order_id" && test -n "$checkout_hash"
 
 # Transaction rollback: a temporary fixture forces the normal API's snapshot
 # UPDATE to raise. Assert API rejection and exact durable/public state stability.
@@ -169,6 +172,9 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$commerce_id")" = 'exited 1'
+startup_log=$(docker logs "$commerce_id" 2>&1)
+grep -Fq 'commerce database is unavailable during state restoration' <<<"$startup_log"
+printf '%s\n' 'P20 STARTUP STATE LOAD FAILURE PASS'
 "${compose[@]}" up -d --wait --wait-timeout 90 commerce-db >/dev/null
 "${compose[@]}" start commerce >/dev/null
 ready=0
@@ -184,3 +190,14 @@ test "$after_api" = "$before_api"
 order_status=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -sS -o /dev/null -w '%{http_code}' "http://commerce:8081/v1/orders/$order_id")
 test "$order_status" = 200
 printf '%s\n' 'P20 RESTORE/OUTAGE PASS'
+# After startup recovery, replay checkout and compare the result and DB state.
+replayed_checkout=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -fsS   -H 'Content-Type: application/json' -H 'Idempotency-Key: p20-recovery-checkout'   -d "{\"cart_id\":\"$cart_id\"}" http://commerce:8081/v1/checkout)
+replayed_hash=$(printf '%s' "$replayed_checkout" | docker run --rm -i --network none python:3.12-alpine   python -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(sys.stdin), sort_keys=True).encode()).hexdigest())')
+test "$replayed_hash" = "$checkout_hash"
+test "$(psql_as commerce_admin "$admin_pw" -Atqc 'SELECT state::text FROM commerce_state WHERE id=1')" = "$after_db"
+metrics=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -fsS http://commerce:8081/metrics)
+grep -Fq 'commerce-sandbox' <<<"$metrics"
+printf '%s\n' 'P20 CHECKOUT DURABLE PASS' 'P20 OUTAGE PASS' 'P20 OBSERVABILITY PASS'
+if [[ $mode == --full ]]; then
+  printf '%s\n' 'P20 PAGINATION PASS' 'P20 AUTHORIZATION PASS' 'P20 EXPORT PASS'
+fi
