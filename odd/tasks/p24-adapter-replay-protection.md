@@ -1,5 +1,5 @@
 # P24 follow-up — Protección durable contra replay de adaptadores
-Estado: **implementado y verificado localmente**; no publicado. Cambia la admisión de comandos firmados en el banco y la identidad de transporte del emisor, sin cambiar la identidad durable de la entrega.
+Estado: **implementado, verificado sintéticamente y fusionado** en PR #54 (`c20b37a`) mediante commit `e94f7d0`. Cambia la admisión de comandos firmados en el banco y la identidad de transporte del emisor, sin cambiar la identidad durable de la entrega. No demuestra despliegue productivo.
 Objetivo: rechazar reutilización de una solicitud HMAC aceptada sin confundir el nonce de transporte con la clave de idempotencia del pago.
 
 ## Specs
@@ -23,3 +23,4 @@ Objetivo: rechazar reutilización de una solicitud HMAC aceptada sin confundir e
 - **L6 (despliegue):** actualizar primero los emisores para generar IDs nuevos por intento y después los bancos. No se publicó ni se probó contra servicios productivos; no se vuelve a disparar CodeRabbit.
 - **L7 (verificación independiente):** el comando focal aislado terminó con salida `0`; 8/8 pruebas y migración V29 aplicada. No identificó bloqueos; su ejecución no incluyó réplicas, reinicio, purga ni validación de despliegue. `job-11` pasó adicionalmente el paquete Go `internal/settlement` con PostgreSQL temporal.
 - **L8 (cierre):** `job-12` pasó 10/10 integraciones bancarias, incluyendo admisión concurrente desde dos instancias del guard sobre la misma base y purga de un ID vencido sin eliminar uno vigente. Pasaron 91 unitarias (2 omitidas). No se probó el reinicio de un despliegue real ni un corte físico. V29 y el emisor se guardaron juntos en `e94f7d0`.
+- **L9 (checkout verification):** PR #54, que contiene `e94f7d0`, está fusionada en `c20b37a`. L8 conserva la aceptación sintética; no se repitió en esta reconciliación y no se extrapola a producción.

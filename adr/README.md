@@ -1,6 +1,6 @@
 # Índice de ADRs
 
-Estos ADRs son las decisiones arquitectónicas existentes en este checkout. La matriz de trazabilidad [P1–P9](../docs/traceability-matrix.md) enlaza cada decisión con el alcance que documenta.
+Estos ADRs son las decisiones arquitectónicas registradas en este checkout. La [matriz de trazabilidad](../docs/traceability-matrix.md) enlaza cada decisión con el alcance y la evidencia que documenta; su inclusión no implica por sí sola aprobación del alcance global ni aceptación de implementación.
 
 - [ADR 0001 — Service boundaries and runtimes](0001-service-boundaries-and-runtimes.md)
 - [ADR 0002 — Double-entry and authoritative ledgers](0002-double-entry-and-authoritative-ledgers.md)
@@ -20,5 +20,11 @@ Estos ADRs son las decisiones arquitectónicas existentes en este checkout. La m
 - [ADR 0016 — Webhook testing evidence](0016-webhook-testing-evidence.md)
 - [ADR 0017 — Webhook backup and restore](0017-webhook-backup-restore.md)
 - [ADR 0018 — Webhook continuity operations](0018-webhook-continuity-operations.md)
+- [ADR 0019 — Transit durable recovery](0019-transit-durable-recovery.md)
+- [ADR 0020 — Directory audit export](0020-directory-audit-export.md)
+- [ADR 0021 — Reconciliation evidence export](0021-reconciliation-evidence-export.md)
+- [ADR 0022 — Public ledger read evidence](0022-public-ledger-read-evidence.md)
+- [ADR 0023 — Durable commerce checkout](0023-commerce-checkout-durable.md)
+- [ADR 0024 — Synthetic dispute lifecycle](0024-synthetic-dispute-lifecycle.md)
 
 Este índice no certifica que una decisión cubra todo `spec.md`; su estado y límites están en cada ADR y en la evidencia enlazada.

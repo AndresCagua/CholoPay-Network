@@ -2,7 +2,7 @@
 
 CholoPay Network es un ecosistema educativo y completamente simulado de pagos interoperables. No mueve dinero real, no se conecta con Pix/SPI/DICT, no representa a un banco ni a una autoridad pública y no almacena datos personales reales.
 
-Este repositorio contiene la arquitectura de la fase 0 y el primer slice de núcleo bancario de la fase 1. Las interfaces de usuario están deliberadamente fuera de alcance hasta aprobar el slice vertical.
+Este repositorio contiene especificaciones, ADRs, contratos, servicios sintéticos y evidencia de distintas tareas ODD. Que un componente o fase aparezca aquí o esté fusionado no implica que todo su alcance esté aceptado ni que el proyecto esté cerrado; consulta la matriz de trazabilidad y el registro de decisiones pendientes.
 
 ## Arquitectura del Sistema
 
@@ -209,9 +209,9 @@ Las tres instancias bancarias tienen bases PostgreSQL, credenciales, claves y le
 - [Modelo de amenazas](docs/security-threat-model.md)
 - [Estrategia de pruebas](docs/testing-strategy.md)
 - [Trabajo pendiente de `spec.md`](docs/spec-pending-work.md)
-- [Matriz de trazabilidad P1–P9](docs/traceability-matrix.md)
+- [Matriz de trazabilidad y evidencia](docs/traceability-matrix.md)
 - [Índice de ADRs](adr/README.md)
-- [OpenAPI bancario](api/bank.openapi.yaml), [network](api/network.openapi.yaml) y [gateway](api/gateway.openapi.yaml)
+- [Contratos OpenAPI](api/): banco, red, gateway, comercio, disputas, tránsito, directorio, conciliación y lectura de ledger
 - Runbooks: [fase 0 local](docs/runbooks/phase-0-local.md), [P8 observabilidad](docs/runbooks/p8-observability.md), [P8 métricas](docs/runbooks/p8-metrics.md), [P9 rendimiento](docs/runbooks/p9-performance.md), [P13 webhooks integrales](docs/runbooks/p13-webhook-integral.md), [P14 backup/restore webhook](docs/runbooks/p14-webhook-backup-restore.md), [P15 continuidad webhook](docs/runbooks/p15-webhook-continuity.md) y [ciclo completo P9–P15](docs/runbooks/webhook-full-lifecycle.md)
 - [Inventario FOSS](sbom/dependencies.spdx.json)
 - [Backlog de la fase 0](backlog/phase-0.md)

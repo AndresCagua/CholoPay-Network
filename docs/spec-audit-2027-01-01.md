@@ -1,4 +1,7 @@
 # Auditoría de especificaciones CholoPay Network
+
+> **Nota de reconciliación (2027-01-01) — borrador histórico, no normativo.** Se conserva como evidencia de la auditoría inicial; su rama, estados de merge, inventario, exclusiones y recomendaciones no describen el checkout vigente ni constituyen aprobación del responsable. Contrastar el estado actual con `docs/traceability-matrix.md`, `docs/spec-pending-work.md` y las tareas ODD. En particular, la frase de §6.9 que clasifica los SLO/SLI productivos fuera de alcance es una conclusión histórica no adoptada: los requisitos de calidad operativa siguen en `spec.md` §14.1; los valores numéricos permanecen pendientes de decisión y ninguna medición sintética es una garantía productiva.
+
 **Fecha:** 2027-01-01  
 **Rama:** `feat/p25-integridad-transaccional`  
 **Alcance:** Reconciliación y alineación de especificaciones normativas del producto educativo sintético  

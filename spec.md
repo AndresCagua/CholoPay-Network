@@ -1,11 +1,21 @@
 # CholoPay Network — Especificación maestra de ingeniería
 
-> **Versión:** 1.1 · **Fecha:** 2026-11-09 · **Estado:** propuesta para implementación · **Idioma:** español  
+> **Versión:** 1.2 · **Fecha:** 2027-01-01 · **Estado:** normativa; decisiones de alcance de cierre pendientes · **Idioma:** español
 > **Naturaleza:** proyecto educativo y de portafolio. Dinero, bancos, cuentas y liquidaciones **100 % simulados**. No es un servicio financiero autorizado, no utiliza la infraestructura real de Pix y no está afiliado al Banco Central del Ecuador ni al Banco Central de Brasil.
 
 ## 0. Instrucciones obligatorias para la IA implementadora
 
-Actúa como arquitecto de software senior, ingeniero de sistemas distribuidos y desarrollador principal. Este archivo es la **fuente de verdad inicial**. Implementa de forma incremental, con código ejecutable, pruebas, documentación y criterios de aceptación. **No generes todo el ecosistema de una sola vez.** Antes de cada fase: (1) identifica decisiones pendientes, (2) produce un plan pequeño, (3) implementa, (4) ejecuta pruebas, (5) actualiza documentación y (6) registra resultados. No inventes integraciones bancarias ni métricas de rendimiento. No uses dinero real. No incluyas secretos en repositorios. Ante una ambigüedad financiera, prioriza integridad contable y solicita aprobación antes de cambiar invariantes.
+Actúa como arquitecto de software senior, ingeniero de sistemas distribuidos y desarrollador principal. Este archivo es la **fuente normativa central** según la jerarquía de §0.1. Implementa de forma incremental, con código ejecutable, pruebas, documentación y criterios de aceptación. **No generes todo el ecosistema de una sola vez.** Antes de cada fase: (1) identifica decisiones pendientes, (2) produce un plan pequeño, (3) implementa, (4) ejecuta pruebas, (5) actualiza documentación y (6) registra resultados. No inventes integraciones bancarias ni métricas de rendimiento. No uses dinero real. No incluyas secretos en repositorios. Ante una ambigüedad financiera, prioriza integridad contable y solicita aprobación antes de cambiar invariantes.
+
+### 0.1 Jerarquía documental y resolución de conflictos
+
+1. **`spec.md`** define los requisitos normativos centrales y sus invariantes; una mención aquí no significa que el requisito esté aprobado para el cierre, implementado o verificado.
+2. **`docs/vision.md`** define propósito, alcance del producto y límites sintéticos. Se lee junto con `spec.md`; si ambos discrepan sobre pertenencia al producto, el conflicto se registra como decisión humana, no se resuelve expandiendo o reduciendo alcance por inferencia.
+3. **ADRs aceptados** fijan decisiones arquitectónicas dentro del alcance y estado que cada ADR declara. No reemplazan invariantes financieros ni autorizan por sí solos requisitos nuevos; un conflicto con `spec.md` o el alcance se registra y se somete a revisión/aprobación.
+4. **`api/*.openapi.yaml`** define el contrato de las operaciones que contiene. No modifica requisitos de dominio ni se interpreta como prueba de implementación; un conflicto con `spec.md`/ADR queda señalado hasta una corrección de contrato o decisión aprobada.
+5. **Matrices, trackers, tareas ODD, runbooks y planes de prueba** registran trazabilidad, decisiones, estado y evidencia. No crean aprobación normativa ni prevalecen sobre los requisitos/decisiones arriba descritos. Los documentos de apoyo pueden precisar una aceptación aprobada, pero no sustituirla.
+
+Ante cualquier contradicción, conservar ambas referencias, describir la diferencia, su efecto y alternativas en `docs/spec-pending-work.md`/`docs/traceability-matrix.md`, y dejarla pendiente hasta que el responsable humano la resuelva. No se identificó en la revisión una fuente de autoridad global ya aprobada que sustituya esta jerarquía.
 
 **Restricción transversal obligatoria:** todos los componentes necesarios para desarrollar, ejecutar, probar, observar y desplegar el ecosistema deben ser **software libre y de código abierto (FOSS)**, sin licencias de pago, servicios SaaS obligatorios, funciones enterprise cerradas ni límites artificiales de usuarios/transacciones. Consultar la sección 22 antes de incorporar dependencias. El código propio se publicará bajo una licencia libre explícita.
 
@@ -203,7 +213,9 @@ Sandbox con claves de API de alcance limitado; creación de `payment_intents`; c
 - `POST /v1/refunds`
 - `POST /v1/webhook-endpoints`
 
-**Estándares de contrato:** OpenAPI 3.1; UUID/ULID; importes `amount_minor`; `currency=USD`; errores Problem Details RFC 9457; paginación cursor; timestamps UTC RFC 3339; idempotency key + hash de payload + TTL definido; respuesta 409 para reutilización de clave con payload diferente; 429 con `Retry-After`; eventos versionados; contratos generados y validados en CI.
+**Estándares de contrato:** OpenAPI 3.1.2 (última versión de parche consultada para el feature set 3.1; [especificación oficial](https://spec.openapis.org/oas/v3.1.2.html)); UUID/ULID; importes `amount_minor`; `currency=USD`; timestamps UTC RFC 3339; idempotency key + hash de payload + TTL definido; respuesta 409 para reutilización de clave con payload diferente; 429 con `Retry-After`; eventos versionados; contratos generados y validados en CI.
+
+RFC 9457 ([IETF/RFC Editor](https://www.rfc-editor.org/rfc/rfc9457)) es la referencia para Problem Details y se aplica a operaciones que lo declaren en su contrato. Cada operación debe describir en OpenAPI sus estados y condiciones de rechazo y, cuando una respuesta incluya cuerpo, su media type y esquema exactos. No se convierte automáticamente un contrato existente `{error,message}` a Problem Details ni se cambia su comportamiento sin una migración de contrato aprobada.
 
 Ejemplo de intención de pago:
 
@@ -223,7 +235,7 @@ Ejemplo de intención de pago:
 - MFA para usuarios, reautenticación para operaciones sensibles; RBAC/ABAC y autorización por recurso/tenant.
 - API keys de comercios almacenadas como hashes, reveladas una sola vez, rotación y revocación.
 - TLS en tránsito, cifrado de discos/backups, secretos mediante variables seguras o gestor de secretos; nunca logs de tokens.
-- Protección OWASP ASVS/API Top 10, CSRF cuando corresponda, CORS estricto, rate limiting, antifraude básico, validación de entradas, control de enumeración de claves.
+- Usar OWASP ASVS v5.0.0 ([fuente oficial](https://owasp.org/www-project-application-security-verification-standard)) y OWASP API Security Top 10 2023 ([fuente oficial](https://owasp.org/API-Security/editions/2023/en/0x11-t10)) como referencias para seleccionar controles aplicables: CSRF cuando corresponda, CORS estricto, rate limiting, antifraude básico, validación de entradas y control de enumeración de claves. No equivalen a certificación ni se adoptan todos sus controles sin justificar aplicabilidad al alcance sintético.
 - Datos exclusivamente sintéticos; generador de identidades ficticias; no usar cédulas, teléfonos o cuentas reales.
 - Auditoría resistente a manipulación con controles de acceso y hash encadenado opcional; no afirmar inmutabilidad criptográfica absoluta sin pruebas.
 - Threat model STRIDE: doble gasto, replay, sustitución de destinatario, suplantación de participante, webhook falsificado, fuga de claves, insider fraud, denegación de servicio, eventos duplicados, reloj desincronizado.
@@ -292,6 +304,8 @@ Hallazgos **históricos, específicos de los servicios documentados**, no metas 
 
 Cada nivel se ejecuta con tasas de llegada configurables, por ejemplo 10/100/500/1000 operaciones por segundo **como objetivos de carga, no capacidades prometidas**. El generador de carga debe estar separado de los servicios bajo prueba para no falsear los resultados. Medir también backpressure y duración de vaciado de colas.
 
+Los volúmenes y perfiles de esta sección son ejemplos experimentales del diseño; no son capacidad objetivo, SLO/SLI ni umbrales aprobados. Antes de usarlos como criterio de cierre, el responsable humano debe aprobar perfiles, hardware representativo y umbrales, o registrar explícitamente que solo se publican mediciones descriptivas.
+
 ### 13.3 Matriz de pruebas
 
 - Transferencias exitosas entre A y B; simultáneas en sentidos opuestos.
@@ -321,6 +335,14 @@ Cada nivel se ejecuta con tasas de llegada configurables, por ejemplo 10/100/500
 - Calidad: unit tests, integración con Testcontainers, contract tests, E2E Playwright/Flutter, property-based tests de invariantes, fuzzing de parsers QR/API, análisis estático, SAST y dependency scanning.
 - CI: lint, format, tests, migraciones en BD efímera, build reproducible, SBOM opcional y escaneo de contenedores.
 - Versiones concretas de runtimes y dependencias: seleccionar **LTS/estables soportadas al iniciar cada fase** y fijarlas en archivos de build; no usar versiones inventadas.
+
+### 14.1 Criterios observables para requisitos normativos
+
+Cada requisito que se use para aceptar una historia, fase o cierre debe registrar: **precondiciones y datos sintéticos**, **acción o fallo inyectado**, **resultado observable esperado**, **resultado ante fallo** y **tipo de evidencia**. La evidencia debe identificar, cuando exista, el requisito, versión del contrato, commit, runner/comando, entorno, parámetros/semilla, resultado y limitaciones. Un documento o implementación no sustituye evidencia de aceptación.
+
+Para requisitos de integridad, seguridad, aislamiento, disponibilidad, resiliencia, restauración, observabilidad, rendimiento y auditoría, la aceptación debe observar tanto el camino exitoso como los rechazos, fallos o estados inciertos pertinentes; indicar qué no debe mutar, qué estado debe persistir y qué señal/artefacto demuestra el resultado. Una respuesta HTTP exitosa por sí sola no acredita un efecto financiero ni una recuperación.
+
+Las necesidades operativas deben especificarse con calidad de diseño equivalente a producción: definir qué medir, cómo detectar degradación, cómo recuperar y qué evidencia conservar. Los valores numéricos de disponibilidad, RPO, RTO, throughput/capacidad, latencia y retención permanecen **por definir y requieren aprobación humana**; no se inventan ni se infieren de métricas locales. Una medición sintética es evidencia únicamente de esa ejecución y no una garantía de operación productiva.
 
 ## 15. Plan de entregas y criterios de aceptación
 
@@ -397,6 +419,65 @@ cholopay-architecture/
 ## 18. Definición de terminado (Definition of Done)
 
 Una historia está terminada solo si: código compilable; pruebas automáticas relevantes; documentación de API y arquitectura actualizada; errores y permisos definidos; métricas/logs sin secretos; migración de BD versionada si aplica; escenarios de reintento/idempotencia cubiertos si mueve dinero; evidencia de ejecución y criterios de aceptación satisfechos.
+
+## 18.1 Definición de cierre del proyecto completo
+
+El proyecto CholoPay Network está completo solo si se cumplen **todas** las siguientes condiciones:
+
+1. **Clasificación humana del alcance:** Cada requisito candidato está registrado como incluido, excluido o pendiente de decisión por el responsable. Los pendientes no se tratan como resueltos ni como fuera de alcance y bloquean la declaración de cierre cuando impiden clasificar el producto. Los requisitos incluidos tienen criterios observables (precondiciones, acción, resultados y fallos) y se rastrean en `docs/traceability-matrix.md`; una exclusión requiere decisión humana expresa.
+
+2. **Evidencia de aceptación verificable:** Para cada requisito en el alcance aprobado, existe evidencia específica, reproducible y correspondiente al alcance:
+   - Pruebas automatizadas que ejecutan el comportamiento observable.
+   - Resultados documentados con commit, fecha y límites explícitos.
+   - No se afirma cumplimiento sin evidencia observable que lo respalde.
+
+3. **Invariantes contables verificadas:** Para cada flujo financiero dentro del alcance aprobado, las pruebas correspondientes a `docs/ledger-invariants.md` demuestran:
+   - Partida doble (suma cero por asiento y moneda).
+   - Saldos contables no negativos en cuentas restringidas.
+   - Ausencia de doble liquidación por instrucción.
+   - Conservación de posiciones de liquidación interbancaria.
+   - Inmutabilidad de asientos publicados.
+
+4. **Contratos de API consistentes:** Los contratos OpenAPI que sirven requisitos aprobados están:
+   - Validados sintácticamente (OpenAPI 3.1.2, feature set 3.1).
+   - Rastreados a requisitos de `spec.md` o ADRs.
+   - Implementados en código con pruebas de contrato.
+   - Versionados con esquemas versionados y cambios documentados.
+
+5. **Matriz de trazabilidad coherente:** `docs/traceability-matrix.md` distingue y muestra, para cada requisito registrado:
+   - Especificación escrita, implementación existente, merge en la rama base, aceptación verificada y aprobación de alcance como estados separados.
+   - Sin contradicciones entre la matriz, `spec.md`, ADRs y tareas ODD.
+   - Sin filas que afirmen implementación verificada sin evidencia respaldada.
+
+6. **Documentación de operación y recuperación:** Para cada componente persistente incluido en el alcance aprobado:
+   - Runbooks de operación, recuperación y reconciliación existen en `docs/runbooks/`.
+   - Procedimientos de backup/restore están documentados y probados.
+   - Las necesidades de RPO/RTO, disponibilidad, latencia, capacidad y retención tienen criterio de medición y recuperación; los valores no aprobados están registrados como decisión pendiente y no se tratan como resueltos.
+
+7. **Pruebas de rendimiento con metodología:** Para pruebas de carga incluidas en el alcance aprobado:
+   - La metodología, hardware, datos y perfiles están documentados.
+   - Los resultados (TPS, latencias, errores) se publican con contexto reproducible.
+   - No se inventan SLO/SLI sin valores aprobados ni se extrapolan resultados sintéticos a garantías de producción.
+
+8. **Seguridad y privacidad documentadas:** Para las superficies aprobadas:
+   - El modelo de amenazas en `docs/security-threat-model.md` está actualizado.
+   - Los controles de autenticación, autorización, aislamiento y auditoría están especificados.
+   - Los límites sintéticos (datos no reales, dinero no real, sin redes externas) están claros y no se contradicen.
+
+9. **Política FOSS verificada:**
+   - Las dependencias y herramientas requeridas por el alcance aprobado cumplen la política de `spec.md` §22.
+   - El SBOM de ese alcance está actualizado y rastreable en `sbom/`.
+   - No hay dependencias pagas, cerradas o SaaS obligatorios en el flujo principal aprobado.
+
+10. **Decisiones humanas y puerta de cierre:** Las decisiones necesarias para clasificar el alcance, elegir un criterio de aceptación o fijar un parámetro operativo están documentadas con alternativas e impacto en `docs/spec-pending-work.md`. Una decisión pendiente no cuenta como aprobada ni como fuera de alcance; mientras impida clasificar un requisito necesario para el cierre, **no se puede declarar cerrado el proyecto**.
+
+**Nota importante:** Esta definición de cierre aplica únicamente al **producto educativo sintético** descrito en `docs/vision.md`. No equivale a:
+- Autorización para operar con dinero real.
+- Certificación regulatoria (PCI DSS, ISO 27001, etc.).
+- Afirmación de ausencia de vulnerabilidades sin auditoría formal.
+- Disponibilidad o capacidad de producción sin evidencia formal y autorización.
+
+El cierre del proyecto según esta definición significa que las especificaciones describen cómo debería comportarse, asegurarse, operarse y recuperarse un sistema con calidad de diseño equivalente a producción **para los requisitos aprobados**. La implementación y su verificación siguen usando exclusivamente datos y servicios sintéticos. No equivale a readiness de producción, cumplimiento normativo, autorización financiera ni ausencia de vulnerabilidades.
 
 ## 19. Preguntas de diseño para resolver mediante ADR antes de codificar la fase 2
 
@@ -524,7 +605,7 @@ Una historia está terminada solo si: código compilable; pruebas automáticas r
 
 ### 23.2 Reglas de CholoKey tomadas del modelo Pix
 
-**Referencia normativa:** documentación oficial del Banco Central de Brasil, FAQ Pix, Manual Operacional do DICT y especificación API DICT. Registrar la versión y fecha consultada en un ADR; no asumir que las reglas permanecen invariables. CholoPay es una simulación compatible conceptualmente, **no** una implementación certificada de DICT ni SPI.
+**Referencia normativa:** FAQ Pix oficial del Banco Central de Brasil (apartado de claves, actualizado el 2026-03-03; https://www.bcb.gov.br/meubc/faqs/s/pix), API DICT 2.13.0 (https://www.bcb.gov.br/content/estabilidadefinanceira/pix/API-DICT.html) y Manual Operacional do DICT (fuente oficial enlazada más abajo). Consultadas el 2027-01-01. La regla 5/20 descrita aquí se adopta explícitamente como requisito educativo del simulador para representar límites por cuenta; las demás reglas externas no se incorporan automáticamente. Registrar edición/fecha consultada en un ADR cuando una decisión arquitectónica dependa de ellas y volver a verificar antes de iniciar una fase. CholoPay es una simulación conceptual, **no** una implementación certificada de DICT ni SPI.
 
 1. Un titular puede tener **múltiples cuentas en una o varias instituciones**. Cada cuenta puede registrar múltiples claves.
 2. **Cada clave activa y única se vincula exactamente a una cuenta transaccional y a un participante en cada instante.** No puede apuntar simultáneamente a varias cuentas; el pagador no selecciona el banco receptor después de resolver la clave.

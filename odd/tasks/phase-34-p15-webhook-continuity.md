@@ -21,3 +21,6 @@ Issue #27; una entrega integral de continuidad, recuperación y observabilidad.
 ## Log
 
 - L1. "PUTA MADRE !!!!!!!! HAZA EL PUTO MERGE Y HAZ EL FLUJO DE NUEVO PEDAZO DE BESTIA Y ESTA VEZ UN PR MAS GRANDE !!!!!"
+- L2. **Estado fusionado:** PR #28 fusionada el 2026-12-22T21:32:34Z. La implementación está en main. La aceptación Docker pasó con marcadores P15 WEBHOOK CONTINUITY PASS, P15 BACKUP VERIFY PASS, P15 WORKER RECOVERY PASS, P15 OBSERVABILITY PASS.
+- L3. El checkout actual confirma el merge de PR #28 en `33ee77f`. L2 conserva los cuatro marcadores de aceptación; este registro no incluye run ID ni salida íntegra del runner y no se repitió la aceptación en la reconciliación documental.
+- L4. Corrección del timestamp de L2: el registro actual de GitHub para PR #28 reporta `mergedAt=2026-12-23T21:44:04Z`; el hash de merge confirmado es `33ee77f`.

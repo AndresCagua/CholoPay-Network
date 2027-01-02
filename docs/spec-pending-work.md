@@ -1,6 +1,48 @@
 # Trabajo pendiente de `spec.md`
 
-Este documento registra los diez bloques que todavía no están completamente implementados o demostrados frente a `spec.md`. Se resolverán uno por uno mediante slices revisables, pruebas Docker-only y una review RDD independiente por target.
+Este documento conserva el backlog P1–P10 y registra aparte las extensiones y decisiones de cierre. La relación de un punto con P1–P10, su merge o su aceptación sintética no determina automáticamente si pertenece al cierre integral del proyecto.
+
+## Extensiones con tareas ODD existentes
+
+P13–P21 cubren ciclo durable de webhooks, recuperación de tránsito, exportación de evidencia, lectura de ledger, checkout y disputas; P25 cubre una aceptación acotada de integridad/recuperación QR. Son puntos distintos de P1–P10, pero su inclusión en el cierre integral sigue pendiente de aprobación humana. No todos están completamente aceptados: P20 conserva hallazgos de revisión cuya verificación falta. Los merges, marcadores de aceptación y acciones siguientes se detallan por separado en `docs/traceability-matrix.md` y en cada tarea existente; no se crean tareas duplicadas.
+
+## Decisiones necesarias para clasificar el cierre
+
+| ID | Decisión pendiente | Alternativas que se conservan | Estado / efecto |
+|---|---|---|---|
+| D1 | ¿P17–P21 pertenecen al alcance de cierre actual? | Incluir las fases como alcance aprobado; clasificarlas como fases futuras; posponer la decisión. | Pendiente. No se declaran incluidas ni fuera de alcance por inferencia. |
+| D2 | ¿Cómo se clasifica P25 respecto de P1–P10? | Sub-slice de P4; corrección de P2; punto independiente P25. | Pendiente. La tarea y evidencia existen; la clasificación no. |
+| D3 | ¿Cuál es el criterio de cierre integral aprobado por el responsable? | Aprobar/adaptar `spec.md` §18.1; mantener el proyecto abierto hasta una decisión expresa. | El criterio está documentado como propuesta normativa; aún no consta aprobación humana. |
+| D4 | ¿Qué valores operativos se aprueban? | Definir objetivos por entorno para disponibilidad/SLI, RPO, RTO, latencia, throughput/capacidad y retención; o mantenerlos como parámetros por decidir mientras se publican solo mediciones descriptivas. | Pendiente. No se inventan números ni se convierten métricas locales en garantías. |
+| D5 | ¿La verificación independiente de T17 es un gate necesario para aceptar ese control y se autoriza un intento nuevo y específico? | Requerir verificación independiente; conservar el gap sin tratarlo como gate; autorizar una verificación futura delimitada. | Pendiente de decisión/autorización. La review nativa consta aprobada en L42/L44; la ejecución independiente hizo cero probes en L43. No se reintenta ni se presenta esa verificación como aprobada. |
+
+Una decisión pendiente no es evidencia ni una clasificación. Si impide establecer el alcance aprobado o el criterio de aceptación de un requisito, no se puede afirmar el cierre global.
+
+## Acciones abiertas registradas (sin tareas duplicadas)
+
+1. **P20 — verificar aceptación y findings posteriores a la review:** la tarea existente `odd/tasks/phase-39-p20-commerce-checkout.md` mantiene T4 abierta. El README de PR #38 ya coincide con el contrato; el ejemplo actual hace explícita la diferencia JSON/CSV, pero L2 no preserva la ruta ni el comentario literal. Faltan resultados de aceptación focalizados para los otros siete findings; usar la tabla de T4 sin asumir falta de implementación.
+2. **P23 / protocolo QR — verificación independiente:** `odd/tasks/p23-issue-43.md` registra PR #45 fusionada y aceptación de los recorridos QR, pero T10 sigue bloqueada tras cero probes. El seguimiento residual de P22 T5 se consolida aquí para no duplicar tareas. No reintentar sin autorización humana nueva.
+3. **P24 T4/T5 — aceptación de wallet y sesiones web:** PR #48/#47 e issue #46 están cerrados, pero `odd/tasks/p24-wallet-auth-qr-directo.md` mantiene T4 abierta y T5 parcial. Completar los criterios pendientes de Android QR/recovery y la aceptación web de roles/expiración allí definidos; un merge no los cierra.
+4. **P10 T4 — validación OpenAPI actual:** `odd/tasks/phase-10-documentation-traceability.md` registra una tarea abierta para alinear la prueba de contrato y validar sintaxis/esquemas de los nueve OpenAPI 3.1.2. `test_bank_openapi.py` parsea/asserta bank y network con expectativas obsoletas; el checker P10 solo confirma existencia y enlaces README de bank, network y gateway, sin parsear YAML. No cambiar contratos por preferencia editorial.
+5. **Issue #49 T17 — brecha de evidencia independiente:** el código tiene RED/GREEN local y review nativa registrada, pero el verificador independiente ejecutó cero probes. Mantener el límite explícito; el responsable debe decidir si esta verificación es gate y autorizar un nuevo intento, si corresponde. No lanzar review ni atribuir aprobación en esta reconciliación.
+6. **P13–P19, P21 y P25 — evidencia del alcance sintético:** conservar las aceptaciones registradas en sus tareas. P25 T4 está respaldada por L20/L26-L29 y merge local PR #56; la clasificación D2 sigue pendiente. Si el responsable decide incluir estos slices en el cierre, comprobar que la evidencia rastreable satisface `spec.md` §18.1; no ejecutar aceptación de implementación durante esta reconciliación documental.
+
+## Requisitos sin evidencia suficiente: clasificación
+
+| Requisito / fuente | Clasificación actual | Evidencia que sí existe | Qué falta / condición de cierre |
+|---|---|---|---|
+| P13–P16: webhooks y tránsito durable | Falta evidencia de reproducibilidad independiente, no una brecha de implementación confirmada | PR #24/#26/#28/#30 fusionadas; tareas ODD registran runners y marcadores PASS. | Si D1 los incluye, localizar la salida archivada/run ID o ejecutar posteriormente el runner correspondiente con evidencia completa. Los marcadores no se describen como reejecución actual. |
+| P17–P19: directorio, conciliación y lectura de ledger | Falta evidencia de reproducibilidad independiente, no una brecha de implementación confirmada | PR #32/#34/#36 fusionadas; tareas registran cuatro marcadores PASS cada una y runner/contrato. | Si D1 los incluye, recuperar el artefacto/ID de ejecución o repetir aceptación autorizada y rastreable. |
+| P20: checkout durable | Falta aceptación de siete findings; el finding de paginación no se reproduce en la documentación actual, pero no puede trazarse a una ruta/línea específica | PR #38 (`845ed78`) ya contenía el README coherente con la API; el ejemplo actual explicita JSON con offset y CSV completo. No hay resultados focalizados posteriores a L2 para restauración, error DB, rollback, offset, replay/lectura/exportación, autorización y separación de roles DB. | T4 de `phase-39-p20-commerce-checkout.md` conserva las siete aceptaciones runtime faltantes y la limitación de trazabilidad del finding editorial. No se clasifica como código faltante ni aceptación completa hasta obtener resultados. |
+| P21: disputas sintéticas | Aceptación sintética registrada; revisión documental, no reejecutada | PR #40 (`f605a03`); nueve pruebas de contrato y siete marcadores PASS registrados tras T4. | Si D1 incluye P21, enlazar el artefacto/ID del runner o repetir la aceptación; no atribuir garantías productivas. |
+| P25: integridad y recuperación QR | Aceptación sintética registrada; clasificación de alcance pendiente | PR #56 (`20ad7e7`); tarea registra 5/5, reinicios y dos reconciliaciones persistidas sin diferencias, T4 completada. | Resolver D2 antes de clasificar su pertenencia al cierre; no duplicar implementación. |
+| Nueve contratos OpenAPI | Falta validación actual de sintaxis/esquemas y cobertura contractual | Todos los archivos actuales usan 3.1.2. El diff de nullable es una traducción de OpenAPI 3.0 a uniones JSON Schema con `null`; `test_bank_openapi.py` parsea/asserta bank y network, pero exige 3.1.0/`nullable: true`. El checker histórico P10 solo confirma existencia/enlace README para bank, network y gateway; no parsea. | Ejecutar la tarea existente P10 T4: actualizar la prueba obsoleta y validar sintaxis/esquemas y contratos de los nueve archivos. En esta reconciliación no se ejecutó ni se declara validación integral. |
+| P23 T10: verificación independiente de QR | Falta verificar; bloqueada por una condición humana real | PR #45 fusionada; la tarea registra que el intento autorizado terminó en setup con cero probes. | Requiere autorización humana nueva para otro intento; no reusar autorizaciones agotadas. |
+| P24 T4/T5: QR Android y sesiones web | Falta aceptación; las partes implementadas no equivalen a recorrido completo | Issue #46 cerrada y PRs #48/#47 fusionadas; la tarea registra callback/cuenta y pruebas/builds web, pero conserva T4 abierta/T5 parcial. | Ejecutar más adelante la aceptación descrita en la tarea: QR Android, recuperación/segunda identidad y roles/expiración web. No asumir falta de implementación antes de esa verificación. |
+| Issue #49 T17: verificación independiente | Falta evidencia independiente; no se confirma un defecto de implementación | L40/L42 registra RED/GREEN local y review nativa; L43 confirma setup fallido del verificador y cero probes. | Decidir si esa verificación es gate y, solo con nueva autorización, planificar un intento independiente específico. No reintentar ni afirmar que pasó. |
+| Operación: SLO/SLI, disponibilidad, RPO/RTO, latencia, capacidad/throughput y retención | Falta decisión humana, no un número ni una garantía | `spec.md` §14.1 exige necesidades de operación, medición, detección y recuperación. Hay mediciones sintéticas locales P8/P9. | Aprobar objetivos por entorno o mantener mediciones descriptivas; hasta entonces no usar cifras como umbral de cierre ni garantía. |
+
+**Falta implementar:** esta reconciliación no confirma una brecha de comportamiento nueva en P13–P21/P25. Los findings P20 no se clasifican como código faltante porque T4 aún debe comprobar si el comportamiento existe o solo falta evidencia. La desactualización de la validación OpenAPI es una tarea de test/contrato P10 T4, no una brecha runtime demostrada. Las dos brechas P4 destacadas en la auditoría histórica sí tienen evidencia actual: phase-19 L9/L10 registra límites 5/20 y tests Docker; phase-11 L3–L7 registra portabilidad/transición con suite `network-test`.
 
 ## Estado y límites
 
@@ -44,7 +86,7 @@ El recorrido bajo outage prolongada —DLQ observable, replay individual autenti
 
 El contrato bancario versionado cubre customers/onboarding, cuentas, balances, movimientos, journals, payment intents públicos, refunds, participantes, CholoKey, QR, paginación cursor y Problem Details para las rutas nuevas. P3 sigue parcial porque no representa autenticación productiva ni dinero real.
 
-**Evidencia:** OpenAPI bank/network actualizado y validador PyYAML Docker-only en el perfil `test`; `job-34` confirma OpenAPI 3.1.0, rutas T3/T4b, lifecycle interno, seguridad, respuestas y referencias de schemas. `job-33` confirma la suite de red después de exigir `DIRECTORY_PORT_TOKEN` en resolución interna.
+**Evidencia:** `job-34` valida históricamente el contrato de bank/network de la época de P3/P4; `job-33` confirma la suite de red después de exigir `DIRECTORY_PORT_TOKEN`. Los nueve contratos actuales usan OpenAPI 3.1.2 (feature set 3.1). La conversión de `nullable: true` a tipos unión explícitos con `'null'` mantiene la posibilidad del valor nulo en los campos afectados; el diff no cambia operaciones, seguridad, requeridos, enums ni restricciones de negocio. La validación actual está incompleta: `infra/tests/test_bank_openapi.py` parsea y verifica expectativas de bank/network, pero aún exige `3.1.0` y `nullable: true`; `p10_traceability_check.py` solo verifica existencia/enlaces README para bank/network/gateway y no analiza esquemas. P10 T4 debe reconciliar esas assertions y validar sintaxis/esquemas y cobertura de los nueve contratos; no se ejecutó en esta reconciliación.
 
 ### P4. CholoKey y QR
 
@@ -52,7 +94,7 @@ El contrato bancario versionado cubre customers/onboarding, cuentas, balances, m
 
 Existe creación pública participant/customer-scoped, bloqueo, suspensión, baja, límites por cuenta, historial append-only, alias sintéticos y QR estático/dinámico; no se ofrece una ruta pública de enumeración. La autenticación sigue siendo bearer sintético y el alcance no es productivo.
 
-**Evidencia:** suites T4b, `network-test` (`job-33`) y validador OpenAPI Docker-only (`job-34`). La resolución interna exige bearer sintético y no existe una ruta pública de enumeración.
+**Evidencia:** `phase-19` L9/L10 registra lifecycle con límites 5/20, unicidad e historial append-only; `job-26` pasó `network-test`. `phase-11` L3–L7 registra portabilidad atómica, replay, resolución durante suspensión/transición y suite Docker `network-test` PASS. `phase-19` T4b/T4c y `job-33`/`job-34` registran facade QR y validación de contrato. Todo es sintético; P4 permanece parcial.
 
 ### P5. Seguridad de usuario y servicio
 
@@ -60,11 +102,11 @@ Existe creación pública participant/customer-scoped, bloqueo, suspensión, baj
 
 El gateway limita `POST /v1/payment-intents` por API key, en memoria, después de auth/scope y antes de la mutación. Los defaults locales explícitos son 2 solicitudes por 60 segundos (`RATE_LIMIT_MAX_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS`); son configurables, reinician con el proceso y no son globales ni distribuidos. La aceptación Docker-only verifica `201,201,429`, `Retry-After`, ausencia de mutación, `403` read-only, health y red sin puertos host ni Redis/Kafka.
 
-Siguen pendientes OIDC/OAuth 2.1, PKCE, MFA/step-up, JWT completo, mTLS operativo, TLS, rotación y hash de secretos, CORS/CSRF y autorización exhaustiva por cuenta y participante. Este slice agrega únicamente parsing fail-closed del esquema bearer en endpoints internos de network.
+El perfil mTLS/ciclo de certificados sintético opcional tiene aceptación aislada documentada en `odd/tasks/issue-49-payment-security.md` (T3/T14/T15, jobs registrados allí); no demuestra despliegue productivo ni mTLS en el Compose base. El guard durable contra replay de adaptadores también tiene evidencia sintética en `odd/tasks/p24-adapter-replay-protection.md` y se integró mediante PR #54. Issue #49 T17 conserva evidencia RED/GREEN local y review nativa aprobada (L42/L44), pero la verificación independiente hizo cero probes tras fallar su preparación (L43); esta brecha es distinta de la review nativa aprobada y no se presenta como verificación independiente completada. Siguen parciales OIDC/OAuth 2.1 como política integral, PKCE, MFA/step-up, validación JWT exhaustiva, TLS en todos los límites, gestión/rotación de secretos fuera del perfil probado, CORS/CSRF y autorización exhaustiva por cuenta y participante. El parsing bearer fail-closed de Network es evidencia acotada y no sustituye esos controles.
 
-**Evidencia:** `network-test` Docker pasó con casos de headers vacíos, token crudo, esquema alternativo, bearer vacío, whitespace y tokens con contenido adicional; `bank-openapi-test` y la aceptación P5 existente también pasaron. El cambio preserva cuerpos `http.Error` y no afirma autenticación productiva.
+**Evidencia:** `network-test` Docker pasó históricamente con casos de headers vacíos, token crudo, esquema alternativo, bearer vacío, whitespace y tokens con contenido adicional; las aceptaciones de perfil están acotadas a los escenarios ODD referenciados. No se ejecutó la validación OpenAPI actual; el contrato bank/network necesita P10 T4. No afirma autenticación productiva.
 
-**Límite:** Las implementaciones seguirán siendo educativas y no se presentarán como certificación de cumplimiento normativo. Este slice no afirma protección productiva, precisión global/distribuida ni modifica el runtime ledger.
+**Límite:** Las implementaciones seguirán siendo educativas y no se presentarán como certificación de cumplimiento normativo. Los perfiles de autenticación, aislamiento y replay documentados no prueban protección productiva ni una propiedad de seguridad global; no modifican el runtime ledger de este slice.
 
 ### P6. Facturadores persistentemente respaldados
 
@@ -94,7 +136,7 @@ Existe outbox bancario durable, retries y DLQ HTTP. El slice Kafka demostró en 
 
 Los cinco servicios exponen `/health/live` y `/health/ready`, Compose tiene healthchecks HTTP y `infra/tests/p8_health_acceptance.sh` verifica estado sano, parseando cuerpos JSON: `network`/`bank-core` exigen `status=UP`, y `gateway`/`transit`/`utilities`, `status=ok`. La caída externa de `network-db` exige `network live=200/status=UP` y `ready=503/status=DOWN`, seguida de recuperación HTTP 200 healthy; la extensión P8.1 de `costa-db` aplica el mismo contrato a `bank-core`, sin puertos publicados. `network` y `bank-core` comprueban PostgreSQL; gateway, transit y utilities no tienen una base propia en este Compose sintético. P8.2 añade `/metrics` acotado en `network` y `bank-core`, y un profile Compose explícito `observability` con Prometheus/Grafana, scrape y provisioning verificables mediante `infra/tests/p8_observability_acceptance.sh`. El runbook está en `docs/runbooks/p8-observability.md` y `docs/runbooks/p8-metrics.md`. Siguen fuera de alcance OpenTelemetry, Jaeger, métricas de negocio/ledger/settlement/outbox/DLQ, correlación distribuida y runbooks productivos basados en métricas.
 
-**Límite:** La extensión `costa-db` es evidencia local Docker-only del banco Costa sintético: no afirma HA, SLO/SLI, RPO/RTO, disponibilidad productiva ni recuperación de otros servicios. No se afirmarán SLO/SLI ni disponibilidad productiva a partir de healthchecks locales. La correlación P8.2 solo observa que `bank-core live=200`, `ready=503` y el scrape Prometheus permanece consultable durante la detención externa de `costa-db`, y que vuelve a `ready=200` tras reiniciarla; no afirma que Prometheus detecte la salud de la base ni añade métricas de negocio.
+**Límite:** La extensión `costa-db` es evidencia local Docker-only del banco Costa sintético: no afirma HA, RPO/RTO, disponibilidad productiva ni recuperación de otros servicios. Los requisitos operativos de calidad permanecen vigentes; los valores de SLO/SLI y otros objetivos numéricos están pendientes de aprobación y no se infieren de healthchecks locales. La correlación P8.2 solo observa que `bank-core live=200`, `ready=503` y el scrape Prometheus permanece consultable durante la detención externa de `costa-db`, y que vuelve a `ready=200` tras reiniciarla; no afirma que Prometheus detecte la salud de la base ni añade métricas de negocio.
 
 **Evidencia P2 histórica:** Phase 20 T32-T33 conserva y vuelve a consultar el primer run `DELIVERY_DLQ` después de replay, recuperación y reconciliación unscoped limpia; el test de settlement verifica persistencia append-only de `run_id`, `difference_id`, transfer y delivery. La identidad `event_id` y los conteos delivery/inbox/journal se comprueban desde PostgreSQL. No se agregaron garantías de orden o evidencia de ledger receptor fuera del contrato existente.
 
@@ -106,7 +148,7 @@ Los cinco servicios exponen `/health/live` y `/health/ready`, Compose tiene heal
 
 `infra/tests/p9_performance_acceptance.sh` crea previamente un cliente/cuenta mediante la interfaz pública `POST /v1/customers`, carga `GET /v1/accounts/{account_id}/balance` con el token emitido y no escribe directamente en ledgers. CholoLab registra target, requests, concurrencia, duración, commit, seed lógico, estado esperado, errores y latencias min/mediana/p95/p99/max. La aceptación verifica puertos privados, identidad del fixture antes/después, respuestas esperadas, `errors=0`, readiness posterior y emite PASS. El commit `fe9da02` fija el perfil baseline `p9-financial-read-v1` en `1000/20` y el perfil explícito `p9-financial-read-v2-2k` en `2000/20`, ambos con seed correspondiente. `job-114` pasó ambos perfiles; para el perfil 2k observó `2000` respuestas exitosas, `errors=0`, readiness `200` y métricas locales registradas únicamente como evidencia de esa ejecución.
 
-**Evidencia pendiente:** capacidad/TPS de producción, locks, contención, outbox, DLQ, reconciliación, recuperación, CPU/memoria y metodología con hardware. Este slice no mide ni afirma 1M TPS, SLO/SLI ni garantías no observadas.
+**Evidencia pendiente:** capacidad/TPS por perfil y hardware aprobado, locks, contención, outbox, DLQ, reconciliación, recuperación y CPU/memoria. Los objetivos 1k/2k de esta ejecución describen volumen de requests del perfil, no tasa objetivo ni capacidad. Los valores de SLO/SLI/capacidad siguen pendientes de decisión; este slice no afirma 1M TPS ni garantías no observadas.
 
 ### P10. Trazabilidad documental completa
 
@@ -115,15 +157,15 @@ Los cinco servicios exponen `/health/live` y `/health/ready`, Compose tiene heal
 **Evidencia del slice:**
 
 - [`docs/traceability-matrix.md`](traceability-matrix.md) cubre P1-P9 con requisito, tarea ODD, ADR, código, prueba, evidencia Docker, commit, estado y limitación.
-- [`adr/README.md`](../adr/README.md) indexa los 14 ADR existentes.
-- [`README.md`](../README.md) enlaza la matriz, el índice ADR, los tres contratos OpenAPI (`api/bank.openapi.yaml`, `api/network.openapi.yaml`, `api/gateway.openapi.yaml`) y runbooks relevantes.
+- [`adr/README.md`](../adr/README.md) indexa 24 ADRs registrados.
+- [`README.md`](../README.md) enlaza la matriz, el índice ADR, los nueve contratos OpenAPI y runbooks relevantes.
 - [`infra/tests/README.md`](../infra/tests/README.md) inventaría los runners Docker-only P6-P10 y Phase 20, diferenciando evidencia histórica de ejecuciones frescas y límites explícitos.
-- [`infra/tests/p10_traceability_check.sh`](../infra/tests/p10_traceability_check.sh) ejecuta el checker dentro de Docker; [`p10_traceability_check.py`](../infra/tests/p10_traceability_check.py) verifica cobertura P1-P9, referencias actuales P7/P8, ADRs, OpenAPI, exclusión de tracing/OpenTelemetry y Compose sin puertos publicados por defecto.
+- [`infra/tests/p10_traceability_check.sh`](../infra/tests/p10_traceability_check.sh) ejecuta el checker dentro de Docker; [`p10_traceability_check.py`](../infra/tests/p10_traceability_check.py) comprueba cobertura P1-P9, enlaces, índice ADR, existencia/enlaces README de `api/bank.openapi.yaml`, `api/network.openapi.yaml` y `api/gateway.openapi.yaml`, exclusiones de tracing y Compose sin puertos publicados por defecto. No parsea OpenAPI ni valida esquemas, y no cubre automáticamente P13–P21/P25.
 - La matriz documenta como metadatos contractuales sintéticos `event_id`, `transfer_id`, `correlation_id`, `causation_id` y `trace_id`; no los presenta como spans ni tracing distribuido.
 
-**Límites explícitos:** este slice no implementa OpenTelemetry, W3C `traceparent`, collectors, Jaeger, SLO/SLI, monitoreo productivo ni evidencia de rendimiento no medida. Los commits de filas sin un hash existente permanecen como `Pendiente`; no se inventan commits ni pruebas.
+**Límites explícitos:** este slice no implementa OpenTelemetry, W3C `traceparent`, collectors, Jaeger ni monitoreo productivo. Los valores SLO/SLI, RPO/RTO y otros objetivos operativos no se inventan y permanecen sujetos a decisión; la necesidad operativa sigue vigente en `spec.md` §14.1. Los commits sin hash confirmado no se inventan.
 
-**Evidencia de reconciliación:** la matriz y este documento fueron actualizados para reflejar `job-105` en la consulta pública receptora de P2 y `fe9da02`/`job-114` en los perfiles P9 baseline/2k. La ejecución Docker del validador debe volver a observarse para este candidato; no convierte P1-P9 en cumplimiento total ni implementa tracing distribuido.
+**Evidencia de reconciliación:** la matriz se amplió con P13–P21 y P25, y este tracker registra decisiones abiertas, P20 T4, P10 T4 y verificaciones relacionadas. El validador Docker P10 no se ejecutó por el límite documental y no cubre las filas nuevas ni los nueve contratos actuales; `git diff --check` es la comprobación documental permitida. No se afirma que todas las especificaciones estén alineadas ni que el proyecto esté cerrado.
 
 ## Orden de ejecución
 

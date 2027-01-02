@@ -1,4 +1,4 @@
-openapi: 3.1.0
+openapi: 3.1.2
 info:
   title: CholoNet Network API
   version: 0.1.0
@@ -399,13 +399,13 @@ components:
         claim_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
         instruction_request_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
         correlation_id: {type: string, format: uuid}
-        request_hash: {type: string, pattern: '^[0-9a-f]{64}$', nullable: true}
+        request_hash: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$'}
         evidence_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the exact central evidence response fields, excluding this property}
-        journal_id: {type: string, format: uuid, nullable: true}
-        decision_id: {type: string, format: uuid, nullable: true}
-        decision_source: {type: string, nullable: true}
-        authorization_reference: {type: string, nullable: true}
-        journal_created_at: {type: string, format: date-time, nullable: true}
+        journal_id: {type: [string, 'null'], format: uuid}
+        decision_id: {type: [string, 'null'], format: uuid}
+        decision_source: {type: [string, 'null']}
+        authorization_reference: {type: [string, 'null']}
+        journal_created_at: {type: [string, 'null'], format: date-time}
         payer_capture: {type: string, const: NOT_PROVEN}
         qr_kind: {type: string, enum: [STATIC, DYNAMIC]}
         qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
@@ -564,7 +564,7 @@ components:
             id: {type: string, format: uuid}
             state: {type: string, enum: [CREATED, VALIDATING, FUNDS_RESERVED, READY_FOR_SETTLEMENT, SETTLED, CREDIT_PENDING, COMPLETED, REJECTED, EXPIRED, UNKNOWN_PENDING_RECONCILIATION, MANUAL_REVIEW]}
             created_at: {type: string, format: date-time}
-            settled_at: {type: string, format: date-time, nullable: true}
+            settled_at: {type: [string, 'null'], format: date-time}
     Problem: {type: object, required: [type, title, status], properties: {type: {type: string, format: uri}, title: {type: string}, status: {type: integer}, detail: {type: string}, trace_id: {type: string}}}
   responses:
     Conflict: {description: Conflicto, content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}

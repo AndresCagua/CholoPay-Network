@@ -1,4 +1,4 @@
-openapi: 3.1.0
+openapi: 3.1.2
 info: {title: CholoPay Bank Core API, version: 0.2.0, description: "API bancaria de participante sintético; cada banco se despliega de forma independiente. Los errores conservan un código estable en error y un mensaje humano en español en message."}
 servers: [{url: http://localhost:8081}]
 paths:
@@ -562,11 +562,11 @@ components:
     QrResponse: {type: object, required: [payload, environment], properties: {payload: {type: string}, environment: {type: string, const: synthetic}}}
     QrVerify: {type: object, required: [payload], properties: {payload: {type: string}}}
     QrPreviewInput: {type: object, required: [payload], properties: {payload: {type: string, minLength: 1}}}
-    QrPreview: {type: object, required: [ownerParticipantId, qrKeyId, payloadHash, owner, recipient, kind], properties: {ownerParticipantId: {type: string, format: uuid}, qrKeyId: {type: string, format: uuid}, payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}, owner: {type: string}, recipient: {type: string, description: Clave enmascarada}, kind: {type: string, enum: [STATIC, DYNAMIC]}, amountMinor: {type: integer, format: int64, nullable: true}, currency: {type: string, nullable: true}, reference: {type: string, nullable: true}}}
+    QrPreview: {type: object, required: [ownerParticipantId, qrKeyId, payloadHash, owner, recipient, kind], properties: {ownerParticipantId: {type: string, format: uuid}, qrKeyId: {type: string, format: uuid}, payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}, owner: {type: string}, recipient: {type: string, description: Clave enmascarada}, kind: {type: string, enum: [STATIC, DYNAMIC]}, amountMinor: {type: [integer, 'null'], format: int64}, currency: {type: [string, 'null']}, reference: {type: [string, 'null']}}}
     QrPaymentInput: {type: object, required: [source_account_id, payload], properties: {source_account_id: {type: string, format: uuid}, payload: {type: string, minLength: 1}, amount_minor: {type: integer, format: int64, minimum: 1, description: Obligatorio para QR estático; lo aporta el pagador y queda sujeto a autorización customer-scoped; opcional y validado contra QR dinámico}}}
     QrOwnerClaimInput: {type: object, additionalProperties: false, required: [transfer_id, idempotency_key, destination_participant_id, destination_account_id, qr_key_id, amount_minor, currency, qr_kind, qr_payload_hash], properties: {transfer_id: {type: string, format: uuid}, idempotency_key: {type: string, minLength: 1, maxLength: 160}, destination_participant_id: {type: string, format: uuid}, destination_account_id: {type: string, format: uuid}, qr_key_id: {type: string, format: uuid}, amount_minor: {type: integer, minimum: 1}, currency: {type: string, const: USD}, qr_kind: {type: string, enum: [STATIC, DYNAMIC]}, qr_payload_hash: {type: string, pattern: '^[0-9a-f]{64}$'}, qr_payload_id: {type: string, format: uuid}, qr_expires_at: {type: string, format: date-time}, qr_reference: {type: string, maxLength: 160}}}
     QrOwnerClaimResult: {type: object, required: [transferId, idempotencyKey, destinationParticipantId, destinationAccountId, keyId, kind, payloadHash, amountMinor, currency, status, replayed], properties: {transferId: {type: string, format: uuid}, idempotencyKey: {type: string}, destinationParticipantId: {type: string, format: uuid}, destinationAccountId: {type: string, format: uuid}, keyId: {type: string, format: uuid}, kind: {type: string, enum: [STATIC, DYNAMIC]}, payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}, payloadId: {type: [string, 'null'], format: uuid}, expiresAt: {type: [string, 'null'], format: date-time}, amountMinor: {type: integer, format: int64}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}, status: {type: string, enum: [CLAIMED, REJECTED_TERMINAL_EVIDENCE]}, decisionId: {type: [string, 'null'], format: uuid}, authorizationReference: {type: [string, 'null']}, replayed: {type: boolean}}}
-    QrPaymentResult: {type: object, required: [transfer_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, journal_id: {type: string, format: uuid, nullable: true}, event_id: {type: string, format: uuid, nullable: true}, state: {type: string, enum: [COMPLETED, PENDING, REJECTED, UNKNOWN_PENDING_RECONCILIATION]}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}}}
+    QrPaymentResult: {type: object, required: [transfer_id, state, amount_minor, currency], properties: {transfer_id: {type: string, format: uuid}, journal_id: {type: [string, 'null'], format: uuid}, event_id: {type: [string, 'null'], format: uuid}, state: {type: string, enum: [COMPLETED, PENDING, REJECTED, UNKNOWN_PENDING_RECONCILIATION]}, amount_minor: {type: integer, format: int64, minimum: 1}, currency: {type: string, const: USD}, reference: {type: [string, 'null']}}}
     QrReservationInput:
       type: object
       required: [protocol_version, transfer_id, source_account_id, amount_minor, currency, payment_fingerprint]
@@ -589,12 +589,12 @@ components:
         payment_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         central_status: {type: string, enum: [SETTLED_JOURNAL_COMMITTED, REJECTED_TERMINAL_EVIDENCE]}
         evidence_reference: {type: string, format: uuid, description: journal_id on capture; decision_id on release}
-        central_journal_id: {type: string, format: uuid, nullable: true, description: Required for capture and null for release}
+        central_journal_id: {type: [string, 'null'], format: uuid, description: Required for capture and null for release}
         evidence_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the exact network evidence fields bound by the adapter signature}
     QrReservationLifecycleResult:
       type: object
       required: [transferId, reservationId, operation, operationId, replayed]
-      properties: {transferId: {type: string, format: uuid}, reservationId: {type: string, format: uuid}, operation: {type: string, enum: [CAPTURE, RELEASE]}, operationId: {type: string, format: uuid}, journalId: {type: string, format: uuid, nullable: true, description: Bank journal ID for capture, null for release}, replayed: {type: boolean}}
+      properties: {transferId: {type: string, format: uuid}, reservationId: {type: string, format: uuid}, operation: {type: string, enum: [CAPTURE, RELEASE]}, operationId: {type: string, format: uuid}, journalId: {type: [string, 'null'], format: uuid, description: Bank journal ID for capture, null for release}, replayed: {type: boolean}}
     QrReservationResult:
       type: object
       required: [transfer_id, reservation_id, source_account_id, amount_minor, currency, status, replayed]
@@ -606,4 +606,4 @@ components:
         currency: {type: string, const: USD}
         status: {type: string, enum: [ACTIVE, CAPTURED, RELEASED]}
         replayed: {type: boolean}
-    QrVerification: {type: object, required: [accepted, reason, keyId, amountMinor, reference, expiresAt], properties: {accepted: {type: boolean, const: true}, reason: {type: string}, keyId: {type: string, format: uuid, nullable: true}, amountMinor: {type: integer, format: int64}, reference: {type: string, nullable: true}, expiresAt: {type: string, format: date-time, nullable: true}}}
+    QrVerification: {type: object, required: [accepted, reason, keyId, amountMinor, reference, expiresAt], properties: {accepted: {type: boolean, const: true}, reason: {type: string}, keyId: {type: [string, 'null'], format: uuid}, amountMinor: {type: integer, format: int64}, reference: {type: [string, 'null']}, expiresAt: {type: [string, 'null'], format: date-time}}}

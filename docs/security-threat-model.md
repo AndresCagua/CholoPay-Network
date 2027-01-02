@@ -1,20 +1,20 @@
 # Modelo de amenazas de seguridad (STRIDE)
 
-Alcance: arquitectura de la fase 0 y entorno de desarrollo local. Todas las identidades y el dinero son sintéticos.
+Alcance: superficies y perfiles sintéticos descritos por `spec.md`, incluidos los perfiles opt-in de seguridad; las fases/casos solo se consideran aceptados cuando sus tareas enlazan evidencia correspondiente. Todas las identidades y el dinero son sintéticos. Este modelo no es evaluación ni certificación de un despliegue productivo.
 
-| Amenaza | Activo / límite | Mitigaciones | Evidencia requerida |
+| Amenaza / límite | Precondición y acción | Resultado observable y casos de fallo | Evidencia requerida |
 |---|---|---|---|
-| Double spend / tampered amount | Bank ledger and settlement ledger | Integer cents, row locks or conditional updates, balanced entries, unique instruction IDs, reconciliation | Concurrent invariant tests |
-| Replay / duplicate event | Transfer and webhook inboxes | Idempotency key + payload hash, unique event IDs, TTL only for cache hints, durable inbox | Duplicate delivery tests |
-| Spoofed participant | Bank ↔ network mTLS boundary | Service identity, certificate rotation, scoped authorization, audit events | Authn/authz contract tests |
-| Recipient substitution | CholoKey resolution and QR | Minimized resolution, explicit preview/confirmation, signed QR profile, expiry | Destination confirmation tests |
-| Forged webhook | Gateway ↔ merchant/biller | HMAC timestamp, replay window, endpoint secret hash, delivery audit and DLQ | Signature and replay tests |
-| Key/privacy enumeration | Directory | Rate limits, context-bound lookup, masking, audit, no bulk endpoint | Abuse and access tests |
-| Insider adjustment | Operator boundary | Roles, separation of duties, append-only audit, no direct customer ledger access | Authorization tests |
-| Denial of service | Public API and database | Timeouts, bounded concurrency, rate limits, backpressure, resource limits | Load and fault tests |
-| Event loss/reordering | Outbox/Kafka | Transactional outbox, inbox idempotency, versioned events, replay and reconciliation | Restart/reordering tests |
-| Clock/replay edge cases | Tokens, signatures, expiry | UTC timestamps, bounded clock skew, monotonic state transitions | Time-boundary tests |
+| Doble gasto / importe manipulado | Con cuentas sintéticas y saldo conocido, enviar pagos concurrentes o alterar importe/moneda después de crear el intento | Solo operaciones válidas afectan saldo; cada journal queda equilibrado por moneda; conflicto/rollback no deja journal ni saldo negativo | Saldo y journals antes/después, IDs de operación, salida de prueba de concurrencia y rollback |
+| Replay / evento duplicado | Repetir una solicitud autenticada ya admitida; repetir negocio con ID de transporte nuevo y la misma idempotency key; reutilizar clave con payload diferente | Replay de transporte rechazado; retry de negocio idéntico devuelve resultado original; payload distinto se rechaza sin segundo efecto | Respuestas HTTP, registro durable de request ID, inbox/outbox y conteo de journals/efectos |
+| Suplantación de participante | Enviar comando sin identidad, credencial inválida o identidad válida de un participante para operar sobre otro | Rechazo antes de mutar; en el perfil protegido, ruta directa prohibida y ruta autorizada por proxy/peer mapeado funciona | Pruebas negativas de authn/authz y runtime sintético DNS/IP/proxy con outputs registrados |
+| Sustitución de destinatario QR | Cambiar clave, cuenta, participante, importe o hash entre preview y confirmación; intentar usar cuenta ajena | No habilitar/confirmar destinatario no verificado; conflicto no consume QR, reserva fondos ni crea transferencia | Binding/claim, estado QR, reserva, saldo y respuesta antes/después |
+| Webhook falsificado | Enviar firma ausente, inválida, vencida o repetir un request ID consumido | Fallo cerrado según OpenAPI; no se registra una entrega ni se duplica un efecto | Pruebas de firma/replay, endpoint de entrega y estado durable |
+| Enumeración de claves / privacidad | Consultar claves fuera del contexto autorizado, cruzar participante o exceder los límites configurados | Respuesta minimizada/enmascarada y rechazo/limitación según contrato; no revelar titularidad ajena. El valor del límite se aprueba aparte | Casos de autorización/abuso, rate-limit config y auditoría sintética |
+| Ajuste interno no autorizado | Actor sin rol intenta modificar participante, cuenta o journal; intentar borrar evidencia ya publicada | Mutación rechazada; journal/historial no cambia; solo acción autorizada genera evento de auditoría | Pruebas por rol, consultas antes/después e historial append-only |
+| Denegación de servicio / agotamiento | Enviar solicitudes inválidas o presión concurrente dentro de un perfil de prueba acotado | Timeouts, concurrencia, backpressure y límites documentados se observan; servicio no acepta efecto parcial y recupera readiness según el escenario | Runner de carga/fallos con parámetros, errores, latencias, estado posterior y límites; targets numéricos quedan pendientes de aprobación |
+| Pérdida/reordenamiento de eventos | Interrumpir servicio antes/después de publicar o consumir; reintentar el mismo evento | Registro outbox/inbox durable permite reintento/reconciliación; no hay segundo efecto ni declaración terminal sin evidencia | Historial de estados, IDs estables, conteos de efectos y diferencias de conciliación |
+| Límites de reloj / expiración | Probar valores dentro y fuera de la ventana configurada y una transición expirada | Admisión/rechazo obedece al contrato y reloj común; expirado no produce efecto; transiciones no retroceden | Pruebas de frontera con reloj/valores fijos y registros antes/después; el skew se fija por configuración aprobada |
 
 ## Supuestos y no afirmaciones
 
-La fase 0 no entrega TLS, emisión de identidades, almacenamiento de secretos ni operaciones de producción. No se afirma ninguna certificación de cumplimiento. Docker/Compose es infraestructura de desarrollo local, no un límite de seguridad de producción.
+El Compose base sigue siendo un entorno local sintético y no constituye un límite de seguridad productivo. El perfil opt-in de transporte/security tiene aceptación mTLS/rotación aislada registrada en `odd/tasks/issue-49-payment-security.md` (T3/T14/T15 y L33/L41); no demuestra un despliegue productivo ni sustituye OIDC, autorización de aplicación o los controles de HMAC. Los valores SLO/SLI, la retención, RPO/RTO y capacidad objetivo no están aprobados por este modelo. No se afirma certificación regulatoria ni ausencia de vulnerabilidades.

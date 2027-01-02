@@ -20,3 +20,6 @@ Issue #23; un único slice grande que consolida migraciones, concurrencia, worke
 ## Log
 
 - L1. "y el nuevo flujo de la nueva issue ????? debes hacer unas issue con una implementacion grande las ultimas 3 PR tranquilamente pudieron ser uno solo !!!!!!!!!!1"
+- L2. **Estado fusionado:** PR #24 fusionada el 2026-12-22T18:52:09Z. La implementación está en main. La aceptación Docker pasó con marcadores P13 WEBHOOK INTEGRAL PASS.
+- L3. El checkout actual confirma el merge de PR #24 en `47f23e1`. L2 conserva el marcador de aceptación; este registro no incluye run ID ni salida íntegra del runner y no se repitió la aceptación en la reconciliación documental.
+- L4. Corrección del timestamp de L2: el registro actual de GitHub para PR #24 reporta `mergedAt=2026-12-22T20:39:48Z`; el hash de merge confirmado es `47f23e1`.

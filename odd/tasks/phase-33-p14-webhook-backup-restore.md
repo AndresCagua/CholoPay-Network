@@ -18,4 +18,7 @@ Issue #25; slice integral con operación, scripts, aceptación, documentación y
 
 ## Log
 
-- L1. "Animal algo hiciste mal ese job está colgado y ni siquieras has hecho el merge de la PR que es la primera parte del flujo"
+- L1. "Animal algo hiciste mal ese job está colgado y ni siquiera has hecho el merge de la PR que es la primera parte del flujo"
+- L2. **Estado fusionado:** PR #26 fusionada el 2026-12-22T20:44:16Z. La implementación está en main. La aceptación Docker pasó con marcadores P14 WEBHOOK BACKUP RESTORE PASS.
+- L3. El checkout actual confirma el merge de PR #26 en `e2293d1`. L2 conserva el marcador de aceptación; este registro no incluye run ID ni salida íntegra del runner y no se repitió la aceptación en la reconciliación documental.
+- L4. Corrección del timestamp de L2: el registro actual de GitHub para PR #26 reporta `mergedAt=2026-12-22T21:28:24Z`; el hash de merge confirmado es `e2293d1`.

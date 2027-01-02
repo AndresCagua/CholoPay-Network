@@ -58,39 +58,13 @@ base URLs/routes and tokens. They are not asserted as mTLS-protected paths.
 
 ## Synthetic certificate renewal (S4)
 
-The initial synthetic CA and leaf certificates expire after 30 days. The intended
-renewal threshold is 7 days before expiry. During a future controlled transition,
-trust must accept both generations; the prior generation may be retired only
-after every proxy has reloaded and a health check confirms it is serving the new
-generation. The current Compose profile has no authorized mechanism to reload all
-proxy processes and verify that generation. Therefore automated renewal,
-distribution, switchover, and retirement are not demonstrated. The workflow must
-fail closed rather than replace active credentials or retire the prior generation
-without that proof. No container-control socket or privileged reload path is
-provided. Production deployment requires a separately authorized and verified
-reload/health mechanism.
+The synthetic CA and leaf certificates use a 30-day lifetime and a 7-day renewal threshold. The protected profile implements Compose-contained renewal, distribution, polling/reload, per-proxy health acknowledgement, grace overlap, interrupted-renewal recovery and CRL enforcement. `odd/tasks/issue-49-payment-security.md` L33 (`job-23`) and L41 (`job-50`) record successful isolated runtime acceptance, including changed server/client leaf serials and rejection of retired material. This is profile-specific synthetic evidence; it does not establish a production certificate service or operational SLO.
 
 ## Verification and exact gaps
 
-Effective Compose configuration and shell syntax were checked. The local
-`nginx:1.28-alpine` image is available, but the authorized no-network Nginx
-syntax check with generated certificate fixtures was blocked by the execution
-safety layer when it encountered the synthetic temporary CA key path; no
-container validation command completed. Do not pull images or start Compose in
-the worker. The parent should run the profile in the isolated runner and verify:
-valid certificate-based health/functional calls, rejection without a client
-certificate, Costa-to-Sierra representative command delivery, and inability to
-reach another side's backend or the app-side plaintext listener over the TLS
-link.
+Runtime acceptance is recorded in the issue-49 task, not re-executed during this documentation-only reconciliation. The evidence covers certificate-based paths, rejection without a client certificate at the three bank proxies, direct-route denial, representative delivery, generation changes, grace and retired-CRL rejection. The acceptance remains limited to its isolated Compose fixture and recorded scenarios.
 
-The Nginx ingress overwrites `X-Transport-Peer` based on verified certificate
-identity, but the application layer does not consume that header in the current
-allowed implementation surfaces. HMAC remains the application's existing
-authorization mechanism. Therefore this profile demonstrates proxy-boundary
-peer authentication and mapping, not application-level authorization based on
-transport identity. Closing that app-level identity-consumption gap requires
-an application change outside the delegated edit surfaces. No runtime mTLS,
-unauthenticated rejection, or financial acceptance result is claimed.
+The Nginx ingress overwrites `X-Transport-Peer` based on verified certificate identity, but the application layer does not consume that header as its authorization mechanism. HMAC/application authorization remains distinct. T17 also has local RED/GREEN and native-review evidence, but its independent verifier ran zero probes after setup failed (`issue-49-payment-security.md` L40/L42/L43). Therefore this profile demonstrates the accepted proxy/network boundary and its recorded runtime tests, not independent T17 verification, global application authorization, production readiness, financial acceptance or certification.
 
 ## Rollback
 
