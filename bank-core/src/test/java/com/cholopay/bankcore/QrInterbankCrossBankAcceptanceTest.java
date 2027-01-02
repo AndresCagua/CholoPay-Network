@@ -246,6 +246,54 @@ class QrInterbankCrossBankAcceptanceTest {
         long rejectedCredit = balance(SIERRA, loser.account(), loser.token(), "balance_minor");
         assertEquals(0, rejectedCredit);
         assertEquals(1000, payerPosted + credited + rejectedCredit, "posted balances must conserve the payer's starting funds");
+        assertPaymentReadsAreScoped(transferId, payerToken);
+        JsonNode payerMovements = movements(COSTA, payerAccount, payerToken);
+        assertEquals(2, payerMovements.size(), "only funding and the accepted debit are posted");
+        assertMovement(payerMovements.get(0), payerAccount, competingAmount, "DEBIT");
+        assertMovement(payerMovements.get(1), payerAccount, 1000, "CREDIT");
+        JsonNode winnerMovements = movements(SIERRA, winner.account(), winner.token());
+        assertEquals(1, winnerMovements.size(), "exactly one receiver entry is posted");
+        assertMovement(winnerMovements.get(0), winner.account(), competingAmount, "CREDIT");
+        assertEquals(0, movements(SIERRA, loser.account(), loser.token()).size(), "no entry for the rejected payment");
+    }
+
+    private static JsonNode movements(String bank, UUID account, String token) throws Exception {
+        var page = expect(request("GET", bank + "/v1/accounts/" + account + "/movements", token, null, null),
+                200, "read posted movements");
+        assertTrue(page.path("data").isArray());
+        assertTrue(!page.hasNonNull("next_cursor"), "all fixture movements must fit in one page");
+        return page.path("data");
+    }
+
+    private static void assertMovement(JsonNode entry, UUID account, long amount, String direction) {
+        assertEquals(account.toString(), entry.path("account_id").asText());
+        assertEquals(amount, entry.path("amount_minor").asLong(-1));
+        assertEquals(direction, entry.path("direction").asText());
+        assertEquals("USD", entry.path("currency").asText());
+        UUID.fromString(entry.path("journal_id").asText());
+    }
+
+    private static void assertPaymentReadsAreScoped(UUID transfer, String ownerToken) throws Exception {
+        JsonNode other = createCustomer(COSTA, requiredEnv("BANK_API_TOKEN", "bank-local-test-only"),
+                "qr-unrelated-customer-" + UUID.randomUUID());
+        String reservationUrl = COSTA + "/v1/qr/reservations/" + transfer;
+        var notFound = expect(request("GET", reservationUrl, other.path("access_token").asText(), null, null),
+                404, "deny reservation read by another Costa customer");
+        assertEquals("account_not_found", notFound.path("title").asText());
+        assertEquals(404, notFound.path("status").asInt());
+        assertEquals("the customer source account was not found", notFound.path("detail").asText());
+        assertEquals("account_not_found", notFound.path("code").asText());
+        assertEquals("CAPTURED", expect(request("GET", reservationUrl, ownerToken, null, null), 200,
+                "allow the payer to read the captured reservation").path("status").asText());
+
+        String evidenceUrl = NETWORK + "/internal/v1/settlements/" + transfer + "/evidence";
+        var rejected = request("GET", evidenceUrl, requiredEnv("ORIENTE_QR_NETWORK_PARTICIPANT_TOKEN",
+                "oriente-qr-participant-local-only"), null, null);
+        assertEquals(404, rejected.statusCode(), "deny evidence read by an unrelated participant");
+        assertEquals("evidencia no encontrada\n", rejected.body());
+        String costa = requiredEnv("QR_NETWORK_PARTICIPANT_TOKEN", "costa-qr-participant-local-only");
+        assertEquals("SETTLED_JOURNAL_COMMITTED", expect(request("GET", evidenceUrl, costa, null, null),
+                200, "allow a participant to read its settlement evidence").path("state").asText());
     }
 
     private record PaymentTarget(UUID account, String token, String payload, String paymentKey) {}
