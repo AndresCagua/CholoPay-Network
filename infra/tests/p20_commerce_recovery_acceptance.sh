@@ -74,6 +74,18 @@ psql_as() {
     psql -h commerce-db -U "$user" -d commerce -X -v ON_ERROR_STOP=1 "$@"
 }
 
+check_inventory() {
+  local expected=$1 actual
+  actual=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -fsS http://commerce:8081/v1/inventory)
+  docker run --rm --network none python:3.12-alpine python -c '
+import json, sys
+expected = json.loads(sys.argv[1])["inventory"]
+actual = json.loads(sys.argv[2])["items"]
+if actual != expected:
+    sys.exit("Commerce HTTP inventory differs from the persisted inventory")
+' "$expected" "$actual"
+}
+
 if [[ $mode == --upgrade ]]; then
   "${compose[@]}" up -d --wait --wait-timeout 90 commerce-db
   # Reproduce the legacy V1 deployment: a table owned by admin with existing state.
@@ -96,6 +108,7 @@ fi
 if [[ $mode == --upgrade ]]; then
   test "$legacy_state" = "$(psql_as commerce_app "$app_pw" -Atqc 'SELECT state::text FROM commerce_state WHERE id=1')"
   test "$(psql_as commerce_admin "$admin_pw" -Atqc "SELECT tableowner FROM pg_tables WHERE schemaname='public' AND tablename='commerce_state'")" = commerce_migrator
+  check_inventory "$legacy_state"
   printf '%s\n' 'P20 LEGACY V1 TRANSITION PASS'
 fi
 
@@ -186,6 +199,7 @@ test "$ready" = 1
 after_db=$(psql_as commerce_admin "$admin_pw" -Atqc 'SELECT state::text FROM commerce_state WHERE id=1')
 after_api=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -fsS "http://commerce:8081/v1/carts/$cart_id")
 test "$after_db" = "$before_db"
+check_inventory "$after_db"
 test "$after_api" = "$before_api"
 order_status=$(docker run --rm --network "${project}_default" curlimages/curl:8.10.1 -sS -o /dev/null -w '%{http_code}' "http://commerce:8081/v1/orders/$order_id")
 test "$order_status" = 200

@@ -14,6 +14,7 @@ class Fixture(BaseHTTPRequestHandler):
     replays = {}
     token = "fixture-secret"
     mutate_on_denial = False
+    export_denial_error = "unauthorized"
 
     def respond(self, status, body, content_type="application/json", headers=None):
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -58,7 +59,8 @@ class Fixture(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != f"Bearer {self.token}":
                 if self.mutate_on_denial and self.orders:
                     self.orders[0]["total_minor"] = 0
-                self.respond(401, {"error": "unauthorized", "message": "denied"})
+                error = self.export_denial_error if self.path == "/v1/orders/export" else "unauthorized"
+                self.respond(401, {"error": error, "message": "denied"})
                 return
             if self.path == "/v1/orders/export":
                 rows = ["id,cart_id,status,total_minor,currency"]
@@ -112,6 +114,7 @@ class ProbeTests(unittest.TestCase):
         Fixture.carts.clear()
         Fixture.replays.clear()
         Fixture.mutate_on_denial = False
+        Fixture.export_denial_error = "unauthorized"
 
     def test_probe_emits_distinct_success_markers_and_checks_contract(self):
         output = io.StringIO()
@@ -129,6 +132,13 @@ class ProbeTests(unittest.TestCase):
         Fixture.mutate_on_denial = True
         with contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaisesRegex(probe.ProbeFailure, "changed order state"):
+                probe.run(self.base, Fixture.token)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_probe_rejects_wrong_csv_denial_contract(self):
+        Fixture.export_denial_error = "unexpected_error"
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(probe.ProbeFailure, "CSV export must reject"):
                 probe.run(self.base, Fixture.token)
         self.assertEqual(output.getvalue(), "")
 

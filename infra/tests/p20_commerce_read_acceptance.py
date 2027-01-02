@@ -120,6 +120,11 @@ def run(base_url: str, token: str):
     require(status == 200 and end_page.get("items") == [] and end_page.get("has_more") is False,
             "empty end boundary is incorrect")
 
+    for denied_token in (None, f"{token}-invalid"):
+        status, _, denied = request(base_url, "/v1/orders/export", token=denied_token)
+        require(status == 401 and isinstance(denied, dict) and denied.get("error") == "unauthorized",
+                "CSV export must reject missing or invalid credentials")
+
     status, headers, csv_body = request(base_url, "/v1/orders/export", token=token)
     require(status == 200 and headers.get_content_type() == "text/csv" and headers.get("X-Has-More") == "false",
             "CSV status or response headers are incorrect")
