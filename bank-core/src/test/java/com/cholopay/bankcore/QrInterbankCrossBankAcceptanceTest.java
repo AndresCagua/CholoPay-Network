@@ -13,6 +13,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
@@ -267,6 +269,120 @@ class QrInterbankCrossBankAcceptanceTest {
         ready.await(5, TimeUnit.SECONDS);
         return request("POST", COSTA + "/v1/qr/payments", token, target.paymentKey(),
                 Map.of("source_account_id", payer.toString(), "payload", target.payload(), "amount_minor", amount));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "P25_QR_RESTART_E2E", matches = "true")
+    void restartBeforeCentralConfirmationKeepsReservationUntilSettlementCanResume() throws Exception {
+        Path phase = Path.of("/phase");
+        JsonNode payer = createCustomer(COSTA, requiredEnv("BANK_API_TOKEN", "bank-local-test-only"),
+                "qr-before-settlement-payer-" + UUID.randomUUID());
+        String token = payer.path("access_token").asText();
+        UUID account = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        fundCostaPayer(account);
+        requireCostaQrClearingAccount();
+        requireSierraQrClearingAccount();
+        PaymentTarget target = createContentionTarget();
+        Map<String, Object> payment = Map.of("source_account_id", account.toString(), "payload", target.payload(),
+                "amount_minor", AMOUNT);
+
+        Path pause = phase.resolve("pause-ready");
+        Files.createFile(pause);
+        UUID transfer;
+        String participantToken = requiredEnv("QR_NETWORK_PARTICIPANT_TOKEN", "costa-qr-participant-local-only");
+        try {
+            JsonNode pending = expect(request("POST", COSTA + "/v1/qr/payments", token, target.paymentKey(), payment),
+                    202, "accept reservation without central confirmation");
+            transfer = UUID.fromString(pending.path("transfer_id").asText());
+            awaitPhase(phase.resolve("ready-blocked"), 30);
+            assertEquals(transfer.toString(), Files.readString(phase.resolve("ready-blocked")).strip());
+            assertPendingWithoutCentralConfirmation(transfer, account, token, target, participantToken);
+            Files.writeString(phase.resolve("pre-restart-required"), transfer.toString());
+            awaitPhase(phase.resolve("pre-restarted"), 75);
+            assertPendingWithoutCentralConfirmation(transfer, account, token, target, participantToken);
+        } finally {
+            Files.delete(pause);
+        }
+
+        var replay = request("POST", COSTA + "/v1/qr/payments", token, target.paymentKey(), payment);
+        assertTrue(replay.statusCode() == 200 || replay.statusCode() == 202, "the pending payment must replay after restart");
+        assertEquals(transfer.toString(), parse(replay, "pending payment replay").path("transfer_id").asText());
+        assertEquals("CAPTURED", awaitReservationStatus(transfer, token, 45_000, Set.of("CAPTURED", "RELEASED"))
+                .path("status").asText());
+        var confirmed = expect(request("GET", NETWORK + "/internal/v1/settlements/" + transfer + "/evidence",
+                participantToken, null, null), 200, "confirm recovered settlement");
+        assertEquals("SETTLED_JOURNAL_COMMITTED", confirmed.path("state").asText());
+        assertSingleDeliveryAfterRestart(account, token, target);
+    }
+
+    private static void assertPendingWithoutCentralConfirmation(UUID transfer, UUID account, String token,
+                                                                PaymentTarget target, String participantToken) throws Exception {
+        JsonNode reservation = expect(request("GET", COSTA + "/v1/qr/reservations/" + transfer, token, null, null),
+                200, "read pending reservation");
+        assertEquals("ACTIVE", reservation.path("status").asText());
+        assertEquals(1000, balance(COSTA, account, token, "balance_minor"));
+        assertEquals(1000 - AMOUNT, balance(COSTA, account, token, "available_balance_minor"));
+        assertEquals(0, balance(SIERRA, target.account(), target.token(), "balance_minor"));
+        var evidence = request("GET", NETWORK + "/internal/v1/settlements/" + transfer + "/evidence", participantToken, null, null);
+        assertEquals(404, evidence.statusCode(), "central settlement evidence must not exist while readiness is paused");
+    }
+
+    private static void awaitPhase(Path marker, long timeoutSeconds) throws Exception {
+        Instant deadline = Instant.now().plusSeconds(timeoutSeconds);
+        while (!Files.exists(marker) && Instant.now().isBefore(deadline)) Thread.sleep(200);
+        assertTrue(Files.exists(marker), "expected isolated fixture marker " + marker.getFileName());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "P25_QR_RESTART_E2E", matches = "true")
+    void lostResponseAfterAcceptanceReplaysCommittedPaymentAfterProcessRestart() throws Exception {
+        Path phase = Path.of("/phase");
+        JsonNode payer = createCustomer(COSTA, requiredEnv("BANK_API_TOKEN", "bank-local-test-only"),
+                "qr-restart-payer-" + UUID.randomUUID());
+        String payerToken = payer.path("access_token").asText();
+        UUID payerAccount = UUID.fromString(payer.path("accounts").get(0).path("account_id").asText());
+        fundCostaPayer(payerAccount);
+        requireCostaQrClearingAccount();
+        requireSierraQrClearingAccount();
+        PaymentTarget target = createContentionTarget();
+        Map<String, Object> payment = Map.of("source_account_id", payerAccount.toString(), "payload", target.payload(),
+                "amount_minor", AMOUNT);
+
+        var lost = request("POST", "http://qr-lost-response:8080/v1/qr/payments", payerToken,
+                target.paymentKey(), payment);
+        assertEquals(504, lost.statusCode(), "the client must not receive the original bank receipt");
+        UUID transfer = UUID.fromString(Files.readString(phase.resolve("response-hidden")).strip());
+        String participantToken = requiredEnv("QR_NETWORK_PARTICIPANT_TOKEN", "costa-qr-participant-local-only");
+        String evidenceUrl = NETWORK + "/internal/v1/settlements/" + transfer + "/evidence";
+        assertEquals("CAPTURED", awaitReservationStatus(transfer, payerToken, 30_000, Set.of("CAPTURED", "RELEASED"))
+                .path("status").asText());
+        JsonNode committed = expect(request("GET", evidenceUrl, participantToken, null, null), 200, "read central evidence");
+        assertEquals("SETTLED_JOURNAL_COMMITTED", committed.path("state").asText());
+        String evidenceHash = committed.path("evidence_hash").asText();
+        assertTrue(evidenceHash.matches("[0-9a-f]{64}"), "central evidence must have a durable identity");
+        Files.writeString(phase.resolve("restart-required"), transfer.toString());
+        awaitPhase(phase.resolve("restarted"), 75);
+
+        var replay = request("POST", COSTA + "/v1/qr/payments", payerToken, target.paymentKey(), payment);
+        assertTrue(replay.statusCode() == 200 || replay.statusCode() == 202, "replay must be accepted");
+        assertEquals(transfer.toString(), parse(replay, "payment replay after restart").path("transfer_id").asText());
+        JsonNode recovered = expect(request("GET", evidenceUrl, participantToken, null, null), 200, "read restarted central evidence");
+        assertEquals("SETTLED_JOURNAL_COMMITTED", recovered.path("state").asText());
+        assertEquals(evidenceHash, recovered.path("evidence_hash").asText());
+        assertSingleDeliveryAfterRestart(payerAccount, payerToken, target);
+    }
+
+    private static void assertSingleDeliveryAfterRestart(UUID payerAccount, String payerToken, PaymentTarget target)
+            throws Exception {
+        Instant deliveryDeadline = Instant.now().plusSeconds(30);
+        long received = balance(SIERRA, target.account(), target.token(), "balance_minor");
+        while (received != AMOUNT && Instant.now().isBefore(deliveryDeadline)) {
+            Thread.sleep(250);
+            received = balance(SIERRA, target.account(), target.token(), "balance_minor");
+        }
+        assertEquals(AMOUNT, received, "the receiver must get exactly one credit despite the lost response");
+        assertEquals(1000 - AMOUNT, balance(COSTA, payerAccount, payerToken, "balance_minor"));
+        assertEquals(1000 - AMOUNT, balance(COSTA, payerAccount, payerToken, "available_balance_minor"));
     }
 
     @Test
