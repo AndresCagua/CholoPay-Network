@@ -21,10 +21,10 @@ REQUIRED_COLUMNS = [
     "ADR",
     "código",
     "prueba",
-    "evidencia Docker",
-    "commit",
-    "estado",
-    "limitación",
+    "evidencia registrada",
+    "aceptación del slice",
+    "commit/merge",
+    "limitación / siguiente acción",
 ]
 
 
@@ -102,7 +102,7 @@ def main() -> None:
             fail(f"no se documenta el metadato sintético: {identifier}")
     exclusions = [
         "no equivalen a spans",
-        "no tracing distribuido",
+        "ni a tracing distribuido",
         "OpenTelemetry",
         "W3C `traceparent`",
         "collectors",

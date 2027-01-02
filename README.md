@@ -211,7 +211,7 @@ Las tres instancias bancarias tienen bases PostgreSQL, credenciales, claves y le
 - [Trabajo pendiente de `spec.md`](docs/spec-pending-work.md)
 - [Matriz de trazabilidad y evidencia](docs/traceability-matrix.md)
 - [Índice de ADRs](adr/README.md)
-- [Contratos OpenAPI](api/): banco, red, gateway, comercio, disputas, tránsito, directorio, conciliación y lectura de ledger
+- Contratos OpenAPI 3.1.2: [banco](api/bank.openapi.yaml), [ledger público](api/bank-public-ledger.openapi.yaml), [red](api/network.openapi.yaml), [directorio](api/network-directory.openapi.yaml), [gateway](api/gateway.openapi.yaml), [comercio](api/commerce.openapi.yaml), [disputas](api/disputes.openapi.yaml), [conciliación](api/reconciliation.openapi.yaml) y [tránsito](api/transit.openapi.yaml)
 - Runbooks: [fase 0 local](docs/runbooks/phase-0-local.md), [P8 observabilidad](docs/runbooks/p8-observability.md), [P8 métricas](docs/runbooks/p8-metrics.md), [P9 rendimiento](docs/runbooks/p9-performance.md), [P13 webhooks integrales](docs/runbooks/p13-webhook-integral.md), [P14 backup/restore webhook](docs/runbooks/p14-webhook-backup-restore.md), [P15 continuidad webhook](docs/runbooks/p15-webhook-continuity.md) y [ciclo completo P9–P15](docs/runbooks/webhook-full-lifecycle.md)
 - [Inventario FOSS](sbom/dependencies.spdx.json)
 - [Backlog de la fase 0](backlog/phase-0.md)

@@ -27,8 +27,8 @@ def assert_problem(operation, statuses):
 def main():
     bank = yaml.safe_load((ROOT / "api/bank.openapi.yaml").read_text())
     network = yaml.safe_load((ROOT / "api/network.openapi.yaml").read_text())
-    assert bank["openapi"] == "3.1.0"
-    assert network["openapi"] == "3.1.0"
+    assert bank["openapi"] == "3.1.2"
+    assert network["openapi"] == "3.1.2"
 
     wallet_session = bank["paths"]["/v1/wallet/session"]["get"]
     assert_security(wallet_session, [{"oidcCustomerBearer": []}])
@@ -133,7 +133,7 @@ def main():
     assert set(qr_result["properties"]["state"]["enum"]) == {
         "COMPLETED", "PENDING", "REJECTED", "UNKNOWN_PENDING_RECONCILIATION"
     }
-    assert qr_result["properties"]["event_id"]["nullable"] is True
+    assert set(qr_result["properties"]["event_id"]["type"]) == {"string", "null"}
     sandbox_funding = bank["paths"]["/internal/v1/sandbox/funding"]["post"]
     assert_security(sandbox_funding, [{"sandboxOperatorBearer": []}])
     assert sandbox_funding["parameters"][0]["name"] == "Idempotency-Key"

@@ -15,5 +15,14 @@ docker run --rm \
   -v "$ROOT:/repo:ro" \
   -v "$CONFIG:/tmp/compose-config.yaml:ro" \
   -w /repo \
-  python:3.12-alpine \
-  python infra/tests/p10_traceability_check.py --compose-config /tmp/compose-config.yaml
+  python:3.12-slim \
+  sh -ec '
+    export PYTHONDONTWRITEBYTECODE=1
+    PIP_ROOT_USER_ACTION=ignore python -m pip install --disable-pip-version-check --no-cache-dir -r infra/tests/openapi-requirements.txt
+    status=0
+    python infra/tests/p10_traceability_check.py --compose-config /tmp/compose-config.yaml || status=1
+    python -m unittest discover -s infra/tests -p test_openapi_contract_check.py -v || status=1
+    python infra/tests/test_bank_openapi.py || status=1
+    python infra/tests/openapi_contract_check.py || status=1
+    exit "$status"
+  '

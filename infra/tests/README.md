@@ -49,7 +49,7 @@ Host-side wallet tools that target `localhost:8081` require `infra/compose.walle
 | `p8_health_acceptance.sh` | `p8`; servicios P8 | Health/readiness, cuerpos JSON UP/ok/DOWN y recovery de `network-db`/`costa-db` | Contrato local; no HA, SLO/SLI ni disponibilidad productiva |
 | `p8_observability_acceptance.sh` | `observability`; Prometheus/Grafana y servicios P8 | Targets, métricas, datasource/dashboard y scrape durante outage/recovery de Costa | Observabilidad local/efímera; no alertas, retención ni monitoreo productivo |
 | `p9_performance_acceptance.sh` | perfil P9/CholoLab según el runner | Lecturas financieras sintéticas, concurrencia y latencias registradas | No mide 1M TPS ni capacidad productiva; target P9 quedó sin review por decisión explícita |
-| `p10_traceability_check.sh` | Docker; checker estructural | Matriz P1-P9, referencias actuales P6-P8, ADRs, OpenAPI, límites y Compose privado | Valida documentación, no cumplimiento total ni tracing distribuido |
+| `p10_traceability_check.sh` | Docker; checker documental y contratos OpenAPI | Matriz P1-P9, referencias actuales P6-P8, ADRs, límites y Compose privado; pruebas contractuales y validación de los nueve OpenAPI 3.1.2 | Valida sintaxis, estructura, esquemas, referencias y métodos/rutas documentados; un fallo contractual identifica el archivo. No acredita implementación ni cumplimiento total |
 | `phase20_receiver_outage.sh` | profile Phase 20; test-only overlay `infra/compose.p22-test-network.yaml` | Outage receiver, DLQ, replay, recovery, reconciliación e idempotencia | El overlay usa `10.254.0.0/24` y `10.254.1.0/24` tras comprobar el host actual; cambiar con `P22_TEST_DEFAULT_SUBNET`/`P22_TEST_INTERNAL_SUBNET` si otro host o VPN los ocupa. No publica puertos. No implica ordering global ni garantías productivas |
 | `phase20_kafka_acceptance.sh` | profile `events`/Phase 20 | Transporte Kafka versionado, restart, replay at-least-once y deduplicación | Kafka es transporte, no ledger; no backup Kafka ni exactly-once universal |
 | `phase20_backup_restore.sh` | Phase 20 y PostgreSQL Docker | Backup/restore lógico de un `network-db` sintético | No PITR/WAL, RPO/RTO, cifrado, retención ni consistencia cross-database |
@@ -66,6 +66,8 @@ La prueba crea matrícula y multa sintéticas por HTTP, exige las seis clases en
 ## Evidencia
 
 Cada runner documenta su alcance en el runbook o task ODD correspondiente. Una línea `PASS` de un runner es evidencia del escenario ejecutado, no una afirmación de producción, dinero real, SLO/SLI, RPO/RTO, HA, exactly-once u ordering global.
+
+La validación de contratos OpenAPI se ejecuta con `bash infra/tests/p10_traceability_check.sh`. El wrapper instala versiones fijadas dentro de un contenedor Python y monta el repositorio en solo lectura; las pruebas negativas usan únicamente documentos sintéticos temporales. El checker procesa los nueve archivos de `api/` en orden fijo e informa cada fallo por ruta.
 
 ## P23 — aceptación QR web en navegador
 
