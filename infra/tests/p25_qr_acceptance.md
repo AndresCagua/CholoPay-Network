@@ -6,9 +6,9 @@ Desde una copia Git limpia de la revisión que quieres verificar:
 bash infra/tests/run_p25_qr_acceptance.sh
 ```
 
-Usa un entorno Docker de pruebas: se necesitan Docker Compose v2, Bash, Git, Python 3 y acceso al registro de imágenes y a Maven Central si las dependencias no están disponibles. Las redes internas usan `10.253.224.0/24` y `10.253.225.0/24`; no ejecutes dos copias al mismo tiempo ni uses el comando si esas subredes ya están ocupadas. No se requieren tokens reales, configuración local ni acceso a servicios de producción.
+Usa un entorno Docker de pruebas: se necesitan Docker Compose v2, Bash, Git, Python 3 y acceso al registro de imágenes y a Maven Central si las dependencias no están disponibles. Las imágenes de Maven, Python y PostgreSQL se fijan a los digests probados. Las redes internas usan `10.253.224.0/24` y `10.253.225.0/24`; el runner detecta superposiciones existentes y se detiene antes de crear recursos si alguna está en uso. El proyecto usa un identificador aleatorio de 128 bits y los contenedores auxiliares se eliminan solo cuando coinciden con la etiqueta de propiedad de esa ejecución. No se requieren tokens reales, configuración local ni acceso a servicios de producción.
 
-El comando prepara dependencias con el POM del commit y una prueba mínima. Después ejecuta la aceptación Maven sin red externa, contra tres bancos y Network reales en redes propias, sin publicar puertos ni montar el socket Docker en los contenedores. Los reinicios se ordenan desde el host y conservan los volúmenes de la ejecución. Al salir, el comando elimina los recursos del proyecto aislado que creó.
+El comando prepara dependencias con el POM del commit y una prueba mínima. Después ejecuta la aceptación Maven sin red externa, contra tres bancos y Network reales en redes propias, sin publicar puertos ni montar el socket Docker en los contenedores. Los reinicios se ordenan desde el host y conservan los volúmenes de la ejecución. Al terminar normalmente, elimina los recursos aislados propios. Si `docker compose down` falla, conserva el modelo Compose y el scratch, informa la ruta para recuperación manual y devuelve error. Un watchdog corta una ejecución que no llega a ambas fases de reinicio en 195 segundos.
 
 | Escenario | Evidencia esperada |
 | --- | --- |
