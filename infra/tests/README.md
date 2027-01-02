@@ -15,6 +15,12 @@ Host-side wallet tools that target `localhost:8081` require `infra/compose.walle
 - Para ejecutar el recorrido P24 con un QR dinámico local en el emulador, usa `P24_RUN_ANDROID_QR=1 bash infra/tests/run_p24_oidc_bank_acceptance.sh`. El recorrido Android reutiliza únicamente el directorio desechable del runner bancario. Crea dos cuentas sintéticas, comprueba que la vista previa no cambie los saldos y verifica el estado `COMPLETED` y el débito/crédito después de confirmar en la wallet. Para probar también la reapertura, el aislamiento de una segunda identidad y el reintento tras una respuesta perdida, añade `P24_ANDROID_QR_RECOVERY=1` a ese comando. Un proxy desechable oculta la primera respuesta de pago local `COMPLETED`. El recorrido comprueba que la segunda identidad no retome el pago y que la identidad original recupere el mismo pago sin otro débito o crédito.
 - `p22_accounts_acceptance.sh`: aceptación Docker-only de cuentas, saldos y movimientos en Costa/Sierra/Oriente; verifica onboarding sintético por las APIs existentes, proxy same-origin, bearer customer-scoped, rechazo de tokens administrativos, ausencia de datos con tokens cruzados y publicación UI solo en loopback. Los demás recorridos P22 se documentan al completar sus slices.
 
+## P20 — checkout durable de Commerce
+
+`bash infra/tests/p20_commerce_acceptance.sh` ejecuta la aceptación T4 en Docker: primero una base nueva con pruebas HTTP y después una base V1 sintética ya poblada. Cada ejecución crea su propio proyecto, volumen y red privados, no publica puertos y genera credenciales desechables. `P20 T4 ACCEPTANCE PASS` se emite solo si pasan ambos recorridos y su limpieza. Para aislar el diagnóstico de recuperación, usa `bash infra/tests/p20_commerce_recovery_acceptance.sh` o añade `--upgrade` para partir de un estado V1.
+
+La recuperación verifica que Commerce rechaza el arranque si no puede cargar el estado durable y vuelve a leerlo al recuperar PostgreSQL. No es una prueba de restore desde backup ni de objetivos RPO/RTO.
+
 ## P19
 
 - `p19_ledger_read_acceptance.sh`: aceptación Docker-only de lecturas, paginación, autorización, CSV y recuperación.
