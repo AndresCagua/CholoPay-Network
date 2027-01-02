@@ -13,7 +13,7 @@ model="$scratch/compose.json"
 services=(network-db costa-db sierra-db oriente-db network bank-core bank-core-sierra bank-core-oriente)
 maven_image='maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e'
 python_image='python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca'
-postgres_image='postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685'
+postgres_image='postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac'
 compose() { docker compose -p "$project" -f "$model" "$@"; }
 remove_owned_containers() {
   mapfile -t owned < <(docker ps -aq --filter "label=org.cholopay.p25-helper=$run_id")
@@ -109,7 +109,7 @@ for name, service in services.items():
         labels = {}
     labels['org.cholopay.p25-run'] = project.removeprefix('p25-cross-')
     service['labels'] = labels
-    if service.get('image') == 'postgres:16-alpine':
+    if service.get('image', '').startswith('postgres:'):
         service['image'] = postgres_image
     service['pull_policy'] = 'never'
     service['mem_limit'] = '512m'
